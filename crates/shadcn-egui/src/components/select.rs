@@ -31,7 +31,9 @@
 //! text colour, which is what the `**:` descendant classes of
 //! `cn-select-item` ask for. Without `width`, the trigger is as wide as its
 //! widest option (`w-fit` would make it jump with the chosen text); either
-//! width is capped to the room (conformance 3.1).
+//! width is capped to the room (conformance 3.1), except after the label of
+//! a horizontal [`Field`](crate::components::field::Field), where the
+//! trigger keeps it and the label takes the rest of the row.
 
 use crate::color::Tone;
 use crate::components::field::ControlSlot;
@@ -205,8 +207,10 @@ impl Widget for Select<'_> {
             .fold(0.0, f32::max);
         // `w-fit`, capped to the room, raised to the padding, gap and
         // chevron; the text area shrinks and clips (conformance 3.1).
+        // After the growing label of a horizontal field it keeps that
+        // width, and the label takes the rest.
         let chrome = gap + icon_side + pad_l + pad_r;
-        let width = layout::capped_width(ui, self.width.unwrap_or(fit + chrome), chrome);
+        let width = slot.fit_width(ui, self.width, fit + chrome, chrome);
         // No height: CSS's initial `auto`, one line box in the padding box.
         let height = pick(&trig, |r| &r.height, g).unwrap_or_else(|| {
             look.line_height().max(icon_h)

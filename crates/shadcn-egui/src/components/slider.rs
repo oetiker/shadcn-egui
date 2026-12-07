@@ -8,6 +8,7 @@
 //! The thumb stays inside the track: its centre travels from half a thumb
 //! after the track start to half a thumb before its end, as in bits-ui.
 
+use crate::components::field::ControlSlot;
 use crate::components::shared::{
     interaction_state, part_painter, pressable, ActivationKeys, RecipeBox,
 };
@@ -108,6 +109,7 @@ impl Widget for Slider<'_> {
         let range = [v.part(&t.style, |_, s| &s.slider_range, |r| &r.slider_range)];
         let thumb = [v.part(&t.style, |_, s| &s.slider_thumb, |r| &r.slider_thumb)];
         let enabled = ui.is_enabled();
+        let mut slot = ControlSlot::of_unlabelled(ui);
         let vertical = self.orientation == Orientation::Vertical;
         let orient = if vertical {
             State::VERTICAL
@@ -148,7 +150,9 @@ impl Widget for Slider<'_> {
         let size = if vertical {
             vec2(cross, pick_len(&root, |r| &r.min_height, g).max(along))
         } else {
-            vec2(layout::capped_width(ui, f32::INFINITY, along), cross)
+            // `w-full`: the field's width, or a horizontal field's
+            // share of it as a text field takes.
+            vec2(slot.text_width(ui, None, f32::INFINITY, along), cross)
         };
         let (rect, base) = layout::allocate_overflowing(ui, size, Sense::hover());
 
@@ -329,6 +333,7 @@ impl Widget for Slider<'_> {
             crate::components::field::report_horizontal(ui);
         }
         resp.rect = rect;
+        slot.done(ui, &resp, st, enabled, false);
         resp
     }
 }

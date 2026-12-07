@@ -692,6 +692,21 @@ impl ControlSlot {
         slot
     }
 
+    /// The slot of a control that a `<label for>` cannot name (a bits
+    /// slider is a `<span>`): it takes the field's room as a text field
+    /// does, but leaves the label and a press on it to another control.
+    pub(crate) fn of_unlabelled(ui: &Ui) -> Self {
+        Self {
+            field: context::find::<FieldCx>(ui),
+            card: context::find::<CardCx>(ui),
+            parent: parent(ui),
+            label: None,
+            pressed: false,
+            in_row: ui.layout().is_horizontal(),
+            grows: false,
+        }
+    }
+
     /// A text field after the growing part of a horizontal field asks for
     /// `width` (its default width): the part leaves it that much room from
     /// the next pass on, as the browser shrinks a `flex-1` FieldContent
@@ -741,7 +756,22 @@ impl ControlSlot {
             }
         }
         let fill = if self.fills() { f32::INFINITY } else { default };
-        let width = requested.unwrap_or(fill);
+        self.fit_width(ui, requested, fill, content_min)
+    }
+
+    /// The width of a control of its own width (`w-fit`, a Select's
+    /// trigger): `requested` where the caller set one, else `fit`. After
+    /// the growing part of a horizontal field it keeps that width and the
+    /// part leaves it the room from the next pass on; elsewhere it is
+    /// capped to the room. Raised to `content_min`.
+    pub(crate) fn fit_width(
+        &self,
+        ui: &Ui,
+        requested: Option<f32>,
+        fit: f32,
+        content_min: f32,
+    ) -> f32 {
+        let width = requested.unwrap_or(fit);
         self.want(ui, width);
         if width.is_finite() && self.after_grower(ui) {
             return width.max(content_min);
