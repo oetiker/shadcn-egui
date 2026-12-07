@@ -126,6 +126,19 @@ impl<'a> TextEntry<'a> {
         pick_len(self.layers, f, self.geometry)
     }
 
+    /// `font-mono`: the text, the hint and the editor line in egui's
+    /// `FontFamily::Monospace` at the recipe's size; the content minimum
+    /// follows the font.
+    pub(crate) fn monospace(mut self, ctx: &egui::Context, monospace: bool) -> Self {
+        if monospace {
+            self.look = self.look.monospace(true);
+            self.font = self.look.font_id(ctx);
+            self.content_min =
+                self.inset[3] + self.inset[1] + ctx.fonts_mut(|f| f.glyph_width(&self.font, 'M'));
+        }
+        self
+    }
+
     /// The width between the side insets of a box `width` wide.
     pub(crate) fn content_width(&self, width: f32) -> f32 {
         width - self.inset[3] - self.inset[1]

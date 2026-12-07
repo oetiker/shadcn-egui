@@ -9,8 +9,8 @@
 use crate::components::field::ControlSlot;
 use crate::components::motion::transition;
 use crate::components::shared::{
-    disabled_cursor, interaction_state, line_width, part_painter, pressable, report_invalid, shift,
-    ActivationKeys, RecipeBox,
+    disabled_cursor, interaction_state, line_width, on_pixels, part_painter, pressable,
+    report_invalid, shift, ActivationKeys, RecipeBox,
 };
 use crate::style::app::{default_variant, state_size};
 use crate::style::{pick, pick_len, Prop, Recipe, State, Transition};
@@ -133,12 +133,20 @@ impl Widget for Switch<'_> {
         let st = interaction_state(&t, &resp, context(on).with(State::DISABLED, !enabled));
 
         if ui.is_rect_visible(rect) {
-            let border_w = line_width(
-                pick_len(&track, |r| &r.border_width, st),
-                ui.ctx().pixels_per_point(),
-            );
             // The thumb lies inside the border, vertically centred; its
             // translate differs per value and moves as its transition says.
+            // Where the thumb goes on the pixel grid (`on_track_pixels`),
+            // it starts from the border's CSS width, which the on thumb's
+            // translate (`calc(100% - 2px)`) assumes as well, so both ends
+            // keep the same gap; Blink's border, rounded down to device
+            // pixels, would leave the on thumb's gap wider by the
+            // difference, twice.
+            let css_border = pick_len(&track, |r| &r.border_width, st);
+            let border_w = if ui.ctx().tessellation_options(|o| o.round_rects_to_pixels) {
+                css_border
+            } else {
+                line_width(css_border, ui.ctx().pixels_per_point())
+            };
             let side = |f: fn(&Recipe) -> &Prop<f32>| pick_len(&thumb, f, st);
             let size = vec2(side(|r| &r.width), side(|r| &r.height));
             let home =
@@ -162,7 +170,11 @@ impl Widget for Switch<'_> {
                 Transition::TRANSFORM,
                 st,
             );
-            let thumb_rect = Rect::from_min_size(egui::pos2(home.left() + x, target.top()), size);
+            let thumb_rect = on_track_pixels(
+                ui.ctx(),
+                rect,
+                Rect::from_min_size(egui::pos2(home.left() + x, target.top()), size),
+            );
             let thumb_box = RecipeBox::resolve(ui.ctx(), &t, &thumb, st);
             let thumb_painter =
                 part_painter(ui, base.id.with("thumb"), &[&thumb[..], &track[..]], st);
@@ -197,6 +209,32 @@ impl Widget for Switch<'_> {
         resp.rect = rect;
         resp
     }
+}
+
+/// `thumb` on the device pixel grid of `track` as egui fills the track
+/// (`round_rects_to_pixels`), so the gaps between thumb and track are
+/// whole pixels, the same at either end. The thumb keeps one size in
+/// pixels and its edge nearer to the track's edge keeps its rounded
+/// distance from that edge: the off thumb's left gap and the on thumb's
+/// right gap round alike.
+fn on_track_pixels(ctx: &egui::Context, track: Rect, thumb: Rect) -> Rect {
+    if !ctx.tessellation_options(|o| o.round_rects_to_pixels) {
+        return thumb;
+    }
+    let ppp = ctx.pixels_per_point();
+    let filled = on_pixels(ctx, track);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let size = vec2(snap(thumb.width()), snap(thumb.height()));
+    // The gaps of the laid-out thumb, rounded, from the filled track's
+    // edges.
+    let (left, right) = (thumb.left() - track.left(), track.right() - thumb.right());
+    let x = if left <= right {
+        filled.left() + snap(left)
+    } else {
+        filled.right() - snap(right) - size.x
+    };
+    let y = filled.top() + snap(thumb.top() - track.top());
+    Rect::from_min_size(egui::pos2(x, y), size)
 }
 
 /// Shorthand for `ui.add(Switch::new(on))`.

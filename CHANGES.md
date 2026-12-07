@@ -7,10 +7,13 @@ are recorded here. The format is based on
 ## [Unreleased]
 
 ### New
+- Input and Textarea take `.monospace(true)`, shadcn's `font-mono` class: the typed text, the placeholder and the line height use the monospace font at the field's text size, so base64 keys and aligned columns of a config file are easy to read and check. Setting a monospace font through egui's `override_font_id` has no effect on these fields (#54).
 
 ### Changed
 
 ### Fixed
+- At a display scale such as 125 % or 150 %, a Switch's knob now sits the same whole number of pixels from the end of its track whether it is off or on; it could sit one or two pixels closer to one end than to the other. The knob also sits on whole pixels while it slides and is drawn sharp, one pixel higher in some styles where the track is not a whole number of pixels high (#50).
+- In a horizontal Field, a Select after the label is now as wide as its options, and the label takes the rest of the row; it came out about 42 px wide in a 400 px card, its value running past the trigger and the card. A Slider after the label now shares the row with it as a text field does and takes most of it, where it came out about 12 px wide; inside a choice card, a Slider reached with Tab now rings the card, and a disabled one keeps the card from lighting up under the pointer (#39).
 
 ## 0.8.0 - 2026-11-05
 ### New

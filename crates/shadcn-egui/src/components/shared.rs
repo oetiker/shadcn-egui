@@ -803,7 +803,7 @@ impl RecipeBox {
 
 /// `rect` on the physical pixel grid where egui rounds rects before it
 /// fills them, so a shadow's cut meets the fill's edge.
-fn on_pixels(ctx: &egui::Context, rect: Rect) -> Rect {
+pub(crate) fn on_pixels(ctx: &egui::Context, rect: Rect) -> Rect {
     use egui::emath::GuiRounding as _;
     if ctx.tessellation_options(|o| o.round_rects_to_pixels) {
         rect.round_to_pixels(ctx.pixels_per_point())

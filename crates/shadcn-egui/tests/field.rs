@@ -1014,6 +1014,8 @@ fn a_focused_control_in_a_choice_card_keeps_its_ring() {
 enum CardControl {
     Switch,
     Input,
+    Slider,
+    DisabledSlider,
 }
 
 /// The rects of a choice card, its control and its title.
@@ -1037,7 +1039,7 @@ fn card_after(
     vega().apply(&ctx);
     ctx.set_theme(egui::Theme::Light);
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
-    let (mut on, mut text) = (false, String::new());
+    let (mut on, mut text, mut value) = (false, String::new(), 5.0);
     let mut frame = |events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
@@ -1058,6 +1060,10 @@ fn card_after(
                         let c = match control {
                             CardControl::Switch => ui.add(Switch::new(&mut on)),
                             CardControl::Input => ui.add(Input::new(&mut text).max_width(120.0)),
+                            CardControl::Slider => ui.add(Slider::new(&mut value, 0.0..=9.0)),
+                            CardControl::DisabledSlider => {
+                                ui.add_enabled(false, Slider::new(&mut value, 0.0..=9.0))
+                            }
                         };
                         active = on || c.has_focus();
                         r.control = c.rect;
@@ -1151,6 +1157,34 @@ fn a_choice_card_stays_hovered_over_its_control_and_text() {
         )]
     });
     assert!(!filled(&out, r.card), "hovered outside");
+}
+
+/// A slider in a choice card reports its state to the card, as the other
+/// controls do: Tab onto it rings the card (`has-focus-visible`), and a
+/// disabled slider takes the card's hover fill away
+/// (`not-has-[:disabled,[data-disabled]]:hover:`).
+#[test]
+fn a_slider_in_a_choice_card_reports_focus_and_disabled_to_the_card() {
+    let (r, focused, out) = card_after(CardControl::Slider, |_| common::key(egui::Key::Tab));
+    assert!(focused, "Tab focuses the slider");
+    let rings = rings(&out);
+    assert!(rings.contains(&r.card), "no card ring in {rings:?}");
+
+    let hover = role(&vega(), Palette::Muted).gamma_multiply(0.5);
+    let filled = |out: &egui::FullOutput, card: Rect| {
+        common::rect_shapes(out)
+            .iter()
+            .any(|s| card.contains_rect(s.rect) && s.fill == hover)
+    };
+    let over = |r: CardRects| vec![egui::Event::PointerMoved(r.title.center())];
+    let (r, _, out) = card_after(CardControl::Slider, over);
+    assert!(filled(&out, r.card), "an enabled slider's card is hovered");
+    let (r, focused, out) = card_after(CardControl::DisabledSlider, over);
+    assert!(!focused);
+    assert!(
+        !filled(&out, r.card),
+        "a disabled slider's card takes no hover fill"
+    );
 }
 
 /// Degenerate input: no content, empty text, zero width.
@@ -1687,4 +1721,155 @@ fn a_label_after_a_disabled_switch_fades() {
     });
     assert_eq!(faded(&out, "Before"), 1.0);
     assert_eq!(faded(&out, "After"), 0.5);
+}
+
+/// A label and a control in a horizontal field inside a 400 px card's
+/// content (#39), with the browser's widths from upstream's CSS. The field
+/// is a flex row with `gap-3` (12 px) whose label is `flex-auto` (basis
+/// its max-content width, min-width its longest word, grow and shrink 1):
+///
+/// - `SelectTrigger` is `w-fit` (`flex: 0 1 auto`): its basis is its
+///   content, which fits, so the free space goes to the label alone. The
+///   trigger keeps the width it has outside a field, the label takes
+///   `W - 12 - trigger`.
+/// - `Slider` and `Input` are `w-full`: basis `W`, which overflows the row
+///   by `label + 12`; both shrink by their basis, so the label ends at
+///   `label * (W - 12) / (label + W)` (no narrower than its longest word)
+///   and the control takes the rest.
+///
+/// The label's widths are measured from the crate's own text outside a
+/// field, as the browser measures the same font. Each case settles in the
+/// second pass and stays there: no width feeds on the one before.
+#[test]
+fn a_horizontal_field_gives_select_and_slider_their_browser_widths() {
+    use shadcn_egui::components::card::{card_content, Card};
+    let theme = vega();
+    let options = ["1920 x 1080", "1280 x 720", "640 x 480"];
+    let label = "Render quality level";
+    let measure = |text: &str| settle(&theme, 1000.0, |ui| field_label(ui, text).rect.width()).0;
+    let natural = measure(label);
+    let longest = label.split(' ').map(measure).fold(0.0, f32::max);
+    let trigger = settle(&theme, 1000.0, |ui| {
+        let mut sel = 0;
+        ui.add(Select::new("res", &mut sel, &options)).rect.width()
+    })
+    .0;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Control {
+        Select,
+        Slider,
+        Input,
+    }
+    for control in [Control::Select, Control::Slider, Control::Input] {
+        let row = |ui: &mut Ui| {
+            let mut r = (Rect::NOTHING, Rect::NOTHING, Rect::NOTHING);
+            Card::new().show(ui, |ui| {
+                card_content(ui, |ui| {
+                    r.0 = Field::new()
+                        .horizontal()
+                        .show(ui, |ui| {
+                            r.1 = field_label(ui, label).rect;
+                            r.2 = match control {
+                                Control::Select => {
+                                    let mut sel = 0;
+                                    ui.add(Select::new("res", &mut sel, &options)).rect
+                                }
+                                Control::Slider => {
+                                    let mut q = 5.0;
+                                    ui.add(Slider::new(&mut q, 0.0..=9.0)).rect
+                                }
+                                Control::Input => {
+                                    let mut s = String::new();
+                                    ui.add(Input::new(&mut s)).rect
+                                }
+                            };
+                        })
+                        .response
+                        .rect;
+                });
+            });
+            r
+        };
+        // Every pass from the second on lays the row out alike.
+        let ctx = egui::Context::default();
+        theme.apply(&ctx);
+        ctx.set_theme(egui::Theme::Light);
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 800.0))),
+            ..Default::default()
+        };
+        let mut passes = Vec::new();
+        for _ in 0..4 {
+            let mut r = None;
+            ctx.run_ui(input(), |ui| r = Some(row(ui)))
+                .drop_without_applying_deltas();
+            passes.push(r.expect("ran"));
+        }
+        assert!(
+            passes[1..].iter().all(|p| *p == passes[1]),
+            "{control:?}: {passes:?}"
+        );
+        let (field, l, c) = passes[3];
+        let w = field.width();
+        assert!(w > 340.0 && w < 400.0, "{control:?}: field {field:?}");
+        let (want_label, want_control) = match control {
+            Control::Select => (w - 12.0 - trigger, trigger),
+            Control::Slider | Control::Input => {
+                let l = (natural * (w - 12.0) / (natural + w)).max(longest);
+                (l, w - 12.0 - l)
+            }
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        assert!(
+            near(l.width(), want_label),
+            "{control:?}: label {} want {want_label}",
+            l.width()
+        );
+        assert!(
+            near(c.width(), want_control),
+            "{control:?}: control {} want {want_control}",
+            c.width()
+        );
+        assert_eq!(l.left(), field.left(), "{control:?}");
+        assert!(near(c.left() - l.right(), 12.0), "{control:?}: gap");
+        assert!(
+            near(c.right(), field.right()),
+            "{control:?}: {c:?} {field:?}"
+        );
+    }
+}
+
+/// The issue's rows (#39): a Select and a Slider, each after the label of
+/// a horizontal field, in a 400 px card. The trigger keeps its width, the
+/// slider shares the row with its label.
+#[test]
+fn field_horizontal_select_slider_snapshot() {
+    use shadcn_egui::components::card::{card_content, Card};
+    common::snapshot_all("field_horizontal_select_slider", vec2(440.0, 170.0), |ui| {
+        ui.allocate_ui(vec2(400.0, 150.0), |ui| {
+            ui.set_width(400.0);
+            Card::new().show(ui, |ui| {
+                card_content(ui, |ui| {
+                    FieldGroup::new().show(ui, |ui| {
+                        let mut res = 0;
+                        Field::new()
+                            .horizontal()
+                            .label("Resolution")
+                            .show(ui, |ui| {
+                                ui.add(Select::new(
+                                    "res",
+                                    &mut res,
+                                    &["1920 x 1080", "1280 x 720", "640 x 480"],
+                                ))
+                            });
+                        let mut q = 6.0;
+                        Field::new()
+                            .horizontal()
+                            .label("Quality")
+                            .show(ui, |ui| ui.add(Slider::new(&mut q, 0.0..=9.0)));
+                    });
+                });
+            });
+        });
+    });
 }
