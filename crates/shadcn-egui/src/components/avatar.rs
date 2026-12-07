@@ -535,7 +535,7 @@ impl Composite {
     fn render(&self) -> ColorImage {
         let [w, h] = self.size;
         let src = &*self.pixels;
-        let [iw, ih] = src.size.map(|v| v as f32);
+        let [iw, ih] = src.resolution().map(|v| v as f32);
         let scale = (w as f32 / iw).max(h as f32 / ih);
         let half = Vec2::new(w as f32, h as f32) * HALF;
         let inner = AfterBorder {
@@ -594,11 +594,11 @@ fn coverage(p: Pos2, rect: Rect, radius: [f32; 4]) -> f32 {
 /// bilinear when the image is drawn larger, the average over the
 /// `footprint` (in source pixels) when it is drawn smaller.
 fn sample(img: &ColorImage, u: f32, v: f32, footprint: f32) -> [f32; 4] {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let at = |x: isize, y: isize| {
         let x = x.clamp(0, w as isize - 1) as usize;
         let y = y.clamp(0, h as isize - 1) as usize;
-        premul(img.pixels[y * w + x])
+        premul(img.pixels()[y * w + x])
     };
     let mut acc = [0.0; 4];
     if footprint <= ONE {

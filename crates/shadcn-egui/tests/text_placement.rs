@@ -112,7 +112,7 @@ fn row_baselines(t: &TextShape, ppp: f32, atlas: &egui::ColorImage) -> Vec<f32> 
                 for k in 0..n {
                     let texel = (v0.round() as i64 + k) as usize;
                     let sum: f32 = (u0.round() as usize..u1.round() as usize)
-                        .map(|x| f32::from(atlas.pixels[texel * atlas.size[0] + x].a()))
+                        .map(|x| f32::from(atlas.pixels()[texel * atlas.resolution()[0] + x].a()))
                         .sum();
                     *rows.entry(y0 + k).or_default() += sum;
                 }

@@ -18,14 +18,14 @@ repository = "https://github.com/oetiker/shadcn-egui"
 # with egui 0.34, whose default `default_fonts` held all four; egui 0.37
 # turned `default_fonts` off by default and moved the emoji faces into
 # `monochrome_emoji_fonts`.
-egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
-egui_extras = { version = "0.37", default-features = false }
+egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui_extras = { version = "0.38", default-features = false }
 log = "0.4"
 # Font tables for the text path: glyph advances and GPOS kerning in
 # Chrome's fixed-point rounding, with kerning across sections, which
 # egui's per-section shaping does not give. Pinned to the version egui's
 # epaint uses, so no second copy enters the build.
-skrifa = { version = "=0.44.0", default-features = false, features = ["std"] }
+skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
 shadcn-egui-core = { path = "crates/shadcn-egui-core", version = "0.9.0" }
 # BEGIN fontgen
 shadcn-egui-font-inter = { path = "crates/shadcn-egui-font-inter", version = "0.9.0" }

@@ -560,6 +560,17 @@ impl TextLook {
         }
         // `starts[i]`: a line starts at char `i` after a chosen break.
         let mut starts = vec![false; n + 1];
+        // A hanging indent, as egui's: the `wrap_indent` of the section
+        // holding a paragraph's first char moves the rows that paragraph
+        // wraps onto (not its first) and narrows them, in left-aligned
+        // text that is not justified (`LayoutSection::wrap_indent`).
+        let hangs = job.halign == Align::LEFT && !job.justify;
+        let wrap_indent = |first: usize| {
+            section_of
+                .get(first)
+                .filter(|_| hangs)
+                .map_or(0.0, |&si| job.sections[si].wrap_indent.max(0.0))
+        };
         if breaking {
             let ppp = ctx.pixels_per_point();
             let size = job
@@ -611,7 +622,11 @@ impl TextLook {
                     })
                     .collect();
                 let cands = wrap::candidates(&edges);
+                let indent = wrap_indent(first) * ppp;
+                // The score breakers take one width for every line: a
+                // hanging indent keeps the greedy breaks.
                 let style = match self.wrap_style {
+                    _ if indent > 0.0 => None,
                     Some(TextWrap::Balance) if p == 0 => Some(wrap::Style::Balance),
                     Some(TextWrap::Pretty) => Some(wrap::Style::Pretty),
                     _ => None,
@@ -622,9 +637,13 @@ impl TextLook {
                     })
                     .unwrap_or_else(|| {
                         if self.break_word {
-                            wrap::break_word(&wrap::candidates_with(&edges, true), width * ppp)
+                            wrap::break_word(
+                                &wrap::candidates_with(&edges, true),
+                                width * ppp,
+                                indent,
+                            )
                         } else {
-                            wrap::normal(&cands, width * ppp)
+                            wrap::normal(&cands, width * ppp, indent)
                         }
                     });
                 for s in found {
@@ -661,7 +680,7 @@ impl TextLook {
         // the width only to justify, or to fit the overflow character into
         // the last row a row limit keeps.
         let limited = job.wrap.max_rows != usize::MAX;
-        out.wrap = job.wrap.clone();
+        out.wrap = job.wrap;
         match wrap {
             TextWrapMode::Extend => out.wrap.max_width = f32::INFINITY,
             TextWrapMode::Wrap if breaking && !job.justify && !limited => {
@@ -683,6 +702,10 @@ impl TextLook {
         let mut pens: Vec<f32> = Vec::with_capacity(n);
         let mut widths: Vec<f32> = Vec::with_capacity(n);
         let mut drawn: Vec<(char, usize)> = Vec::with_capacity(n + 8);
+        // Per section of `out`: the hanging indent of the row it starts
+        // (0 where it starts none, or a paragraph's first row).
+        let mut indents: Vec<f32> = Vec::with_capacity(n);
+        let mut indent = 0.0;
         let mut pen = 0.0;
         let mut line_start = true;
         let mut prev_section = usize::MAX;
@@ -691,15 +714,20 @@ impl TextLook {
         for (i, &c) in chars.iter().enumerate() {
             let si = section_of.get(i).copied().unwrap_or(0);
             let section = &job.sections[si];
+            if i == 0 || chars[i - 1] == '\n' {
+                indent = wrap_indent(i);
+            }
             if starts[i] && !(i > 0 && chars[i - 1] == ' ') {
                 // After a hyphen: a forced break goes into egui's job only.
                 let at = out.text.len();
                 out.text.push('\n');
                 out.sections.push(egui::text::LayoutSection {
                     leading_space: 0.0,
+                    wrap_indent: 0.0,
                     byte_range: ByteIndex(at)..ByteIndex(at + 1),
                     format: job.sections[section_of[i - 1]].format.clone(),
                 });
+                indents.push(0.0);
                 drawn.push(('\n', out.sections.len() - 1));
                 origin.push(None);
                 pens.push(0.0);
@@ -742,9 +770,11 @@ impl TextLook {
             out.text.push(c);
             out.sections.push(egui::text::LayoutSection {
                 leading_space: gap,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(at)..ByteIndex(out.text.len()),
                 format,
             });
+            indents.push(if line_start && starts[i] { indent } else { 0.0 });
             drawn.push((c, out.sections.len() - 1));
             origin.push(Some(i));
             // egui's own pen: the advance it gives the section before, then
@@ -779,6 +809,8 @@ impl TextLook {
             // How far the section's first glyph moved; its other glyphs
             // move with it.
             let mut shift = 0.0;
+            // A wrapped row moves by its hanging indent, as egui moves it.
+            let mut row_indent = None;
             for glyph in &mut row.glyphs {
                 let ahead = (next..drawn.len().min(next + 4)).find(|&k| drawn[k].0 == glyph.chr);
                 let at = match (ahead, last) {
@@ -787,6 +819,7 @@ impl TextLook {
                     (None, _) => next.min(drawn.len().saturating_sub(1)),
                 };
                 let Some(&(_, s)) = drawn.get(at) else { break };
+                row_indent.get_or_insert(indents[s]);
                 if !justify {
                     if section != Some(s) {
                         shift = pens[s] - glyph.pos.x;
@@ -801,6 +834,7 @@ impl TextLook {
                     row.size.x = pens[s] + widths[s];
                 }
             }
+            placed.pos.x += row_indent.unwrap_or(0.0);
             right = right.max(placed.pos.x + row.size.x);
             if placed.ends_with_newline {
                 while drawn.get(next).is_some_and(|d| d.0 != '\n') {
@@ -1687,6 +1721,76 @@ mod tests {
                 assert_eq!(baselines(block.galley(), ppp), [(g / 2.0).floor() + a]);
             });
         }
+    }
+
+    /// A caller's `LayoutSection::wrap_indent` hangs as in egui: the rows a
+    /// paragraph wraps onto start at the indent of the section holding its
+    /// first char and fit the width with it, its first row does not move,
+    /// and centred text keeps no indent.
+    #[test]
+    fn a_hanging_indent_moves_and_narrows_the_wrapped_rows() {
+        with_ui(1.0, |ui| {
+            let look = TextLook::resolve(ui, &[&Recipe::default()], State::NONE);
+            let item = "- one two three four five six seven eight";
+            let mut job = LayoutJob::default();
+            for (text, indent) in [(format!("{item}\n"), 12.0), (item.to_owned(), 24.0)] {
+                let start = job.text.len();
+                job.text.push_str(&text);
+                job.sections.push(egui::text::LayoutSection {
+                    wrap_indent: indent,
+                    ..egui::text::LayoutSection::new(
+                        ByteIndex(start)..ByteIndex(job.text.len()),
+                        egui::TextFormat::simple(look.font_id(ui.ctx()), Color32::PLACEHOLDER),
+                    )
+                });
+            }
+            let width = 100.0;
+            let block = look.layout(ui, job.clone(), TextWrapMode::Wrap, width);
+            let rows = &block.galley().rows;
+            // The row that starts at the second paragraph's first char.
+            let mut at = 0;
+            let starts: Vec<usize> = rows
+                .iter()
+                .map(|r| {
+                    let s = at;
+                    at += r.char_count_including_newline().0;
+                    s
+                })
+                .collect();
+            let second = starts
+                .iter()
+                .position(|&s| s == item.chars().count() + 1)
+                .expect("a row starts the second paragraph");
+            assert!(
+                second >= 2 && rows.len() >= second + 2,
+                "{} rows",
+                rows.len()
+            );
+            for (k, row) in rows.iter().enumerate() {
+                let want = match k {
+                    0 => 0.0,
+                    k if k < second => 12.0,
+                    k if k == second => 0.0,
+                    _ => 24.0,
+                };
+                assert_eq!(row.pos.x, want, "row {k}");
+                assert!(
+                    row.rect().max.x <= width + 0.01,
+                    "row {k} overflows: {:?}",
+                    row.rect()
+                );
+            }
+            // Centred: no hanging indent, as in egui.
+            job.halign = Align::Center;
+            let block = look.layout(ui, job, TextWrapMode::Wrap, width);
+            let rows = &block.galley().rows;
+            let widths: Vec<f32> = rows.iter().map(|r| r.size.x).collect();
+            assert!(rows.len() >= 4, "{widths:?}");
+            for row in &rows[1..] {
+                let centre = |r: &egui::epaint::text::PlacedRow| r.pos.x + r.size.x / 2.0;
+                assert!((centre(row) - centre(&rows[0])).abs() < 0.5, "{widths:?}");
+            }
+        });
     }
 
     #[test]

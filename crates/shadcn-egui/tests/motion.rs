@@ -578,7 +578,7 @@ fn shadow_alpha(ctx: &egui::Context, shapes: &[egui::Shape]) -> u8 {
         .filter_map(|m| {
             let texel = uploads
                 .get(&m.texture_id)?
-                .pixels
+                .pixels()
                 .iter()
                 .map(|p| p.a())
                 .max()?;

@@ -49,6 +49,8 @@ const DEFAULT_SIZE: &str = "the component's default sizing";
 const ANCHOR: &str = "bits-ui anchor variable: its value comes from the placement, which the crate computes itself (conformance 5.6)";
 /// D-100 (a).
 const FONT_SANS: &str = "sets the theme's sans font, which crate text uses already (D-100)";
+const FONT_MONO: &str =
+    "sets the theme's mono font, which egui code text (`TextStyle::Monospace`) uses already";
 const DEAD_BLEND: &str = "`background-blend-mode` without a background image: the browser paints the plain colour (dead rule, conformance 2.8)";
 const CENTRE: &str = "dialog centring: egui centres the dialog window";
 const INHERIT_RADIUS: &str = "clips the content to the parent's radius; egui clips to a rectangle (accepted difference, as card's `overflow-hidden`)";
@@ -70,6 +72,7 @@ const IGNORE_EXACT: &[(&str, &str)] = &[
     ("h-auto", LAYOUT),
     ("mx-auto", LAYOUT),
     ("font-sans", FONT_SANS),
+    ("font-mono", FONT_MONO),
     ("bg-blend-color", DEAD_BLEND),
     ("select-none", BROWSER),
     ("pointer-events-none", BROWSER),
@@ -449,6 +452,10 @@ pub fn utility(u: &str, pseudo: Option<Pseudo>) -> U {
         "ring" => return px(&[RingWidth], 1.0),
         "outline" => return px(&[OutlineWidth], 1.0),
         "rounded-[inherit]" => return U::Ignore(INHERIT_RADIUS),
+        // Tailwind's own `--radius` (0.25rem, `@theme default inline`):
+        // the app CSS the shadcn CLI writes sets `--radius` in `:root`,
+        // outside `@theme`, so the bare utility does not follow it.
+        "rounded" => return U::Set(vec![(Radius, Value::Radius(RadiusV::Px(4.0)))]),
         _ => {}
     }
     for (prefix, field) in [

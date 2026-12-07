@@ -6,9 +6,11 @@ use crate::model::{state_expr, Field};
 use crate::resolve::{Decl, Part};
 use std::collections::BTreeMap;
 
-/// `cn-button-size-icon-xs` → `button_size_icon_xs`; `slot:separator` → `separator`.
+/// `cn-button-size-icon-xs` → `button_size_icon_xs`; `slot:separator` → `separator`;
+/// `example:typography-inline-code` → `typography_inline_code`.
 pub fn field_name(part: &str) -> String {
     part.strip_prefix("slot:")
+        .or_else(|| part.strip_prefix("example:"))
         .unwrap_or_else(|| part.trim_start_matches("cn-"))
         .replace('-', "_")
 }
@@ -27,9 +29,13 @@ pub fn fields(styles: &[&[Part]]) -> Vec<(String, String)> {
     }
     let mut out = Vec::new();
     for (i, p) in first.iter().enumerate() {
-        let doc = match p.name.strip_prefix("slot:") {
-            Some(s) => format!("`data-slot=\"{s}\"` (no style marker)"),
-            None => format!("`{}`", p.name),
+        let doc = match (
+            p.name.strip_prefix("slot:"),
+            p.name.strip_prefix("example:"),
+        ) {
+            (Some(s), _) => format!("`data-slot=\"{s}\"` (no style marker)"),
+            (_, Some(e)) => format!("registry example `{e}.svelte` (no style marker)"),
+            _ => format!("`{}`", p.name),
         };
         out.push((field_name(&p.name), doc));
         if styles.iter().any(|s| !s[i].marker.after.is_empty()) {

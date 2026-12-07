@@ -845,3 +845,8 @@ Unsupported classes in shipped markers: **0** (exportable)
 - ignored `relative`: structure: egui layout is done by the component
 - ignored `flex-1`: structure: egui layout is done by the component
 
+## `example:typography-inline-code`
+
+- ignored `relative`: structure: egui layout is done by the component
+- ignored `font-mono`: sets the theme's mono font, which egui code text (`TextStyle::Monospace`) uses already
+

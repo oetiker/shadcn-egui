@@ -147,15 +147,15 @@ fn fill_edges_are_anti_aliased_by_coverage() {
         1.0,
     );
     assert_eq!(drawn, Rect::from_min_size(pos2(0.0, 0.0), vec2(20.0, 20.0)));
-    assert_eq!(img.size, [20, 20]);
-    let a = |x: usize| i32::from(img.pixels[10 * 20 + x].a());
+    assert_eq!(img.resolution(), [20, 20]);
+    let a = |x: usize| i32::from(img.pixels()[10 * 20 + x].a());
     assert_eq!(a(2), 0, "outside");
     assert!((a(3) - 170).abs() <= 2, "two thirds covered: {}", a(3));
     assert_eq!(a(4), 255, "inside");
     assert!((a(7) - 128).abs() <= 2, "half covered: {}", a(7));
     assert_eq!(a(10), 0, "the hole");
     assert_eq!(
-        img.pixels[10 * 20 + 4],
+        img.pixels()[10 * 20 + 4],
         Color32::from_white_alpha(255),
         "white coverage"
     );
@@ -169,7 +169,7 @@ fn icon_snaps_to_physical_pixels() {
         Rect::from_min_size(pos2(10.1, 20.3), vec2(24.0, 24.0)),
         1.25,
     );
-    assert_eq!(img.size, [30, 30]);
+    assert_eq!(img.resolution(), [30, 30]);
     let px = drawn.min.to_vec2() * 1.25;
     assert!((px - vec2(13.0, 25.0)).length() < 1e-4, "{px:?}");
     assert!((drawn.size() * 1.25 - vec2(30.0, 30.0)).length() < 1e-4);
@@ -287,9 +287,9 @@ fn odd_rects_do_not_panic() {
         });
         for (_, img) in &p.uploads {
             assert!(
-                img.size[0] <= 1024 && img.size[1] <= 1024,
+                img.resolution()[0] <= 1024 && img.resolution()[1] <= 1024,
                 "{rect:?}: {:?}",
-                img.size
+                img.resolution()
             );
         }
     }
@@ -460,7 +460,7 @@ fn translucent_layers_are_faded_in_the_texture() {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(24.0, 24.0)),
         1.0,
     );
-    let a = |x: usize, y: usize| i32::from(img.pixels[y * 24 + x].a());
+    let a = |x: usize, y: usize| i32::from(img.pixels()[y * 24 + x].a());
     // Row 5 lies inside the line at y = 6 (5..7), and so on.
     assert_eq!(a(12, 5), 255, "opaque line");
     assert!((a(12, 11) - 102).abs() <= 1, "0.4 line: {}", a(12, 11));

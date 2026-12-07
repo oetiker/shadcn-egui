@@ -10,7 +10,13 @@ are recorded here. The format is based on
 
 ### Changed
 
+- shadcn-egui now builds on egui 0.38: an app moves its egui, eframe, egui-winit, egui_extras and egui_kittest dependencies to 0.38 with it.
+- Code text an app writes with egui's `RichText::code` now looks like shadcn's inline code, from the style's new `typography_inline_code` recipe: a muted background with 4 px rounded corners and a little space on each side, in the theme's text colour; it had egui's own grey background in every theme. The text keeps the theme's monospace size (13 px) and regular weight, where shadcn's inline code is 14 px and semibold: egui code text has no size or weight of its own.
+- build-ui skill: it names egui 0.38 for the app's egui, egui_kittest, egui_extras and egui-winit dependencies, where it named 0.37.
+
 ### Fixed
+
+- Text the crate lays out (labels, titles, descriptions, `TextLook::layout`) now keeps the hanging indent an app sets with egui's `LayoutSection::wrap_indent`: the rows a paragraph wraps onto start at the indent and wrap to fit the width with it, as in an egui label. The indent was ignored, so the wrapped rows of a list item started under its bullet. Such a paragraph breaks its lines as plain wrapped text even where the look asks for balanced or pretty wrapping.
 
 ## 0.9.0 - 2026-12-07
 

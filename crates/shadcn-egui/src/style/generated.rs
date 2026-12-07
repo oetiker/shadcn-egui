@@ -319,6 +319,8 @@ pub struct Style {
     pub scroll_area_thumb: Box<Recipe>,
     /// `data-slot="spinner"` (no style marker)
     pub spinner: Box<Recipe>,
+    /// registry example `typography-inline-code.svelte` (no style marker)
+    pub typography_inline_code: Box<Recipe>,
 }
 
 /// The rank a generated rule under one state flag has: the rank of the

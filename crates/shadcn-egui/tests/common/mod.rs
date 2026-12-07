@@ -270,10 +270,10 @@ pub fn textured_alpha(
                 continue;
             }
             let uv = a.uv.to_vec2() * w[0] + b.uv.to_vec2() * w[1] + c.uv.to_vec2() * w[2];
-            let [iw, ih] = image.size;
+            let [iw, ih] = image.resolution();
             let x = ((uv.x * iw as f32).floor() as usize).min(iw - 1);
             let y = ((uv.y * ih as f32).floor() as usize).min(ih - 1);
-            let texel = f32::from(image.pixels[y * iw + x].a());
+            let texel = f32::from(image.pixels()[y * iw + x].a());
             return texel * f32::from(a.color.a()) / 255.0;
         }
     }

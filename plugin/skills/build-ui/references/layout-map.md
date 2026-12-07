@@ -25,7 +25,7 @@ The helpers live in `shadcn_egui::layout`.
 Every gap `N` here is a named constant from the design (Tailwind `gap-N` is
 N×4 px); see the hard rules in SKILL.md. `StripBuilder` comes from
 `egui_extras`, which shadcn-egui does not depend on; an app that uses it adds
-`egui_extras = { version = "0.37", default-features = false }`.
+`egui_extras = { version = "0.38", default-features = false }`.
 
 `StripBuilder` puts `ui.spacing().item_spacing.x` between its cells
 (`.y` in a vertical strip), 8 px by default, where a grid or flex row

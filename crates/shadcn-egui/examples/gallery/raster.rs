@@ -141,14 +141,14 @@ impl Rasterizer {
         for (id, image_deltas) in &delta.set {
             for image_delta in image_deltas {
                 let ImageData::Color(image) = &image_delta.image;
-                let [w, h] = image.size;
+                let [w, h] = image.resolution();
                 match image_delta.pos {
                     None => {
                         self.textures.insert(
                             *id,
                             Texture {
                                 size: [w, h],
-                                pixels: image.pixels.clone(),
+                                pixels: image.pixels().to_vec(),
                                 options: image_delta.options,
                             },
                         );
@@ -160,7 +160,8 @@ impl Rasterizer {
                         };
                         for row in 0..h {
                             let dst = (y + row) * tex.size[0] + x;
-                            tex.pixels[dst..dst + w].copy_from_slice(&image.pixels[row * w..][..w]);
+                            tex.pixels[dst..dst + w]
+                                .copy_from_slice(&image.pixels()[row * w..][..w]);
                         }
                         // The font atlas only grows into unused space; other
                         // textures may change under triangles that did not.

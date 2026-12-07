@@ -263,7 +263,7 @@ impl ImageLoader for IconLoader {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .map(|i| i.pixels.len() * std::mem::size_of::<Color32>())
+            .map(|i| std::mem::size_of_val(i.pixels()))
             .sum()
     }
 }
@@ -326,8 +326,8 @@ mod tests {
             image
         };
         let (mask, text) = (load(true), load(false));
-        assert_eq!(mask.size, [32, 32]);
-        let inked = |i: &ColorImage| *i.pixels.iter().max_by_key(|p| p.a()).expect("pixels");
+        assert_eq!(mask.resolution(), [32, 32]);
+        let inked = |i: &ColorImage| *i.pixels().iter().max_by_key(|p| p.a()).expect("pixels");
         assert_eq!(inked(&mask), Color32::WHITE);
         // An untinted atom bakes in the text colour.
         let ink = ctx.global_style().visuals.text_color();

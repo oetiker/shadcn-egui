@@ -3,8 +3,8 @@
 use crate::color::{oklch_to_srgb as c, oklch_to_srgb_a as ca, Tone};
 use crate::style::app::{AppMap, Resolved, ResolvedPair};
 use crate::style::{
-    pick, AppEnum, AppVariant, Edit, Paint, Radius, Role, Rung, ShadowLevel, SizeEnum, State,
-    Style, TextSize, VariantEnum, Weight,
+    pick, pick_len, AppEnum, AppVariant, Edit, Paint, Prop, Radius, Recipe, Role, Rung,
+    ShadowLevel, SizeEnum, State, Style, TextSize, VariantEnum, Weight,
 };
 use egui::Color32;
 use shadcn_egui_core::IconSlots;
@@ -427,7 +427,11 @@ impl Theme {
 
     /// The palette colour of a style role.
     pub fn role(&self, r: Role) -> Color32 {
-        let p = self.palette();
+        self.role_in(r, self.mode)
+    }
+    /// [`Theme::role`] in `mode`, whatever mode this theme resolves in.
+    fn role_in(&self, r: Role, mode: egui::Theme) -> Color32 {
+        let p = self.palette_of(mode);
         match r {
             Role::Background => p.background,
             Role::Foreground => p.foreground,
@@ -452,7 +456,7 @@ impl Theme {
             Role::Black => Color32::BLACK,
             Role::Transparent => Color32::TRANSPARENT,
             Role::Custom(name) => {
-                let c = self.apps.color(name.name(), self.is_dark());
+                let c = self.apps.color(name.name(), mode == egui::Theme::Dark);
                 debug_assert!(
                     c.is_some(),
                     "app colour {name:?} is not defined in the theme"
@@ -469,12 +473,15 @@ impl Theme {
     /// [`Theme::paint`] with the unclipped colour it stands for, which a
     /// fade or mix takes: the role's token at the paint's alpha.
     pub(crate) fn tone(&self, p: Paint) -> Tone {
+        self.tone_in(p, self.mode)
+    }
+    /// [`Theme::tone`] in `mode`, whatever mode this theme resolves in.
+    fn tone_in(&self, p: Paint, mode: egui::Theme) -> Tone {
+        let role = |r| Tone::of(self.role_in(r, mode));
         match p {
-            Paint::Role(r, a) if a >= 1.0 => Tone::of(self.role(r)),
-            Paint::Role(r, a) => Tone::of(self.role(r)).faded(a),
-            Paint::Mix(a, b, t) => {
-                Tone::mix_oklch(Tone::of(self.role(a)), Tone::of(self.role(b)), t)
-            }
+            Paint::Role(r, a) if a >= 1.0 => role(r),
+            Paint::Role(r, a) => role(r).faded(a),
+            Paint::Mix(a, b, t) => Tone::mix_oklch(role(a), role(b), t),
         }
     }
     /// A text size in px, from [`Metrics`].
@@ -1378,6 +1385,42 @@ impl Theme {
         for w in [&mut v.widgets.hovered, &mut v.widgets.active] {
             w.bg_fill = p.accent;
             w.weak_bg_fill = p.accent;
+        }
+        v.code = self.code_visuals(dark);
+    }
+
+    /// `RichText::code` as shadcn's inline code (the
+    /// `typography_inline_code` recipe): its fill, corner radius and
+    /// padding. egui's margin is whole points, so `px-[0.3rem]` is 5 and
+    /// `py-[0.2rem]` 3; its top and bottom take no layout space, as CSS
+    /// padding on inline text. The text keeps `TextStyle::Monospace` and
+    /// the text colour: egui's code text has no weight (`font-semibold`)
+    /// and no size of its own (`text-sm`).
+    fn code_visuals(&self, dark: bool) -> egui::style::CodeVisuals {
+        let r = [&*self.style.typography_inline_code];
+        let s = State::NONE.with(State::DARK, dark);
+        let mode = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        let pad = |f: fn(&Recipe) -> &Prop<f32>| pick_len(&r, f, s).round() as i8;
+        egui::style::CodeVisuals {
+            bg_color: pick(&r, |r| &r.bg, s)
+                .map_or(Color32::TRANSPARENT, |b| self.tone_in(b, mode).color),
+            stroke: Stroke::NONE,
+            text_color: None,
+            corner_radius: egui::CornerRadius::same(
+                pick(&r, |r| &r.radius, s)
+                    .map_or(0.0, |v| self.radius_px(v, f32::INFINITY))
+                    .round() as u8,
+            ),
+            margin: egui::Margin {
+                left: pad(|r| &r.pad_left),
+                right: pad(|r| &r.pad_right),
+                top: pad(|r| &r.pad_top),
+                bottom: pad(|r| &r.pad_bottom),
+            },
         }
     }
 }

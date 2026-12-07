@@ -18,6 +18,37 @@ fn apply_sets_panel_fill_and_stores_theme() {
     );
 }
 
+/// `RichText::code` is shadcn's inline code in both modes
+/// (typography-inline-code: `rounded bg-muted px-[0.3rem] py-[0.2rem]`):
+/// the muted fill, Tailwind's own 4 px `rounded` (not the theme radius),
+/// and the padding in whole points.
+#[test]
+fn inline_code_is_shadcn_inline_code() {
+    let ctx = egui::Context::default();
+    let t = Theme::vega();
+    t.apply(&ctx);
+    for (mode, muted) in [
+        (egui::Theme::Dark, t.dark.muted),
+        (egui::Theme::Light, t.light.muted),
+    ] {
+        let code = ctx.style_of(mode).visuals.code;
+        assert_eq!(code.bg_color, muted, "{mode:?}");
+        assert_eq!(code.corner_radius, egui::CornerRadius::same(4), "{mode:?}");
+        assert_eq!(
+            code.margin,
+            egui::Margin {
+                left: 5,
+                right: 5,
+                top: 3,
+                bottom: 3
+            },
+            "{mode:?}"
+        );
+        assert_eq!(code.stroke, egui::Stroke::NONE, "{mode:?}");
+        assert_eq!(code.text_color, None, "{mode:?}");
+    }
+}
+
 #[test]
 fn radius_scale_is_derived() {
     let t = Theme::vega();

@@ -143,7 +143,7 @@ pub(crate) fn shadow_shape(
     cache(&mut |c| ids = c.get(&closed, &turns, viewport, at, &key));
     let ids = ids.unwrap_or_else(|| {
         let images = plan.images(&device);
-        let bytes = images.iter().map(|i| i.pixels.len() * 4).sum();
+        let bytes = images.iter().map(|i| i.pixels().len() * 4).sum();
         let mut spare = None;
         cache(&mut |c| spare = c.spare(viewport, at, images.len()));
         let tiles: Vec<TextureHandle> = match spare {
@@ -1494,10 +1494,10 @@ mod tests {
                         |v: &egui::epaint::Vertex| f64::from(if k == 0 { v.uv.x } else { v.uv.y });
                     wa * f(&a) + wb * f(&b) + wc * f(&c)
                 };
-                let [w, h] = image.size;
+                let [w, h] = image.resolution();
                 let x = ((uv(0) * w as f64).floor() as usize).min(w - 1);
                 let y = ((uv(1) * h as f64).floor() as usize).min(h - 1);
-                let texel = f64::from(image.pixels[y * w + x].a());
+                let texel = f64::from(image.pixels()[y * w + x].a());
                 found = texel * f64::from(a.color.a()) / 255.0;
                 hits += 1;
                 break;
@@ -1878,7 +1878,7 @@ mod tests {
         );
         let (a, b) = (one.images(&device), tiled.images(&device));
         assert_eq!(a.len(), 1);
-        assert!(b.len() > 4 && b.iter().all(|i| i.size[0] <= 64 && i.size[1] <= 64));
+        assert!(b.len() > 4 && b.iter().all(|i| i.width() <= 64 && i.height() <= 64));
         let ids = |n: usize| (0..n as u64).map(egui::TextureId::User).collect::<Vec<_>>();
         let (sa, sb) = (
             one.shape(&ids(a.len()), [0.0; 2], 1.0, 1.0),

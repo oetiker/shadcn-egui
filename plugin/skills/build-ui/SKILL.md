@@ -33,11 +33,11 @@ Use the crate version that matches this skill: the `version` in
 `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`. Enable only the `font-*`
 and `icons-*` features the design uses (`references/presets.md` lists them).
 The crate does not re-export egui, so the app depends on the egui version the
-crate uses, `egui = "0.37"` for 0.8:
+crate uses, `egui = "0.38"` for this version:
 
 ```bash
 cargo add shadcn-egui@<version> --features font-geist,icons-hugeicons
-cargo add egui@0.37
+cargo add egui@0.38
 ```
 
 A path or git dependency takes the features in `Cargo.toml`:
@@ -308,7 +308,7 @@ dev-only: `egui_kittest` and `wgpu` never reach a shipped binary.
 
 ```toml
 [dev-dependencies]
-egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
 ```
 
 ```rust,ignore
@@ -332,7 +332,7 @@ fn settings_screen_dark() {
 the builder's `.with_theme(..)`. Applying it inside `build_ui` would apply it
 every frame, which the hard rules forbid.
 
-`h.run()` panics when a control has no accessible name (egui_kittest 0.37
+`h.run()` panics when a control has no accessible name (egui_kittest
 checks every button, link, text field, checkbox, switch, slider, select and
 option). Name it as on the web page: its text, a `Field` label, `.label(..)`,
 or the text of its choice card.
