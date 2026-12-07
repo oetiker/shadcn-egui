@@ -197,7 +197,7 @@ icons-hugeicons = ["dep:shadcn-egui-icons-hugeicons"]
 icons-all = ["icons-tabler", "icons-phosphor", "icons-remixicon", "icons-hugeicons"]
 
 [dev-dependencies]
-eframe = "0.37"
+eframe = "0.38"
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
 # Composes the README's settings image from two snapshot renders; already
 # in the tree through egui_kittest.
