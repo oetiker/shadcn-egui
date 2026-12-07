@@ -122,6 +122,70 @@ fn show_returns_the_text_edit_output() {
     assert!(cursor.is_some(), "a focused field reports its cursor");
 }
 
+/// The font families of every section of the text shapes `out` paints.
+fn families(out: &egui::FullOutput) -> Vec<egui::FontFamily> {
+    common::text_shapes(out)
+        .iter()
+        .flat_map(|t| t.galley.job.sections.iter())
+        .map(|s| s.format.font_id.family.clone())
+        .collect()
+}
+
+/// `font-mono` (#54): a monospace textarea lays out its text and its
+/// hint text in `FontFamily::Monospace` at the recipe's size, with the
+/// line height of the plain field; the plain field keeps the body font.
+#[test]
+fn a_monospace_textarea_lays_out_text_and_hint_in_monospace() {
+    let theme = Theme::vega();
+    let text = "PrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nListenPort = 51820";
+    let galley = |mono: bool| {
+        let ctx = egui::Context::default();
+        theme.apply(&ctx);
+        let mut text = text.to_owned();
+        let mut galley = None;
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                galley = Some(Textarea::new(&mut text).monospace(mono).show(ui).galley);
+            })
+            .drop_without_applying_deltas();
+        }
+        galley.expect("ran")
+    };
+    let (mono, plain) = (galley(true), galley(false));
+    for s in &mono.job.sections {
+        assert_eq!(s.format.font_id.family, egui::FontFamily::Monospace);
+        assert_eq!(
+            s.format.font_id.size,
+            plain.job.sections[0].format.font_id.size
+        );
+    }
+    assert!(plain
+        .job
+        .sections
+        .iter()
+        .all(|s| s.format.font_id.family != egui::FontFamily::Monospace));
+    assert_eq!(mono.rows[0].height(), plain.rows[0].height(), "line height");
+
+    for mono in [true, false] {
+        let (_, out) = common::measure_output(&theme, egui::Theme::Light, |ui| {
+            let mut empty = String::new();
+            ui.add(
+                Textarea::new(&mut empty)
+                    .monospace(mono)
+                    .hint_text("[Interface]"),
+            )
+        });
+        let found = families(&out);
+        assert!(!found.is_empty(), "the hint is painted");
+        assert!(
+            found
+                .iter()
+                .all(|f| (*f == egui::FontFamily::Monospace) == mono),
+            "monospace {mono}: {found:?}"
+        );
+    }
+}
+
 /// `min-h-16`: an empty or short field is 64 px tall in every style.
 #[test]
 fn an_empty_field_takes_the_minimum_height() {

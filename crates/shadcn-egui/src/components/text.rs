@@ -110,6 +110,7 @@ pub struct TextLook {
     wrap_style: Option<TextWrap>,
     line_clamp: Option<u32>,
     break_word: bool,
+    monospace: bool,
 }
 
 impl TextLook {
@@ -163,6 +164,7 @@ impl TextLook {
             wrap_style: pick(layers, |r| &r.text_wrap, state),
             line_clamp: pick(layers, |r| &r.line_clamp, state),
             break_word: false,
+            monospace: false,
         }
     }
 
@@ -171,6 +173,14 @@ impl TextLook {
     #[inline]
     pub fn heading(mut self, heading: bool) -> Self {
         self.heading = heading;
+        self
+    }
+
+    /// `font-mono`: egui's `FontFamily::Monospace` at the look's size,
+    /// in place of the body or heading font.
+    #[inline]
+    pub(crate) fn monospace(mut self, monospace: bool) -> Self {
+        self.monospace = monospace;
         self
     }
 
@@ -230,7 +240,9 @@ impl TextLook {
 
     /// The font of text without an explicit size or family.
     pub fn font_id(&self, ctx: &egui::Context) -> FontId {
-        let family = if self.heading {
+        let family = if self.monospace {
+            FontFamily::Monospace
+        } else if self.heading {
             heading_family_for(ctx, self.weight)
         } else {
             family_for(ctx, self.weight)

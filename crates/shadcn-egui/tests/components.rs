@@ -3095,3 +3095,41 @@ fn the_input_takes_egui_text_edit_types() {
         .any(|t| t.galley.text() == "fixed"));
     assert_eq!(fixed, "fixed");
 }
+
+/// `font-mono` on an input (#54): its text and its placeholder in
+/// `FontFamily::Monospace` at the recipe's size, the field as high as a
+/// plain one; a plain input keeps the body font.
+#[test]
+fn a_monospace_input_lays_out_text_and_hint_in_monospace() {
+    use shadcn_egui::components::input::Input;
+    let theme = Theme::vega();
+    let fonts = |mono: bool, text: &str| {
+        let (rect, out) = common::measure_output(&theme, egui::Theme::Light, |ui| {
+            let mut text = text.to_owned();
+            ui.add(Input::new(&mut text).monospace(mono).hint("10.0.0.1/24"))
+        });
+        let fonts: Vec<egui::FontId> = common::text_shapes(&out)
+            .iter()
+            .flat_map(|t| t.galley.job.sections.iter())
+            .map(|s| s.format.font_id.clone())
+            .collect();
+        assert!(!fonts.is_empty(), "{text:?} is painted");
+        (rect, fonts)
+    };
+    for text in ["51820", ""] {
+        let (mono_rect, mono) = fonts(true, text);
+        let (plain_rect, plain) = fonts(false, text);
+        assert!(
+            mono.iter().all(|f| f.family == egui::FontFamily::Monospace),
+            "{text:?}: {mono:?}"
+        );
+        assert!(
+            plain
+                .iter()
+                .all(|f| f.family != egui::FontFamily::Monospace),
+            "{text:?}: {plain:?}"
+        );
+        assert!(mono.iter().all(|f| f.size == plain[0].size), "{mono:?}");
+        assert_eq!(mono_rect.height(), plain_rect.height());
+    }
+}

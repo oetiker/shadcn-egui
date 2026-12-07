@@ -57,6 +57,7 @@ pub struct Textarea<'t> {
     desired_width: Option<f32>,
     id_salt: Option<egui::IdSalt>,
     invalid: Option<bool>,
+    monospace: bool,
     variant: TextareaVariant,
 }
 
@@ -71,6 +72,7 @@ impl<'t> Textarea<'t> {
             desired_width: None,
             id_salt: None,
             invalid: None,
+            monospace: false,
             variant: TextareaVariant::Default,
         }
     }
@@ -114,6 +116,15 @@ impl<'t> Textarea<'t> {
         self
     }
 
+    /// shadcn's `font-mono` class: the text, the hint text and the
+    /// line height in egui's `FontFamily::Monospace` at the recipe's
+    /// size, for text whose columns line up (a config file, a key).
+    #[inline]
+    pub fn monospace(mut self, monospace: bool) -> Self {
+        self.monospace = monospace;
+        self
+    }
+
     /// An app variant ([`TextareaVariant::app`]).
     #[inline]
     pub fn variant(mut self, variant: impl Into<TextareaVariant>) -> Self {
@@ -138,7 +149,8 @@ impl<'t> Textarea<'t> {
             Leading::Inline,
             TextClip::Padding,
             "shadcn_egui::textarea",
-        );
+        )
+        .monospace(ui.ctx(), self.monospace);
         let g = frame.geometry;
         debug_assert!(
             pick(&l, |r| &r.field_sizing_content, g).unwrap_or(false),

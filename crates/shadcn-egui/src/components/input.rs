@@ -34,6 +34,7 @@ pub struct Input<'a> {
     max_width: Option<f32>,
     id_salt: Option<egui::IdSalt>,
     invalid: Option<bool>,
+    monospace: bool,
     variant: InputVariant,
 }
 
@@ -48,6 +49,7 @@ impl<'a> Input<'a> {
             max_width: None,
             id_salt: None,
             invalid: None,
+            monospace: false,
             variant: InputVariant::Default,
         }
     }
@@ -86,6 +88,13 @@ impl<'a> Input<'a> {
         self.invalid = Some(yes);
         self
     }
+    /// shadcn's `font-mono` class: the text, the placeholder and the
+    /// editor line in egui's `FontFamily::Monospace` at the recipe's
+    /// size.
+    pub fn monospace(mut self, yes: bool) -> Self {
+        self.monospace = yes;
+        self
+    }
     /// An app variant ([`InputVariant::app`]).
     pub fn variant(mut self, v: impl Into<InputVariant>) -> Self {
         self.variant = v.into();
@@ -110,7 +119,8 @@ impl<'a> Widget for Input<'a> {
             Leading::Field,
             TextClip::Content,
             "shadcn_egui::input",
-        );
+        )
+        .monospace(ui.ctx(), self.monospace);
         let look = frame.look.clone();
         // No height: CSS's initial `auto`, one line box in the padding box.
         let height = pick(&l, |r| &r.height, frame.geometry)

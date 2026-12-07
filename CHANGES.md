@@ -7,6 +7,7 @@ are recorded here. The format is based on
 ## [Unreleased]
 
 ### New
+- Input and Textarea take `.monospace(true)`, shadcn's `font-mono` class: the typed text, the placeholder and the line height use the monospace font at the field's text size, so base64 keys and aligned columns of a config file are easy to read and check. Setting a monospace font through egui's `override_font_id` has no effect on these fields (#54).
 
 ### Changed
 
