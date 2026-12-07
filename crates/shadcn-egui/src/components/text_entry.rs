@@ -199,7 +199,7 @@ impl<'a> TextEntry<'a> {
                 };
                 // egui's caret spans the row and 1.5 pt beyond it; the
                 // field paints Chrome's instead.
-                let blink = field.visuals().text_cursor.clone();
+                let blink = field.visuals().text_cursor;
                 field.visuals_mut().text_cursor.stroke = egui::Stroke::NONE;
                 field.visuals_mut().text_cursor.blink = false;
                 // Chrome's clip for the text, the hint and the caret: egui

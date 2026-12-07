@@ -16,9 +16,8 @@ use egui::FontData;
 use skrifa::instance::{Location, Size};
 use skrifa::raw::tables::gpos::{PairPos, PositionLookup, PositionSubtables, ValueRecord};
 use skrifa::raw::tables::layout::DeviceOrVariationIndex;
-use skrifa::raw::tables::variations::{DeltaSetIndex, FloatItemDeltaTarget, ItemVariationStore};
+use skrifa::raw::tables::variations::{DeltaSetIndex, ItemVariationStore};
 use skrifa::raw::types::{F2Dot14, FWord};
-use skrifa::raw::FontData as RawData;
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{GlyphId, MetadataProvider, Tag};
 use std::cell::OnceCell;
@@ -311,18 +310,18 @@ impl Deltas<'_> {
     /// The x advance of `record` (its offsets relative to `data`) in units
     /// and its variation delta, unrounded as HarfBuzz sums it: read-fonts
     /// rounds the delta of `ValueRecord::value` to whole units.
-    fn x_advance(&self, record: &ValueRecord, data: RawData) -> (i16, f32) {
+    fn x_advance(&self, record: &ValueRecord) -> (i16, f32) {
         let base = record.x_advance().unwrap_or_default();
-        let delta = match (record.x_advance_device(data), &self.store) {
+        let delta = match (record.x_advance_device(), &self.store) {
             (Some(Ok(DeviceOrVariationIndex::VariationIndex(v))), Some(store)) => store
-                .compute_float_delta(
+                .compute_delta(
                     DeltaSetIndex {
                         outer: v.delta_set_outer_index(),
                         inner: v.delta_set_inner_index(),
                     },
                     self.coords,
                 )
-                .map_or(0.0, |d| FWord::new(0).apply_float_delta(d)),
+                .map_or(0.0, |d| FWord::new(0).apply_delta(d)),
             _ => 0.0,
         };
         (base, delta)
@@ -337,7 +336,7 @@ fn pair_value(sub: &PairPos, a: GlyphId, b: GlyphId, deltas: &Deltas) -> Option<
     match sub {
         PairPos::Format1(t) => {
             let index = t.coverage().ok()?.get(a)?;
-            let set = t.pair_sets().get(usize::from(index)).ok()?;
+            let set = t.pair_sets().get(usize::try_from(index).ok()?).ok()?;
             let records = set.pair_value_records();
             let (mut lo, mut hi) = (0, records.len());
             while lo < hi {
@@ -350,7 +349,7 @@ fn pair_value(sub: &PairPos, a: GlyphId, b: GlyphId, deltas: &Deltas) -> Option<
                     std::cmp::Ordering::Less => lo = mid + 1,
                     std::cmp::Ordering::Greater => hi = mid,
                     std::cmp::Ordering::Equal => {
-                        return Some(deltas.x_advance(record.value_record1(), set.offset_data()));
+                        return Some(deltas.x_advance(record.value_record1()));
                     }
                 }
             }
@@ -363,10 +362,17 @@ fn pair_value(sub: &PairPos, a: GlyphId, b: GlyphId, deltas: &Deltas) -> Option<
             // Through the record, not `PairPosFormat2::values`: read-fonts
             // 0.37 resolves the device offsets there one level too deep, so
             // a variable font's kerning keeps its default-instance value.
-            let class1 = t.class1_records().get(usize::from(c1)).ok()?;
-            let record = class1.class2_records().get(usize::from(c2)).ok()?;
-            Some(deltas.x_advance(record.value_record1(), t.offset_data()))
+            let class1 = t.class1_records().get(usize::try_from(c1).ok()?).ok()?;
+            let record = class1
+                .class2_records()
+                .get(usize::try_from(c2).ok()?)
+                .ok()?;
+            Some(deltas.x_advance(record.value_record1()))
         }
+        // The 24-bit glyph id formats (OpenType's "beyond 64k" proposal):
+        // HarfBuzz reads them only in an experimental build, which Chrome
+        // does not ship.
+        PairPos::Format3(_) | PairPos::Format4(_) => None,
     }
 }
 

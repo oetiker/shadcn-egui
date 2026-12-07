@@ -44,7 +44,7 @@ fn raster(icon: &Icon, rect: Rect) -> (Rect, Arc<ColorImage>) {
 }
 
 fn alpha(img: &ColorImage, x: usize, y: usize) -> u8 {
-    img.pixels[y * img.size[0] + x].a()
+    img.pixels()[y * img.resolution()[0] + x].a()
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn icon_scales_into_rect() {
         drawn,
         Rect::from_min_size(pos2(100.0, 50.0), vec2(48.0, 48.0))
     );
-    assert_eq!(img.size, [48, 48]);
+    assert_eq!(img.resolution(), [48, 48]);
     // (12, 12) is the crossing, at 2x pixel (24, 24); the stroke is 4 px
     // wide, so a pixel 1.4 px off the line is covered, 2.8 px off is not.
     assert_eq!(alpha(&img, 24, 24), 255);

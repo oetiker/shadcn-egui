@@ -661,7 +661,7 @@ impl TextLook {
         // the width only to justify, or to fit the overflow character into
         // the last row a row limit keeps.
         let limited = job.wrap.max_rows != usize::MAX;
-        out.wrap = job.wrap.clone();
+        out.wrap = job.wrap;
         match wrap {
             TextWrapMode::Extend => out.wrap.max_width = f32::INFINITY,
             TextWrapMode::Wrap if breaking && !job.justify && !limited => {
@@ -697,6 +697,7 @@ impl TextLook {
                 out.text.push('\n');
                 out.sections.push(egui::text::LayoutSection {
                     leading_space: 0.0,
+                    wrap_indent: 0.0,
                     byte_range: ByteIndex(at)..ByteIndex(at + 1),
                     format: job.sections[section_of[i - 1]].format.clone(),
                 });
@@ -742,6 +743,7 @@ impl TextLook {
             out.text.push(c);
             out.sections.push(egui::text::LayoutSection {
                 leading_space: gap,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(at)..ByteIndex(out.text.len()),
                 format,
             });

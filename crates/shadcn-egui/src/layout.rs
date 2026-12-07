@@ -1097,7 +1097,7 @@ fn content_hash(ctx: &egui::Context, layer: egui::LayerId, first: usize) -> u64 
     let textures = ctx.tex_manager();
     let textures = textures.read();
     for id in images {
-        textures.meta(id).map(|m| m.size).hash(&mut h);
+        textures.meta(id).map(|m| m.resolution).hash(&mut h);
     }
     h.finish()
 }

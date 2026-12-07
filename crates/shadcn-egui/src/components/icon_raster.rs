@@ -144,14 +144,14 @@ pub(crate) fn texture(
             let oldest = cache.map.iter().min_by_key(|(_, (_, used))| *used);
             let Some((&old, _)) = oldest else { break };
             if let Some((t, _)) = cache.map.remove(&old) {
-                let [ow, oh] = t.size();
+                let [ow, oh] = t.resolution();
                 cache.pixels -= ow * oh;
             }
         }
         cache.pixels += w * h;
         let tick = cache.tick;
         if let Some((old, _)) = cache.map.insert(key, (tex.clone(), tick)) {
-            let [ow, oh] = old.size();
+            let [ow, oh] = old.resolution();
             cache.pixels -= ow * oh;
         }
     });
@@ -197,7 +197,7 @@ impl TurnedCache {
                 .min_by_key(|(_, s)| s.used)
                 .map(|(i, _)| i);
             let Some(i) = oldest else { break };
-            let [w, h] = self.slots.swap_remove(i).tex.size();
+            let [w, h] = self.slots.swap_remove(i).tex.resolution();
             self.pixels -= w * h;
         }
     }

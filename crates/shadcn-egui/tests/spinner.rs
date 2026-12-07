@@ -82,16 +82,16 @@ fn assert_quarter_turn(add: impl Fn(&mut egui::Ui) + Copy, what: &str) {
     let start = uploaded(0.0, add);
     let quarter = uploaded(2.25, add);
     let (a, b) = (&start[0], quarter.last().expect("a turned texture"));
-    let [w, h] = a.size;
+    let [w, h] = a.resolution();
     assert_eq!(w, h, "{what}");
-    let m = (b.size[0] - w) / 2;
-    for y in 0..b.size[1] {
-        for x in 0..b.size[0] {
-            let got = b.pixels[y * b.size[0] + x].a();
+    let m = (b.resolution()[0] - w) / 2;
+    for y in 0..b.resolution()[1] {
+        for x in 0..b.resolution()[0] {
+            let got = b.pixels()[y * b.resolution()[0] + x].a();
             let want = if (m..m + w).contains(&x) && (m..m + w).contains(&y) {
                 // Clockwise: the pixel at (x, y) comes from (y, w - 1 - x).
                 let (tx, ty) = (x - m, y - m);
-                a.pixels[(w - 1 - tx) * w + ty].a()
+                a.pixels()[(w - 1 - tx) * w + ty].a()
             } else {
                 0
             };
@@ -152,7 +152,7 @@ fn a_spinner_draws_the_themes_loader_icon() {
         ui.add(IconView::new(&loader));
     });
     let pixels = |d: &egui::ImageData| match d {
-        egui::ImageData::Color(c) => c.pixels.clone(),
+        egui::ImageData::Color(c) => c.pixels().to_vec(),
     };
     assert_eq!(pixels(&spun), pixels(&drawn));
 }
