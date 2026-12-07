@@ -15,6 +15,8 @@ are recorded here. The format is based on
 
 ### Fixed
 
+- Text the crate lays out (labels, titles, descriptions, `TextLook::layout`) now keeps the hanging indent an app sets with egui's `LayoutSection::wrap_indent`: the rows a paragraph wraps onto start at the indent and wrap to fit the width with it, as in an egui label. The indent was ignored, so the wrapped rows of a list item started under its bullet. Such a paragraph breaks its lines as plain wrapped text even where the look asks for balanced or pretty wrapping.
+
 ## 0.9.0 - 2026-12-07
 
 ### New

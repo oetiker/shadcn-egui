@@ -263,12 +263,14 @@ fn greedy(cands: &[Candidate], from: usize, width: f32, max_lines: usize) -> Opt
 /// Blink's normal line breaking (`text-wrap: wrap`) over `cands` at
 /// `width` (points): each line ends at the last candidate that fits, its
 /// trailing spaces hanging; a line where none fits takes the first, its
-/// word overflowing (`overflow-wrap: normal`). The char index where each
+/// word overflowing (`overflow-wrap: normal`). The lines after the first
+/// are `indent` narrower (a hanging indent). The char index where each
 /// line after the first starts.
-pub(super) fn normal(cands: &[Candidate], width: f32) -> Vec<usize> {
+pub(super) fn normal(cands: &[Candidate], width: f32, indent: f32) -> Vec<usize> {
     let mut out = Vec::new();
     let mut s = 0;
     while s + 1 < cands.len() {
+        let width = if s == 0 { width } else { width - indent };
         let e = (s + 1..cands.len())
             .take_while(|&e| fits(greedy_len(&cands[s], &cands[e]), width))
             .last()
@@ -301,12 +303,14 @@ fn cluster_boundary(a: char, b: char) -> bool {
 /// (a word too wide for a line of its own) ends at the last emergency
 /// candidate inside the word that fits, after one char at least
 /// (`LineBreaker::HandleOverflow` breaking anywhere). A word that fits
-/// a line of its own moves down whole. The char index where each line
+/// a line of its own moves down whole. The lines after the first are
+/// `indent` narrower (a hanging indent). The char index where each line
 /// after the first starts.
-pub(super) fn break_word(cands: &[Candidate], width: f32) -> Vec<usize> {
+pub(super) fn break_word(cands: &[Candidate], width: f32, indent: f32) -> Vec<usize> {
     let mut out = Vec::new();
     let mut s = 0;
     while s + 1 < cands.len() {
+        let width = if s == 0 { width } else { width - indent };
         let fit = |e: &usize| fits(greedy_len(&cands[s], &cands[*e]), width);
         let regular = (s + 1..cands.len()).filter(|&e| !cands[e].emergency);
         // The end sentinel is a regular candidate.
@@ -576,7 +580,7 @@ mod tests {
     /// `text` broken under `overflow-wrap: break-word` at `width`.
     fn break_word_lines(text: &str, width: f32) -> Vec<String> {
         let chars = mono(text);
-        let starts = break_word(&candidates_with(&chars, true), width);
+        let starts = break_word(&candidates_with(&chars, true), width, 0.0);
         let mut out = Vec::new();
         let mut s = 0;
         for e in starts.into_iter().chain(std::iter::once(chars.len())) {
@@ -655,8 +659,8 @@ mod tests {
         let c = candidates(&chars);
         assert_eq!((c[2].x_end, c[2].pos_if_break), (4.75, 5.0));
         // "ab cd" ends at 4.75 kerned: it fits 4.8 for the greedy breaker.
-        assert_eq!(normal(&c, 4.8), [6]);
-        assert_eq!(normal(&c, 4.7), [3, 6]);
+        assert_eq!(normal(&c, 4.8, 0.0), [6]);
+        assert_eq!(normal(&c, 4.7, 0.0), [3, 6]);
     }
 
     #[test]
@@ -667,8 +671,8 @@ mod tests {
         chars[5].x = 4.98;
         let c = candidates(&chars);
         assert_eq!(greedy_len(&c[1], &c[3]), 5.03125);
-        assert_eq!(normal(&c, 5.0), [5, 8]);
-        assert_eq!(normal(&c, 5.02), [5]);
+        assert_eq!(normal(&c, 5.0, 0.0), [5, 8]);
+        assert_eq!(normal(&c, 5.02, 0.0), [5]);
     }
 
     #[test]
@@ -689,7 +693,7 @@ mod tests {
         assert_eq!(greedy_len(&c[0], &c[2]), 5.03125);
         // A line within one item is snapped once.
         assert_eq!(greedy_len(&c[2], &c[3]), 2.0);
-        assert_eq!(normal(&c, 5.0), [3, 6]);
+        assert_eq!(normal(&c, 5.0, 0.0), [3, 6]);
     }
 
     #[test]
