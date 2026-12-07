@@ -160,6 +160,7 @@ pub(super) fn style() -> Style {
         scroll_area_scrollbar: scroll_area_scrollbar(),
         scroll_area_thumb: scroll_area_thumb(),
         spinner: spinner(),
+        typography_inline_code: typography_inline_code(),
     }
 }
 
@@ -3462,6 +3463,20 @@ fn spinner() -> Box<Recipe> {
         duration: Prop::fixed(1.0),
         easing: Prop::fixed(Easing::Linear),
         animate_spin: Prop::fixed(true),
+        ..Recipe::default()
+    })
+}
+
+fn typography_inline_code() -> Box<Recipe> {
+    Box::new(Recipe {
+        pad_top: Prop::fixed(3.2),
+        pad_right: Prop::fixed(4.8),
+        pad_bottom: Prop::fixed(3.2),
+        pad_left: Prop::fixed(4.8),
+        text_size: Prop::fixed(TextSize::Sm),
+        weight: Prop::fixed(Weight::Semibold),
+        radius: Prop::fixed(Radius::Px(4.0)),
+        bg: Prop::fixed(Paint::Role(Role::Muted, 1.0)),
         ..Recipe::default()
     })
 }

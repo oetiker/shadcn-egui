@@ -109,6 +109,33 @@ pub fn part_strings(ui: &Path, lines: &[MarkerLine]) -> Result<Vec<(String, Vec<
     }
 }
 
+/// The class string of every [`EXAMPLES`](crate::sources::EXAMPLES) file,
+/// read from its copy in `fixtures`: `(example:<name>, classes)` in
+/// `EXAMPLES` order. A file with no class string or several is an error:
+/// the part would have none, or one picked by chance.
+pub fn example_strings(fixtures: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+    use crate::sources::{example_fixture, EXAMPLES};
+    EXAMPLES
+        .iter()
+        .map(|name| {
+            let file = example_fixture(name);
+            let src = std::fs::read_to_string(fixtures.join(&file))
+                .map_err(|e| format!("tests/fixtures/{file}: {e}"))?;
+            let strings = class_strings(&src).map_err(|e| format!("{file}: {e}"))?;
+            match strings.as_slice() {
+                [one] => Ok((
+                    format!("example:{name}"),
+                    one.split_whitespace().map(str::to_owned).collect(),
+                )),
+                _ => Err(format!(
+                    "{file}: {} class strings, expected one",
+                    strings.len()
+                )),
+            }
+        })
+        .collect()
+}
+
 /// `(file name, class strings without CLI markers)` of every `*.svelte`
 /// in `dir`, by name.
 fn svelte_sources(dir: &Path) -> std::io::Result<Vec<(String, Vec<String>)>> {

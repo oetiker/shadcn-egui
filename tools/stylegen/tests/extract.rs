@@ -1,4 +1,4 @@
-use stylegen::extract::{class_strings, part_strings, BRANCHES};
+use stylegen::extract::{class_strings, example_strings, part_strings, BRANCHES};
 use stylegen::markers::parse_markers;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -367,4 +367,44 @@ fn question_mark_in_a_class_call_is_an_error() {
         let err = class_strings(c).unwrap_err();
         assert!(err.contains("class"), "{c}: {err}");
     }
+}
+
+/// A registry example is a part of its own: the one class string of its
+/// fixture copy, named `example:<name>`, whose `Style` field drops the
+/// prefix.
+#[test]
+fn example_part_is_the_one_class_string_of_its_file() {
+    let fixtures = std::path::Path::new(ROOT).join("tests/fixtures");
+    let parts = example_strings(&fixtures).expect("examples");
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].0, "example:typography-inline-code");
+    assert_eq!(
+        parts[0].1.join(" "),
+        "relative rounded bg-muted px-[0.3rem] py-[0.2rem] font-mono text-sm font-semibold"
+    );
+    assert_eq!(
+        stylegen::emit::field_name("example:typography-inline-code"),
+        "typography_inline_code"
+    );
+}
+
+/// An example whose part is not one class string is an error, not a
+/// string picked by chance.
+#[test]
+fn example_without_exactly_one_class_string_is_an_error() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("stylegen-examples-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("example-typography-inline-code.svelte");
+    std::fs::write(
+        &file,
+        "<code class=\"a\">x</code><span class=\"b\">y</span>",
+    )
+    .unwrap();
+    let two = example_strings(&dir);
+    std::fs::write(&file, "<code>x</code>").unwrap();
+    let none = example_strings(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(two.unwrap_err().contains("2 class strings, expected one"));
+    assert!(none.unwrap_err().contains("0 class strings, expected one"));
 }

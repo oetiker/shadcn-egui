@@ -24,7 +24,8 @@ pub fn styles(tool: &Path, pin: &str) -> Result<Styles, String> {
     let read = |p: &str| std::fs::read_to_string(tool.join(p)).map_err(|e| format!("{p}: {e}"));
     let lines = parse_markers(&read("markers.txt")?);
     let export = read("EXPORT")?;
-    let components = extract::part_strings(&tool.join("tests/fixtures/ui"), &lines)?;
+    let mut components = extract::part_strings(&tool.join("tests/fixtures/ui"), &lines)?;
+    components.extend(extract::example_strings(&tool.join("tests/fixtures"))?);
     let mut per_style: Vec<(&str, Vec<Part>)> = Vec::new();
     for style in STYLES {
         let css = parse_style_css(&read(&format!("tests/fixtures/style-{style}.css"))?);

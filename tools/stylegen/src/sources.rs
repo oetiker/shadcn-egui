@@ -22,6 +22,20 @@ pub enum Upstream {
 /// Where the component sources live in the shadcn-svelte checkout.
 pub const UI: &str = "docs/src/lib/registry/ui";
 
+/// Where the registry examples live in the shadcn-svelte checkout.
+pub const EXAMPLES_DIR: &str = "docs/src/lib/registry/examples";
+
+/// Registry examples that are a crate part of their own: `example:<name>`,
+/// the one class string of `<EXAMPLES_DIR>/<name>.svelte`. They style what
+/// egui draws without a ui/ component: `typography-inline-code` is
+/// `RichText::code`, which `Theme::apply` styles.
+pub const EXAMPLES: &[&str] = &["typography-inline-code"];
+
+/// The fixture copy of the example `name` in `tests/fixtures/`.
+pub fn example_fixture(name: &str) -> String {
+    format!("example-{name}.svelte")
+}
+
 /// `(dir, file)` of every `*.svelte` in `root/<dir>` for each component
 /// directory `markers.txt` names, sorted.
 pub fn svelte_files(root: &Path, lines: &[MarkerLine]) -> std::io::Result<Vec<(String, String)>> {
@@ -56,6 +70,13 @@ pub fn sources() -> Vec<(Upstream, String, String)> {
             Upstream::Svelte,
             format!("style-{s}.css"),
             format!("docs/src/lib/registry/styles/style-{s}.css"),
+        )
+    }));
+    v.extend(EXAMPLES.iter().map(|e| {
+        (
+            Upstream::Svelte,
+            example_fixture(e),
+            format!("{EXAMPLES_DIR}/{e}.svelte"),
         )
     }));
     v

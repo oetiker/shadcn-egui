@@ -166,6 +166,11 @@ fn radius_and_misc() {
         set("rounded-[4px]"),
         [(Field::Radius, Value::Radius(RadiusV::Px(4.0)))]
     );
+    // Bare `rounded` is Tailwind's own inlined `--radius`, not the theme's.
+    assert_eq!(
+        set("rounded"),
+        [(Field::Radius, Value::Radius(RadiusV::Px(4.0)))]
+    );
     assert_eq!(
         set("rounded-[min(var(--radius-md),10px)]"),
         [(Field::Radius, Value::Radius(RadiusV::Min("Md", 10.0)))]
@@ -235,6 +240,7 @@ fn vars() {
 fn ignored_and_unsupported() {
     assert!(matches!(utility("flex", None), U::Show(_)));
     assert!(matches!(utility("isolate", None), U::Ignore(_)));
+    assert!(matches!(utility("font-mono", None), U::Ignore(_)));
     assert!(matches!(utility("border-b-input", None), U::Unsupported(_)));
     assert!(matches!(utility("bogus-utility", None), U::Unsupported(_)));
 }
