@@ -10,6 +10,9 @@ are recorded here. The format is based on
 
 ### Changed
 
+- shadcn-egui now builds on egui 0.38: an app moves its egui, eframe, egui-winit, egui_extras and egui_kittest dependencies to 0.38 with it.
+- build-ui skill: it names egui 0.38 for the app's egui, egui_kittest, egui_extras and egui-winit dependencies, where it named 0.37.
+
 ### Fixed
 
 ## 0.9.0 - 2026-12-07
