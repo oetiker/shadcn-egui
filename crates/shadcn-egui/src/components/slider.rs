@@ -109,6 +109,12 @@ impl Widget for Slider<'_> {
         let range = [v.part(&t.style, |_, s| &s.slider_range, |r| &r.slider_range)];
         let thumb = [v.part(&t.style, |_, s| &s.slider_thumb, |r| &r.slider_thumb)];
         let enabled = ui.is_enabled();
+        // In a Field the slider takes its width like a text field, but no
+        // label: a bits slider is a `<span>`, which a `<label for>` cannot
+        // name or activate, so a press on the field's label is left to
+        // another control. It still reports its focus and disabled state to
+        // a choice card around it, as the card's `has-*` selectors match
+        // any descendant.
         let mut slot = ControlSlot::of_unlabelled(ui);
         let vertical = self.orientation == Orientation::Vertical;
         let orient = if vertical {

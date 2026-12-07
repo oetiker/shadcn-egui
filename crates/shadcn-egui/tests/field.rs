@@ -1014,6 +1014,8 @@ fn a_focused_control_in_a_choice_card_keeps_its_ring() {
 enum CardControl {
     Switch,
     Input,
+    Slider,
+    DisabledSlider,
 }
 
 /// The rects of a choice card, its control and its title.
@@ -1037,7 +1039,7 @@ fn card_after(
     vega().apply(&ctx);
     ctx.set_theme(egui::Theme::Light);
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
-    let (mut on, mut text) = (false, String::new());
+    let (mut on, mut text, mut value) = (false, String::new(), 5.0);
     let mut frame = |events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
@@ -1058,6 +1060,10 @@ fn card_after(
                         let c = match control {
                             CardControl::Switch => ui.add(Switch::new(&mut on)),
                             CardControl::Input => ui.add(Input::new(&mut text).max_width(120.0)),
+                            CardControl::Slider => ui.add(Slider::new(&mut value, 0.0..=9.0)),
+                            CardControl::DisabledSlider => {
+                                ui.add_enabled(false, Slider::new(&mut value, 0.0..=9.0))
+                            }
                         };
                         active = on || c.has_focus();
                         r.control = c.rect;
@@ -1151,6 +1157,34 @@ fn a_choice_card_stays_hovered_over_its_control_and_text() {
         )]
     });
     assert!(!filled(&out, r.card), "hovered outside");
+}
+
+/// A slider in a choice card reports its state to the card, as the other
+/// controls do: Tab onto it rings the card (`has-focus-visible`), and a
+/// disabled slider takes the card's hover fill away
+/// (`not-has-[:disabled,[data-disabled]]:hover:`).
+#[test]
+fn a_slider_in_a_choice_card_reports_focus_and_disabled_to_the_card() {
+    let (r, focused, out) = card_after(CardControl::Slider, |_| common::key(egui::Key::Tab));
+    assert!(focused, "Tab focuses the slider");
+    let rings = rings(&out);
+    assert!(rings.contains(&r.card), "no card ring in {rings:?}");
+
+    let hover = role(&vega(), Palette::Muted).gamma_multiply(0.5);
+    let filled = |out: &egui::FullOutput, card: Rect| {
+        common::rect_shapes(out)
+            .iter()
+            .any(|s| card.contains_rect(s.rect) && s.fill == hover)
+    };
+    let over = |r: CardRects| vec![egui::Event::PointerMoved(r.title.center())];
+    let (r, _, out) = card_after(CardControl::Slider, over);
+    assert!(filled(&out, r.card), "an enabled slider's card is hovered");
+    let (r, focused, out) = card_after(CardControl::DisabledSlider, over);
+    assert!(!focused);
+    assert!(
+        !filled(&out, r.card),
+        "a disabled slider's card takes no hover fill"
+    );
 }
 
 /// Degenerate input: no content, empty text, zero width.
