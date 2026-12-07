@@ -268,7 +268,9 @@ fn switch_thumb_moves_with_upstreams_timing() {
     let (on, _) = switch_pass(&ctx, 2.2, true, false);
     assert!(on > off + 1.0);
     let want = off + (on - off) * reference_bezier(0.4, 0.0, 0.2, 1.0, 0.5) as f32;
-    assert!((mid - want).abs() < 1e-3, "{mid} != {want}");
+    // The thumb sits on whole device pixels as it moves (#50).
+    assert!((mid - want).abs() <= 0.5, "{mid} != {want}");
+    assert_eq!(mid, mid.round(), "{mid} on the pixel grid");
     assert!(moving);
     // Settled: the pass after arrival asks for nothing.
     assert_eq!(switch_pass(&ctx, 2.4, true, false), (on, false));

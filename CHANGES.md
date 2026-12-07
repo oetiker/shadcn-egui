@@ -11,6 +11,7 @@ are recorded here. The format is based on
 ### Changed
 
 ### Fixed
+- At a display scale such as 125 % or 150 %, a Switch's knob now sits the same whole number of pixels from the end of its track whether it is off or on; it could sit one or two pixels closer to one end than to the other. The knob also sits on whole pixels while it slides and is drawn sharp, one pixel higher in some styles where the track is not a whole number of pixels high (#50).
 
 ## 0.8.0 - 2026-11-05
 ### New

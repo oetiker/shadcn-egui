@@ -2270,7 +2270,9 @@ fn thumb_rect(
 }
 
 /// The thumb lies inside the 1px border; checked it moves by its width
-/// minus 2px, which leaves it 1px inside the right edge.
+/// minus 2px, which leaves it 1px inside the right edge. It is centred in
+/// the track as egui fills it, on the pixel grid: half a pixel off where
+/// the heights differ by an odd number of pixels.
 #[test]
 fn switch_thumb_sits_inside_the_border_and_moves_when_checked() {
     use shadcn_egui::components::switch::SwitchSize;
@@ -2285,9 +2287,13 @@ fn switch_thumb_sits_inside_the_border_and_moves_when_checked() {
             (on.right() - (track.right() - 1.0)).abs() < 0.01,
             "{size:?} on thumb right"
         );
+        let filled = {
+            use egui::emath::GuiRounding as _;
+            track.round_to_pixels(1.0)
+        };
         assert!(
-            (on.center().y - track.center().y).abs() < 0.01,
-            "{size:?} thumb centred"
+            (on.center().y - filled.center().y).abs() <= 0.51,
+            "{size:?} thumb centred: {on:?} in {filled:?}"
         );
         assert!(
             (on.left() - off.left() - (off.width() - 2.0)).abs() < 0.01,
@@ -2298,6 +2304,106 @@ fn switch_thumb_sits_inside_the_border_and_moves_when_checked() {
     assert_eq!(off.size(), egui::vec2(16.0, 16.0));
     let (_, off) = thumb_rect(false, SwitchSize::Sm);
     assert_eq!(off.size(), egui::vec2(12.0, 12.0));
+}
+
+/// The off thumb's gap to the track's left end and the on thumb's gap to
+/// its right end, in device pixels, at `ppp` with the switch `dx` points
+/// off the grid: the track as egui fills it (`round_rects_to_pixels`),
+/// the thumb the last rect shape painted.
+fn switch_gaps(
+    theme: &shadcn_egui::Theme,
+    variant: shadcn_egui::components::switch::SwitchVariant,
+    size: shadcn_egui::components::switch::SwitchSize,
+    ppp: f32,
+    dx: f32,
+) -> (f32, f32) {
+    use egui::emath::GuiRounding as _;
+    use shadcn_egui::components::switch::Switch;
+    let ctx = egui::Context::default();
+    theme.apply(&ctx);
+    ctx.set_pixels_per_point(ppp);
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    let gap = |on: bool| {
+        let mut value = on;
+        let mut track = egui::Rect::NOTHING;
+        let mut out = None;
+        for _ in 0..3 {
+            out = Some(common::no_textures(ctx.run_ui(
+                egui::RawInput::default(),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(dx);
+                        track = ui
+                            .add(Switch::new(&mut value).variant(variant).size(size))
+                            .rect;
+                    });
+                },
+            )));
+        }
+        let thumb = common::rect_shapes(&out.expect("ran"))
+            .last()
+            .expect("thumb painted")
+            .rect;
+        let track = track.round_to_pixels(ppp);
+        let gap = if on {
+            track.right() - thumb.right()
+        } else {
+            thumb.left() - track.left()
+        } * ppp;
+        assert!(
+            (gap - gap.round()).abs() < 0.01,
+            "{size:?} at {ppp}x +{dx}, on {on}: thumb {thumb:?} off the grid of {track:?}"
+        );
+        gap.round()
+    };
+    (gap(false), gap(true))
+}
+
+/// At fractional scales the off thumb's left gap and the on thumb's right
+/// gap are the same whole number of device pixels (#50): in every style,
+/// both sizes, at offsets off the pixel grid, and in a square switch with
+/// the thumb inset 2px at either end and no track border, the case the
+/// issue reports.
+#[test]
+fn switch_thumb_gaps_match_at_fractional_scales() {
+    use shadcn_egui::components::switch::{SwitchRecipes, SwitchSize, SwitchVariant};
+    use shadcn_egui::style::{AppVariant, Prop, Shift, State};
+    const INSET: AppVariant<SwitchVariant> = SwitchVariant::app("inset");
+    fn inset(r: &mut SwitchRecipes, _: shadcn_egui::StyleName) {
+        r.switch.border_width = Prop::fixed(0.0);
+        r.switch.width = Prop::fixed(32.0);
+        r.switch_thumb.width = Prop::fixed(14.0);
+        r.switch_thumb.height = Prop::fixed(14.0);
+        let mut shift = Prop::default();
+        shift.on(State::UNCHECKED, Shift::Px(2.0));
+        shift.on(State::CHECKED, Shift::Calc(1.0, 2.0));
+        r.switch_thumb.shift_x = shift;
+    }
+    let mut cases: Vec<(String, shadcn_egui::Theme, SwitchVariant)> = common::snapshot_themes()
+        .into_iter()
+        .map(|(name, theme, _)| (name.to_owned(), theme, SwitchVariant::Default))
+        .collect();
+    cases.push((
+        "lyra inset".into(),
+        shadcn_egui::Theme::new(
+            shadcn_egui::Style::lyra(),
+            shadcn_egui::Palette::light(),
+            shadcn_egui::Palette::dark(),
+            10.0,
+        )
+        .variant(INSET, SwitchVariant::Default, inset),
+        INSET.into(),
+    ));
+    for (name, theme, variant) in &cases {
+        for size in [SwitchSize::Default, SwitchSize::Sm] {
+            for ppp in [1.25, 1.5] {
+                for dx in [0.0, 0.3, 0.5, 0.7] {
+                    let (off, on) = switch_gaps(theme, *variant, size, ppp, dx);
+                    assert_eq!(off, on, "{name} {size:?} at {ppp}x +{dx}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
