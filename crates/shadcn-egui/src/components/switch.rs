@@ -216,7 +216,13 @@ impl Widget for Switch<'_> {
 /// whole pixels, the same at either end. The thumb keeps one size in
 /// pixels and its edge nearer to the track's edge keeps its rounded
 /// distance from that edge: the off thumb's left gap and the on thumb's
-/// right gap round alike.
+/// right gap round alike. Across, the thumb is centred in the filled
+/// track's pixels, plus any laid-out offset from the centre (an app's
+/// `shift_y`), so its top and bottom gaps differ by one pixel at most
+/// (#58): where the centre falls between two pixels, the thumb takes the
+/// one its laid-out top rounds to, as Blink snaps it. Rounding its gap
+/// from the track's top instead adds egui's rounding of the track's
+/// edges to the bottom gap.
 fn on_track_pixels(ctx: &egui::Context, track: Rect, thumb: Rect) -> Rect {
     if !ctx.tessellation_options(|o| o.round_rects_to_pixels) {
         return thumb;
@@ -233,7 +239,18 @@ fn on_track_pixels(ctx: &egui::Context, track: Rect, thumb: Rect) -> Rect {
     } else {
         filled.right() - snap(right) - size.x
     };
-    let y = filled.top() + snap(thumb.top() - track.top());
+    // Across, in pixels below the filled track's top: the thumb's own
+    // rounded top, kept within the pixel around its centred place. The
+    // offset from centre is cut to a thousandth of a pixel, so float
+    // noise in a centred thumb does not widen that pixel to two.
+    let free = ((filled.height() - size.y) * ppp).round();
+    let off = (thumb.center().y - track.center().y) * ppp;
+    let off = (off * 1000.0).round() / 1000.0; // behaviour-ok: float noise cut, not a style value
+    let centred = free / 2.0 + off;
+    let top = ((thumb.top() - filled.top()) * ppp)
+        .round()
+        .clamp(centred.floor(), centred.ceil());
+    let y = filled.top() + top / ppp;
     Rect::from_min_size(egui::pos2(x, y), size)
 }
 
