@@ -12,6 +12,8 @@ are recorded here. The format is based on
 
 ### Fixed
 
+- At a display scale such as 125 %, a Switch's knob now sits in the middle of its track from top to bottom: the gaps above and below it differ by one pixel at most, where the knob could sit 3 px below the top of the track and 1 px above the bottom. At 100 % some Switches show their knob one pixel lower than before, in the place a browser draws it (#58).
+
 ## 0.10.0 - 2026-12-07
 
 ### Changed
