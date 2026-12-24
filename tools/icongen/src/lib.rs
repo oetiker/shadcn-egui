@@ -212,8 +212,8 @@ pub fn fill_paths(name: &str, svg: &str, prec: Precision) -> Result<Vec<Vec<Fill
 
 /// Parse `svg` and collect its strokes and fill paths per layer.
 fn gather(name: &str, svg: &str, prec: Precision) -> Result<(f32, Vec<Gather>), String> {
-    let tree =
-        usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|e| format!("{name}: {e}"))?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(|e| format!("{name}: {e}"))?;
     let size = tree.size();
     if size.width() != size.height() {
         return Err(format!(
