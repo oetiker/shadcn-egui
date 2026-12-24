@@ -8,9 +8,15 @@ are recorded here. The format is based on
 
 ### New
 
-- Icons can draw their horizontal and vertical lines sharp at small sizes, where the bars of a menu icon at 16 px are spread over two gray rows of pixels: set `icon_snap` in the theme's `Metrics` for all icons, or `IconView::snap(true)` for one. It is off by default and icons then look as before; when on, lines move by up to half a pixel and strokes become a whole number of pixels wide. An app that writes out every field of `Metrics` has to add the new one (#68).
-
 ### Changed
+
+### Fixed
+
+## 0.11.0 - 2026-12-24
+
+### New
+
+- Icons can draw their horizontal and vertical lines sharp at small sizes, where the bars of a menu icon at 16 px are spread over two gray rows of pixels: set `icon_snap` in the theme's `Metrics` for all icons, or `IconView::snap(true)` for one. It is off by default and icons then look as before; when on, lines move by up to half a pixel and strokes become a whole number of pixels wide. An app that writes out every field of `Metrics` has to add the new one (#68).
 
 ### Fixed
 
