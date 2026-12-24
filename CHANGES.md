@@ -12,6 +12,8 @@ are recorded here. The format is based on
 
 ### Fixed
 
+- The window no longer stands still for seconds, using a gigabyte of memory or more, while a shadow fades in or out, as on a button that changes between the `Outline` and `Default` variants. It happened when a frame fell into the first or last few milliseconds of the fade (#65).
+
 ## 0.10.1 - 2026-12-08
 
 ### Fixed
