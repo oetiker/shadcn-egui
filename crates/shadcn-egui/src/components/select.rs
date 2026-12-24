@@ -493,7 +493,7 @@ impl Widget for Select<'_> {
                     ui.ctx().accesskit_node_builder(popup, |node| {
                         node.set_role(egui::accesskit::Role::ListBox);
                     });
-                    Enter::mark(ui, popup_id);
+                    enter.mark(ui, popup_id);
                     // The popup's Ui carries egui's fade: this opacity replaces it.
                     ui.set_opacity(enter.opacity());
                     // egui's sizing pass draws nothing: no box either.

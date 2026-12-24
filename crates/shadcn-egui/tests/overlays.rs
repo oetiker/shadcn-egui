@@ -1474,6 +1474,116 @@ fn an_overlay_opens_with_upstreams_enter_animation() {
     }
 }
 
+/// An app that shows its overlays in every pass sleeps while they are
+/// closed: none asks for a repaint, before it first opens or after it
+/// closed (#66).
+#[test]
+fn a_closed_overlay_asks_for_no_repaint() {
+    for overlay in Overlay::ALL {
+        let ctx = egui::Context::default();
+        Theme::vega().apply(&ctx);
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.tooltip_grace_time = 0.0;
+        });
+        assert!(ctx.global_style().animation_time > 0.0, "motion is on");
+        let mut selected = 0;
+        let mut time = 0.0;
+        let pointer = std::cell::Cell::new(egui::Pos2::ZERO);
+        // One pass, with the overlay open or closed; the next repaint.
+        let mut pass = |open: bool| {
+            time += 1.0;
+            let mut trigger = egui::Rect::NOTHING;
+            let mut page = |ui: &mut egui::Ui| {
+                let popup = |r: &egui::Response| {
+                    let id = egui::Popup::default_response_id(r);
+                    if open {
+                        egui::Popup::open_id(&r.ctx, id);
+                    } else {
+                        egui::Popup::close_id(&r.ctx, id);
+                    }
+                };
+                match overlay {
+                    Overlay::Dialog => {
+                        Dialog::new("idle", "Title").show(ui.ctx(), &mut open.clone(), |_| {});
+                    }
+                    Overlay::Popover => {
+                        let r = ui.add(Button::new("Open"));
+                        popup(&r);
+                        Popover::new(&r).show(|ui| ui.label("Body"));
+                    }
+                    Overlay::Select => {
+                        let r = ui.add(Select::new("idle", &mut selected, &["One", "Two"]));
+                        popup(&r);
+                    }
+                    Overlay::Tooltip => {
+                        let r = ui.add(Button::new("Hover"));
+                        trigger = r.rect;
+                        tooltip(r, "Tip");
+                    }
+                }
+            };
+            let at = if open {
+                egui::pos2(12.0, 12.0)
+            } else {
+                egui::pos2(600.0, 300.0)
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(640.0, 360.0),
+                )),
+                time: Some(time),
+                // Every event asks for a repaint: only the moves.
+                events: if pointer.replace(at) == at {
+                    Vec::new()
+                } else {
+                    vec![egui::Event::PointerMoved(at)]
+                },
+                ..Default::default()
+            };
+            let out = common::no_textures(ctx.run_ui(input, &mut page));
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        for when in ["never opened", "closed again"] {
+            for _ in 0..4 {
+                pass(false);
+            }
+            let delay = pass(false);
+            assert_eq!(delay, std::time::Duration::MAX, "{overlay:?} {when}");
+            for _ in 0..4 {
+                pass(true);
+            }
+        }
+    }
+}
+
+/// An opening overlay animates to its end in an app that repaints only
+/// when asked: every pass from the one that opens it on, egui's sizing
+/// pass included, asks for the next at once until the panel stands at its
+/// place, and a while later none does.
+#[test]
+fn an_opening_overlay_repaints_until_it_stands() {
+    for overlay in Overlay::ALL {
+        let d = overlay.duration();
+        let steps: Vec<f64> = (1..=60).map(|i| f64::from(i) / 60.0).collect();
+        let (opening, timed) = enter_passes(overlay, false, &steps);
+        let first = usize::from(matches!(overlay, Overlay::Tooltip));
+        for (i, p) in opening.iter().enumerate().skip(first) {
+            assert!(p.repaint, "{overlay:?}: opening pass {i}");
+        }
+        let end = timed.last().expect("passes");
+        for (t, p) in steps.iter().zip(&timed) {
+            if *t < d {
+                assert!(p.repaint, "{overlay:?} at {t}");
+            } else {
+                assert_eq!(p.panel, end.panel, "{overlay:?} at {t}");
+            }
+        }
+        assert!(!end.repaint, "{overlay:?} settled");
+    }
+}
+
 /// Under reduced motion (`animation_time == 0`) an overlay shows at its
 /// place and full opacity in the first pass that draws it.
 #[test]

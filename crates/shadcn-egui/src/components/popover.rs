@@ -132,7 +132,7 @@ impl<'a> Popover<'a> {
             .gap(self.side_offset)
             .frame(frame)
             .show(|ui| {
-                Enter::mark(ui, id);
+                enter.mark(ui, id);
                 // The popup's Ui carries egui's fade: this opacity replaces it.
                 ui.set_opacity(enter.opacity());
                 // egui's sizing pass draws nothing: no box either.
