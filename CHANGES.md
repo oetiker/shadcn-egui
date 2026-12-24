@@ -10,6 +10,8 @@ are recorded here. The format is based on
 
 ### Changed
 
+- The browser gallery now runs on egui 0.38.1.
+
 ### Fixed
 
 ## 0.11.0 - 2026-12-24
