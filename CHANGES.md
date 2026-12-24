@@ -8,6 +8,8 @@ are recorded here. The format is based on
 
 ### New
 
+- Icons can draw their horizontal and vertical lines sharp at small sizes, where the bars of a menu icon at 16 px are spread over two gray rows of pixels: set `icon_snap` in the theme's `Metrics` for all icons, or `IconView::snap(true)` for one. It is off by default and icons then look as before; when on, lines move by up to half a pixel and strokes become a whole number of pixels wide. An app that writes out every field of `Metrics` has to add the new one (#68).
+
 ### Changed
 
 ### Fixed
@@ -16,6 +18,7 @@ are recorded here. The format is based on
 - An app with a closed Popover or a Tooltip that does not show now sleeps while nothing changes; it drew at the full frame rate all the time (#66).
 - A click on a control that is partly hidden at the edge of a ScrollArea no longer scrolls it to the middle, away from the pointer, so the second click of a quick pair hits the same control. Tab, and a click on another control that moves the focus, still scroll the focused control into view (#67).
 - In a ScrollArea inside another one, Tab to a partly hidden control brings it fully into view; both areas scrolled by the whole distance, which could push the control out at the other edge.
+- An icon placed in a button's text with a colour of its own (`IconAtom` with `tint`) now follows a change of the theme's `icon_stroke` while the app runs; it kept the old stroke width.
 
 ## 0.10.1 - 2026-12-08
 

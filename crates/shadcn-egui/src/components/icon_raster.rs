@@ -26,6 +26,7 @@ use shadcn_egui_core::{Icon, IconLayer, IconShape, Seg, SegIter};
 use std::collections::HashMap;
 
 mod fill;
+mod snap;
 mod stroke;
 #[cfg(test)]
 mod stroke_scan;
@@ -68,10 +69,11 @@ struct Key {
     h: usize,
     stroke: u32,
     linear: bool,
+    snap: bool,
 }
 
 impl Key {
-    fn new(icon: &Icon, w: usize, h: usize, stroke_width: f32, linear: bool) -> Self {
+    fn new(icon: &Icon, w: usize, h: usize, stroke_width: f32, linear: bool, snap: bool) -> Self {
         let shape = match icon.shape {
             IconShape::Segs(s) => (s.as_ptr() as usize, s.len(), 0, 0),
             IconShape::Blob(r) => (r.blob.as_ptr() as usize, r.blob.len(), r.start, r.len),
@@ -84,6 +86,7 @@ impl Key {
             h,
             stroke: stroke_width.to_bits(),
             linear,
+            snap,
         }
     }
 }
@@ -100,7 +103,8 @@ struct IconCache {
 /// The texture of `icon` at `w`×`h` physical pixels: from the cache, or
 /// rasterised and uploaded once. `linear` samples it smoothed, for a
 /// texture drawn turned or scaled; otherwise it is smoothed only when
-/// clamped to [`MAX_SIDE`].
+/// clamped to [`MAX_SIDE`]. `snap` moves the icon's straight lines onto
+/// whole pixels ([`snap`]).
 pub(crate) fn texture(
     ctx: &Context,
     icon: &Icon,
@@ -108,9 +112,10 @@ pub(crate) fn texture(
     h: usize,
     stroke_width: f32,
     linear: bool,
+    snap: bool,
 ) -> TextureHandle {
     let id = Id::unique("shadcn_egui::icon_raster");
-    let key = Key::new(icon, w, h, stroke_width, linear);
+    let key = Key::new(icon, w, h, stroke_width, linear, snap);
     let hit = ctx.data_mut(|d| {
         let cache = d.get_temp_mut_or_default::<IconCache>(id);
         cache.tick += 1;
@@ -126,8 +131,7 @@ pub(crate) fn texture(
     // Rasterise and upload outside `data_mut`: `load_texture` locks the
     // context too.
     let scale = w as f32 / icon.size;
-    let place = Place::scaled(scale);
-    let pixels = placed_coverage(icon, w, h, place, stroke_width * scale, mask);
+    let pixels = unturned_coverage(icon, w, h, scale, stroke_width * scale, snap, mask);
     let image = ColorImage::new([w, h], pixels);
     // 1:1 pixels stay exact; a clamped texture is scaled up and smoothed.
     let options = if linear || w.max(h) >= MAX_SIDE {
@@ -251,7 +255,7 @@ pub(crate) fn turned_texture(
     stroke_width: f32,
     angle: f32,
 ) -> Option<TextureHandle> {
-    let key = Key::new(icon, w, h, stroke_width, false);
+    let key = Key::new(icon, w, h, stroke_width, false, false);
     let [mx, my] = turned_margin(w, h);
     let (tw, th) = (w + 2 * mx, h + 2 * my);
     let viewport = ctx.viewport_id();
@@ -325,11 +329,13 @@ pub(crate) fn turned_texture(
 }
 
 /// How icon units map to the pixels of a texture: scaled and, for a
-/// turned icon, turned about the centre of its box.
+/// turned icon, turned about the centre of its box, or, for a snapped
+/// one, moved onto whole pixels.
 #[derive(Clone, Copy)]
-struct Place {
+struct Place<'a> {
     scale: f32,
     turn: Option<Turn>,
+    snap: Option<&'a snap::Snap>,
     /// How far a flattened curve may stray from the curve, in pixels,
     /// and the most pieces a curve is cut into.
     flatten: (f32, f32),
@@ -346,11 +352,12 @@ struct Turn {
     half: Vec2,
 }
 
-impl Place {
+impl Place<'_> {
     fn scaled(scale: f32) -> Self {
         Self {
             scale,
             turn: None,
+            snap: None,
             flatten: (TOLERANCE_PX, MAX_CURVE_PIECES),
         }
     }
@@ -402,9 +409,37 @@ impl Place {
 /// `scale` maps icon units to pixels, `stroke_px` is the stroke width in
 /// pixels. Each layer is rasterised on its own, scaled by its alpha and
 /// composited over the layers before it. Any input gives an image, never a
-/// panic.
-pub(crate) fn coverage(icon: &Icon, w: usize, h: usize, scale: f32, stroke_px: f32) -> Vec<u8> {
-    placed_coverage(icon, w, h, Place::scaled(scale), stroke_px, |c| c)
+/// panic. `snap` moves the icon's straight lines onto whole pixels.
+pub(crate) fn coverage(
+    icon: &Icon,
+    w: usize,
+    h: usize,
+    scale: f32,
+    stroke_px: f32,
+    snap: bool,
+) -> Vec<u8> {
+    unturned_coverage(icon, w, h, scale, stroke_px, snap, |c| c)
+}
+
+/// [`coverage`] with each level made a pixel by `pixel`.
+fn unturned_coverage<T: Copy + Default>(
+    icon: &Icon,
+    w: usize,
+    h: usize,
+    scale: f32,
+    stroke_px: f32,
+    snap: bool,
+    pixel: impl Fn(u8) -> T,
+) -> Vec<T> {
+    if !snap {
+        return placed_coverage(icon, w, h, Place::scaled(scale), stroke_px, pixel);
+    }
+    let snap = snap::Snap::new(icon, [w, h], scale, stroke_px);
+    let place = Place {
+        snap: Some(&snap),
+        ..Place::scaled(scale)
+    };
+    placed_coverage(icon, w, h, place, snap::stroke_width(stroke_px), pixel)
 }
 
 /// [`coverage`] with the icon's points mapped by `place`, each level made
@@ -464,12 +499,22 @@ fn level(c: f32) -> u8 {
 /// fill raster, whose triangles never overlap.
 fn layer_coverage(layer: &IconLayer, w: usize, h: usize, place: Place, stroke_px: f32) -> Vec<f32> {
     let mut cov: Vec<f32> = vec![0.0; w * h];
-    let map = |[x, y]: [f32; 2]| place.map(x, y).into();
-    let paths = if stroke_px > 0.0 && stroke_px.is_finite() {
+    let map = |[x, y]: [f32; 2]| {
+        let p = place.map(x, y).into();
+        place.snap.map_or(p, |s| s.fill(p))
+    };
+    let mut paths = if stroke_px > 0.0 && stroke_px.is_finite() {
         stroke_paths(layer.segs.clone(), place)
     } else {
         Vec::new()
     };
+    if let Some(snap) = place.snap {
+        // The flattened points move, not a curve's control points: a line
+        // stays one line, and a curve bends with what is around it.
+        for p in paths.iter_mut().flat_map(|(pts, ..)| pts) {
+            *p = snap.stroke(*p);
+        }
+    }
     if paths.is_empty() {
         if let Some(fill) = &layer.fill {
             fill::fill_coverage(&mut cov, w, h, &fill.vertices, &fill.indices, map);
@@ -610,7 +655,7 @@ mod tests {
     #[test]
     fn a_line_has_full_rows_and_round_caps() {
         static LINE: [Seg; 2] = [Seg::M(4.0, 12.0), Seg::L(20.0, 12.0)];
-        let cov = coverage(&icon(&LINE), 24, 24, 1.0, 2.0);
+        let cov = coverage(&icon(&LINE), 24, 24, 1.0, 2.0, false);
         let at = |x: usize, y: usize| cov[y * 24 + x];
         for x in 5..=19 {
             assert!(at(x, 11) >= 250 && at(x, 12) >= 250, "full at x {x}");
@@ -630,7 +675,7 @@ mod tests {
     #[test]
     fn strokes_cover_each_pixel_by_their_union() {
         static CORNER: [Seg; 3] = [Seg::M(0.0, 5.5), Seg::L(5.5, 5.5), Seg::L(5.5, 0.0)];
-        let cov = coverage(&icon(&CORNER), 12, 12, 1.0, 2.0);
+        let cov = coverage(&icon(&CORNER), 12, 12, 1.0, 2.0, false);
         assert_eq!(cov[4 * 12 + 4], 191, "inside corner");
         static CROSS: [Seg; 4] = [
             Seg::M(2.0, 12.5),
@@ -638,7 +683,7 @@ mod tests {
             Seg::M(12.5, 2.0),
             Seg::L(12.5, 22.0),
         ];
-        let cov = coverage(&icon(&CROSS), 24, 24, 1.0, 2.0);
+        let cov = coverage(&icon(&CROSS), 24, 24, 1.0, 2.0, false);
         for (x, y) in [(11, 11), (13, 11), (11, 13), (13, 13)] {
             assert_eq!(cov[y * 24 + x], 191, "corner pixel ({x}, {y})");
         }
@@ -647,7 +692,7 @@ mod tests {
     #[test]
     fn a_lone_move_is_a_dot() {
         static DOT: [Seg; 1] = [Seg::M(12.0, 12.0)];
-        let cov = coverage(&icon(&DOT), 24, 24, 1.0, 2.0);
+        let cov = coverage(&icon(&DOT), 24, 24, 1.0, 2.0, false);
         assert!(cov[11 * 24 + 11] > 0 && cov[12 * 24 + 12] > 0);
         assert_eq!(cov[12 * 24 + 15], 0);
     }
@@ -890,7 +935,10 @@ mod tests {
         ];
         for segs in BAD {
             for (w, h) in [(0, 0), (1, 1), (24, 24)] {
-                assert_eq!(coverage(&icon(segs), w, h, 1.0, 2.0).len(), w * h);
+                for snap in [false, true] {
+                    let cov = coverage(&icon(segs), w, h, 1.0, 2.0, snap);
+                    assert_eq!(cov.len(), w * h);
+                }
             }
         }
     }

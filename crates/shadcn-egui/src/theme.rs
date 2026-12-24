@@ -191,6 +191,21 @@ pub struct Metrics {
     pub icon: f32,
     /// Icon stroke width in icon units (Lucide's 24-unit grid draws with 2).
     pub icon_stroke: f32,
+    /// Whether the horizontal and vertical lines of icons move onto whole
+    /// device pixels, as a font's hinting does, with a stroke of a whole
+    /// number of device pixels, at least one. Off by default: icons then
+    /// have their exact shape, as in a browser, and at 16 px on a display
+    /// with a scale factor of 1 many lines are spread over two rows of
+    /// pixels. On, such lines are sharp; shapes move by up to half a
+    /// pixel and strokes get lighter or heavier (1.33 px becomes 1 px), so
+    /// it helps at low scale factors and small sizes most. It applies to
+    /// every icon the components and [`paint_icon`] draw, except a
+    /// turning one (the Spinner); `IconView::snap` sets it for one icon.
+    /// Icons drawn as filled shapes (Phosphor, Remix Icon) have no lines
+    /// to move and stay as they are.
+    ///
+    /// [`paint_icon`]: crate::components::icon::paint_icon
+    pub icon_snap: bool,
     /// `border`: hairline width.
     pub border: f32,
 }
@@ -211,6 +226,7 @@ impl Default for Metrics {
             field_max_width: 280.0,
             icon: 16.0,
             icon_stroke: 2.0,
+            icon_snap: false,
             border: 1.0,
         }
     }
@@ -1220,7 +1236,7 @@ impl Theme {
 
     fn apply_inner(&self, ctx: &egui::Context, base: Option<FontDefinitions>) {
         install_fonts(ctx, self.fonts, base);
-        crate::components::icon_atom::install(ctx);
+        crate::components::icon_atom::install(ctx, &self.metrics);
         let m = &self.metrics;
         let hairline = crate::components::shared::line_width(m.border, ctx.pixels_per_point());
         let heading = FontId::new(m.text_heading, heading_family_now(ctx));
@@ -1778,6 +1794,12 @@ fn theme_generation(ctx: &egui::Context) -> u64 {
 /// different theme) and the mode. A transition that sees it change jumps.
 pub(crate) fn theme_stamp(ctx: &egui::Context) -> u64 {
     theme_generation(ctx) * 2 + u64::from(ctx.theme() == egui::Theme::Dark)
+}
+
+/// `Metrics::icon_snap` of the applied theme; off without one.
+pub(crate) fn icon_snap(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Theme>(theme_id()))
+        .is_some_and(|t| t.metrics.icon_snap)
 }
 
 /// Every stroke [`Theme::apply`] gives the theme's hairline (`border`).
