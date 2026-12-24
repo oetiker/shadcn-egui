@@ -385,7 +385,7 @@ fn an_overlay_in_two_windows_finishes_its_enter_animation() {
     let running = |ui: &Ui| {
         let id = egui::Id::unique("shared overlay");
         let enter = Enter::at(ui.ctx(), id, &dialog, State::NONE);
-        Enter::mark(ui, id);
+        enter.mark(ui, id);
         enter.running()
     };
     // Each pass advances a viewport's clock by egui's default 1/60 s: the

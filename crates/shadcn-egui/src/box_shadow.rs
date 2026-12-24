@@ -495,6 +495,12 @@ impl Round {
     }
 }
 
+/// A blur with a deviation below this many device pixels is a hard edge.
+/// The exact blur of so small a deviation shows nothing more, but its cost
+/// grows as 1 / deviation ([`layer_coverage`]), without a limit as a fade
+/// to or from no shadow nears its end.
+const MIN_SIGMA: f64 = 0.05; // behaviour-ok: a 20th of a device pixel
+
 /// One layer in device pixels: its shape, deviation (0 for a hard edge),
 /// alpha and colour, and where its shape starts after the box's start and
 /// ends after the box's end along each axis.
@@ -572,9 +578,10 @@ impl Device {
                 shape.rect[3] = f64::from(h) + edges[1][1];
                 shape.rect[0] = edges[0][0];
                 shape.rect[1] = edges[1][0];
+                let sigma = f64::from(l.blur() * ppp) / 2.0;
                 DeviceLayer {
                     shape,
-                    sigma: f64::from(l.blur() * ppp) / 2.0,
+                    sigma: if sigma < MIN_SIGMA { 0.0 } else { sigma },
                     alpha: f64::from(l.alpha()).clamp(0.0, 1.0),
                     rgb: [r, g, b].map(|c| f64::from(c) / 255.0),
                     edges,
@@ -1813,6 +1820,62 @@ mod tests {
         }
         eprintln!("{report}");
         assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// A blur too small to see builds the hard edge, texel for texel, and
+    /// at its cost: the last milliseconds of a fade to no shadow have such
+    /// a blur, and the panels of its corner bands grow as 1 / blur (#65).
+    #[test]
+    fn a_vanishing_blur_is_a_hard_edge() {
+        let images = |blur: f32| {
+            let layer = ShadowLayer::new(egui::vec2(0.0, 1.0), blur, 0.0, Color32::BLACK, 1.0);
+            let device = Device::new(
+                egui::vec2(80.0, 36.0),
+                [8.0; 4],
+                CornerRadius::same(8),
+                Layers::new(&[layer]),
+                1.0,
+            );
+            Plan::new(&device, 8192).expect("a shadow").images(&device)
+        };
+        let hard = images(0.0);
+        // The largest first: without the limit it fails before the
+        // smallest asks for gigabytes.
+        for blur in [1e-3, 1e-6] {
+            let got = images(blur);
+            assert_eq!(got.len(), hard.len(), "blur {blur}");
+            for (g, h) in got.iter().zip(&hard) {
+                assert_eq!(g.resolution(), h.resolution(), "blur {blur}");
+                assert!(g.pixels() == h.pixels(), "blur {blur}: other texels");
+            }
+        }
+    }
+
+    /// Where a theme shadow's fade to none passes the smallest blur
+    /// ([`MIN_SIGMA`]), the hard edge shows within one level of the exact
+    /// Gaussian: the fade has no visible step there.
+    #[test]
+    fn a_fade_passes_the_smallest_blur_unseen() {
+        let mut report = String::new();
+        let mut worst_of_all = 0.0_f64;
+        for (name, w, h, r, layers, opaque) in cases() {
+            if opaque {
+                continue;
+            }
+            for ppp in [1.0, 1.25, 1.5, 2.0, 3.0] {
+                for blur in layers.iter().map(|l| l[2]).filter(|b| *b > 0.0) {
+                    // Just below the limit; a fade to none scales every
+                    // number of a layer.
+                    let t = 0.999 * 2.0 * MIN_SIGMA as f32 / (blur * ppp);
+                    let faded: Vec<_> = layers.iter().map(|l| l.map(|v| v * t)).collect();
+                    let [full, _] = worst(w, h, r, &faded, ppp, 8192, 20_000);
+                    report += &format!("{name} @{ppp} t {t:.4}: {full:.3}\n");
+                    worst_of_all = worst_of_all.max(full);
+                }
+            }
+        }
+        eprintln!("{report}");
+        assert!(worst_of_all <= 1.0, "{worst_of_all}\n{report}");
     }
 
     /// A box of infinite or absurd size, or at an infinite place, paints

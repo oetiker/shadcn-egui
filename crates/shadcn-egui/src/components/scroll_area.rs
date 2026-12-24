@@ -207,7 +207,8 @@ impl Scan {
     }
 
     /// Reads the widgets the content added after `start`, and scrolls a
-    /// widget that took focus into view.
+    /// widget that took focus into view, unless a press on it gave it the
+    /// focus.
     fn end(&mut self, ui: &Ui, start: usize) {
         let layer = ui.layer_id();
         let focused = ui.memory(|m| m.focused());
@@ -226,17 +227,49 @@ impl Scan {
         self.focused = focused.filter(|_| focused_rect.is_some());
         // The browser scrolls an element that takes focus into view,
         // centred if it is not fully visible (Blink's `CenterIfNeeded`),
-        // at once: a focus scroll is not smooth.
-        if let Some(rect) = focused_rect {
-            if self.focused != self.before && !ui.clip_rect().contains_rect(rect) {
-                ui.scroll_to_rect_animation(
-                    rect,
-                    Some(egui::Align::Center),
-                    egui::style::ScrollAnimation::none(),
-                );
-            }
+        // at once: a focus scroll is not smooth. An element that is itself
+        // pressed takes focus where it is (Blink's `HandleMouseFocus`); a
+        // press on another one that hands the focus on scrolls.
+        let (Some(id), Some(rect)) = (self.focused, focused_rect) else {
+            return;
+        };
+        if self.focused == self.before
+            || ui.clip_rect().contains_rect(rect)
+            || pressed_in_pass(ui.ctx(), id)
+        {
+            return;
         }
+        // An area inside this one just scrolled the widget. egui moves its
+        // content two passes later; only then shows how far is left for
+        // this area.
+        let key = Id::NULL.with((
+            "shadcn_egui::scroll_area::focus_scroll",
+            ui.ctx().viewport_id(),
+        ));
+        let pass = ui.ctx().cumulative_pass_nr();
+        let scrolled = ui.ctx().data(|d| d.get_temp::<u64>(key));
+        if scrolled.is_some_and(|at| at + 1 >= pass) {
+            self.focused = self.before;
+            ui.ctx().request_repaint();
+            return;
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(key, pass));
+        ui.scroll_to_rect_animation(
+            rect,
+            Some(egui::Align::Center),
+            egui::style::ScrollAnimation::none(),
+        );
     }
+}
+
+/// Whether the pointer pressed or released the widget `id` in this pass,
+/// as it does when it gives the widget focus: a button on the press, some
+/// egui widgets on the click.
+fn pressed_in_pass(ctx: &egui::Context, id: Id) -> bool {
+    ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released())
+        && ctx
+            .read_response(id)
+            .is_some_and(|r| r.interact_pointer_pos().is_some())
 }
 
 impl ScrollArea {

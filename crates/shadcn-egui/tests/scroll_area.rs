@@ -1002,6 +1002,184 @@ fn a_visible_focused_widget_does_not_scroll() {
     assert_eq!(offset.y, 0.0);
 }
 
+/// The controls of [`Partly`], by the way they take the focus.
+#[derive(Clone, Copy, Debug)]
+enum Control {
+    Button,
+    Checkbox,
+    Input,
+}
+
+/// Rows of 60 px in the 200 px viewport, each control 12 px into its row:
+/// the fourth is cut at the viewport's lower edge. A button outside the
+/// area focuses the fourth row's control. `nested` puts the rows' area
+/// into a second, outer one.
+struct Partly {
+    sim: Sim,
+    control: Control,
+    nested: bool,
+    /// The fourth row's control and the button outside, as last placed.
+    rect: Rect,
+    outside: Rect,
+    clicked: u32,
+}
+
+impl Partly {
+    fn new(control: Control, nested: bool) -> Self {
+        let mut p = Partly {
+            sim: Sim::vega(),
+            control,
+            nested,
+            rect: Rect::NOTHING,
+            outside: Rect::NOTHING,
+            clicked: 0,
+        };
+        for _ in 0..3 {
+            p.pass(vec![]);
+        }
+        p
+    }
+
+    /// The offsets of the inner and the outer area after one pass, and the
+    /// focused widget being the fourth row's control.
+    fn pass(&mut self, events: Vec<Event>) -> (f32, f32, bool) {
+        use shadcn_egui::components::{button::Button, checkbox::Checkbox, input::Input};
+        let (control, nested) = (self.control, self.nested);
+        let (rect, outside, clicked) = (&mut self.rect, &mut self.outside, &mut self.clicked);
+        let ((inner, outer, focused), _) = self.sim.pass(events, |ui| {
+            let mut target = egui::Id::NULL;
+            let mut rows = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for i in 0..10 {
+                    let row = Rect::from_min_size(ui.cursor().min, vec2(180.0, 60.0));
+                    let place = row.with_min_y(row.top() + 12.0);
+                    let r = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(place), |ui| match control {
+                            Control::Button => ui.add(Button::new(format!("b{i}"))),
+                            Control::Checkbox => ui.add(Checkbox::new(&mut false)),
+                            Control::Input => {
+                                ui.add(Input::new(&mut String::new()).id_salt(("i", i)))
+                            }
+                        })
+                        .inner;
+                    ui.advance_cursor_after_rect(row);
+                    if i == 3 {
+                        (*rect, target) = (r.rect, r.id);
+                        *clicked += u32::from(r.clicked());
+                    }
+                }
+            };
+            let mut outer = 0.0;
+            let inner = if nested {
+                let mut inner = 0.0;
+                outer = place(ui, ScrollArea::vertical().id_salt("outer"), |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    inner = ScrollArea::vertical()
+                        .id_salt("inner")
+                        .max_height(250.0)
+                        .auto_shrink(false)
+                        .show(ui, &mut rows)
+                        .state
+                        .clamped_offset()
+                        .y;
+                    ui.allocate_space(vec2(100.0, 400.0));
+                })
+                .y;
+                inner
+            } else {
+                place(ui, ScrollArea::vertical(), &mut rows).y
+            };
+            let at = Rect::from_min_size(pos2(400.0, 50.0), vec2(120.0, 40.0));
+            let r = ui.put(at, Button::new("focus it"));
+            *outside = r.rect;
+            if r.clicked() {
+                ui.memory_mut(|m| m.request_focus(target));
+            }
+            (inner, outer, ui.memory(|m| m.focused()) == Some(target))
+        });
+        (inner, outer, focused)
+    }
+
+    /// A point of the control inside the viewport.
+    fn visible(&self) -> Pos2 {
+        let shown = self.rect.intersect(AREA);
+        assert!(shown.height() > 2.0, "{:?} partly shown", self.rect);
+        assert!(!AREA.contains_rect(self.rect), "{:?} partly cut", self.rect);
+        pos2(self.rect.left() + 8.0, shown.center().y)
+    }
+
+    /// The offsets some passes later, when every scroll has run.
+    fn settle(&mut self) -> (f32, f32, bool) {
+        for _ in 0..4 {
+            self.pass(vec![]);
+        }
+        self.pass(vec![])
+    }
+}
+
+/// A click on a control the viewport cuts leaves the content where it is,
+/// as in the browser, so the control stays under the pointer (#67): in
+/// every pass from the press to well after the release, and the next Tab
+/// does not make up for it.
+#[test]
+fn a_click_on_a_cut_control_does_not_scroll() {
+    for nested in [false, true] {
+        for control in [Control::Button, Control::Checkbox, Control::Input] {
+            for one_pass in [false, true] {
+                let case = format!("{control:?}, nested {nested}, one pass {one_pass}");
+                let mut p = Partly::new(control, nested);
+                let at = p.visible();
+                let mut passes = vec![];
+                if one_pass {
+                    passes.push(p.pass(common::click(at)));
+                } else {
+                    passes.push(p.pass(common::pointer_down(at)));
+                    passes.push(p.pass(vec![]));
+                    passes.push(p.pass(common::pointer_up(at)));
+                }
+                for _ in 0..4 {
+                    passes.push(p.pass(vec![]));
+                }
+                assert!(passes.last().expect("passes").2, "{case}: focused");
+                assert_eq!(p.clicked, 1, "{case}: clicked");
+                for (i, o) in passes.iter().enumerate() {
+                    assert_eq!((o.0, o.1), (0.0, 0.0), "{case}: pass {i}");
+                }
+            }
+        }
+    }
+}
+
+/// Focus that does not come from a press on the control itself scrolls it
+/// into view: Tab, and a click on another control that focuses it. A
+/// button held down elsewhere changes nothing.
+#[test]
+fn focus_from_elsewhere_scrolls_a_cut_control_into_view() {
+    for nested in [false, true] {
+        for control in [Control::Button, Control::Checkbox, Control::Input] {
+            for by_click in [false, true] {
+                let case = format!("{control:?}, nested {nested}, by click {by_click}");
+                let mut p = Partly::new(control, nested);
+                p.visible();
+                if by_click {
+                    let at = p.outside.center();
+                    p.pass(common::pointer_down(at));
+                    p.pass(common::pointer_up(at));
+                } else {
+                    for _ in 0..4 {
+                        p.pass(tab());
+                        p.pass(vec![]);
+                    }
+                }
+                let (inner, outer, focused) = p.settle();
+                assert!(focused, "{case}: focused");
+                assert!(inner + outer > 0.0, "{case}: scrolled");
+                assert!(AREA.contains_rect(p.rect), "{case}: {:?}", p.rect);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_default_id_is_egui_s() {
     let mut sim = Sim::vega();
