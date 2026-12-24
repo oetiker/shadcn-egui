@@ -43,8 +43,12 @@ impl From<Icon> for Glyph {
 /// width, and cached in the context; `rect` snaps to whole physical pixels.
 /// An icon larger than 1024 physical pixels is drawn from a 1024-pixel
 /// texture scaled up. A curve with no start point is skipped.
+///
+/// With [`Metrics::icon_snap`](crate::Metrics) in the applied theme, the
+/// icon's straight lines move onto whole physical pixels.
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: &Icon, color: Color32, stroke_width: f32) {
-    paint_icon_rotated(painter, rect, icon, color, stroke_width, 0.0);
+    let snap = crate::theme::icon_snap(painter.ctx());
+    paint(painter, rect, icon, color, stroke_width, 0.0, snap);
 }
 
 /// [`paint_icon`], turned clockwise by `angle` radians about the centre of
@@ -52,7 +56,8 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: &Icon, color: Color32, st
 /// turned SVG, into a texture drawn 1:1 on the pixel grid. Only when the
 /// turned box is larger than the texture limit, or the turned textures
 /// are at their bounds, is the unturned texture drawn turned, sampled
-/// smoothed.
+/// smoothed. Its lines never move onto whole pixels, at no angle: they
+/// would jump as the icon starts to turn.
 pub(crate) fn paint_icon_rotated(
     painter: &Painter,
     rect: Rect,
@@ -60,6 +65,20 @@ pub(crate) fn paint_icon_rotated(
     color: Color32,
     stroke_width: f32,
     angle: f32,
+) {
+    paint(painter, rect, icon, color, stroke_width, angle, false);
+}
+
+/// [`paint_icon`] and [`paint_icon_rotated`]: `snap` is for an icon at
+/// angle 0.
+fn paint(
+    painter: &Painter,
+    rect: Rect,
+    icon: &Icon,
+    color: Color32,
+    stroke_width: f32,
+    angle: f32,
+    snap: bool,
 ) {
     let ppp = painter.pixels_per_point();
     let (x0, y0) = ((rect.min.x * ppp).round(), (rect.min.y * ppp).round());
@@ -96,7 +115,17 @@ pub(crate) fn paint_icon_rotated(
     }
     // A bitmap drawn turned is sampled smoothed: nearest samples would
     // leave stair steps along its edges.
-    let tex = icon_raster::texture(ctx, icon, tw as usize, th as usize, stroke_width, turned);
+    // A texture drawn larger than it is has no device pixels to snap to.
+    let snap = snap && !turned && (tw, th) == (w, h);
+    let tex = icon_raster::texture(
+        ctx,
+        icon,
+        tw as usize,
+        th as usize,
+        stroke_width,
+        turned,
+        snap,
+    );
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)); // behaviour-ok: the whole texture (UV unit square)
     let mut mesh = Mesh::with_texture(tex.id());
     mesh.add_rect_with_uv(drawn, uv, color);
@@ -115,6 +144,7 @@ pub struct IconView<'a> {
     icon: &'a Icon,
     size: Option<f32>,
     color: Option<Color32>,
+    snap: Option<bool>,
 }
 
 impl<'a> IconView<'a> {
@@ -123,6 +153,7 @@ impl<'a> IconView<'a> {
             icon,
             size: None,
             color: None,
+            snap: None,
         }
     }
     pub fn size(mut self, size: f32) -> Self {
@@ -132,6 +163,12 @@ impl<'a> IconView<'a> {
     /// The colour; the `Ui`'s text colour by default.
     pub fn color(mut self, color: impl Into<Color32>) -> Self {
         self.color = Some(color.into());
+        self
+    }
+    /// Whether the icon's horizontal and vertical lines move onto whole
+    /// device pixels; `Metrics::icon_snap` by default.
+    pub fn snap(mut self, snap: bool) -> Self {
+        self.snap = Some(snap);
         self
     }
 }
@@ -149,7 +186,9 @@ impl Widget for IconView<'_> {
         });
         if ui.is_rect_visible(rect) {
             let color = self.color.unwrap_or(ui.visuals().text_color());
-            paint_icon(ui.painter(), rect, self.icon, color, t.metrics.icon_stroke);
+            let snap = self.snap.unwrap_or(t.metrics.icon_snap);
+            let stroke = t.metrics.icon_stroke;
+            paint(ui.painter(), rect, self.icon, color, stroke, 0.0, snap);
         }
         resp
     }

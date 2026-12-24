@@ -180,20 +180,26 @@ pub(crate) fn resize(img: Image<'_>, side: f32) -> Image<'_> {
 }
 
 /// Install the icon-atom image loader on `ctx` once, and make atoms in
-/// the theme's text colour draw again in the current one.
-pub(crate) fn install(ctx: &Context) {
+/// the theme's text colour draw again in the current one; all atoms when
+/// how `metrics` draws icons changed.
+pub(crate) fn install(ctx: &Context, metrics: &crate::Metrics) {
     if !ctx.is_loader_installed(LOADER_ID) {
         ctx.add_image_loader(Arc::new(IconLoader::default()));
     }
-    let untinted: Vec<&'static str> = {
+    let drawn = (metrics.icon_stroke.to_bits(), metrics.icon_snap);
+    let redraw = ctx.data_mut(|d| {
+        let last = d.get_temp_mut_or(egui::Id::unique(LOADER_ID), drawn);
+        std::mem::replace(last, drawn) != drawn
+    });
+    let stale: Vec<&'static str> = {
         let r = registry().lock().unwrap_or_else(|e| e.into_inner());
         r.entries
             .iter()
-            .filter(|(e, _)| !e.tinted)
+            .filter(|(e, _)| redraw || !e.tinted)
             .map(|&(_, uri)| uri)
             .collect()
     };
-    for uri in untinted {
+    for uri in stale {
         ctx.forget_image(uri);
     }
 }
@@ -230,9 +236,12 @@ impl ImageLoader for IconLoader {
         }
         let icon = entry.icon;
         let (w, h) = pixels(icon.size, size_hint);
-        let stroke = crate::Theme::current(ctx).metrics.icon_stroke;
+        let metrics = crate::Theme::current(ctx).metrics;
+        let stroke = metrics.icon_stroke;
         let scale = w as f32 / icon.size;
-        let alpha = icon_raster::coverage(&icon, w, h, scale, stroke * scale);
+        // An atom at the raster limit may be drawn larger than its texture.
+        let snap = metrics.icon_snap && w < icon_raster::MAX_SIDE;
+        let alpha = icon_raster::coverage(&icon, w, h, scale, stroke * scale, snap);
         let image = Arc::new(ColorImage::new(
             [w, h],
             alpha

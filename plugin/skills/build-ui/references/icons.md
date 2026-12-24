@@ -64,6 +64,37 @@ fn icons(ui: &mut egui::Ui) {
   `shadcn_egui::components::icon::paint_icon(painter, rect, &icon, colour, t.metrics.icon_stroke)`.
 - The stroke width is `Metrics.icon_stroke` in icon units (Lucide draws 2 on
   a 24 grid) and scales with the icon.
+- By default an icon keeps its exact shape, as in a browser. A Lucide line is
+  then sharp only where its 2-unit stroke fills whole device pixels: at 24, 48
+  or 72 device pixels (size times scale factor) every line on a whole
+  coordinate is, at 12 and 36 only lines on odd coordinates (not one through
+  the middle, such as `MINUS` or the middle bar of `MENU`), and at any other
+  size, 16 included, none.
+- For sharp lines at such sizes, set `Metrics.icon_snap` on the theme (every
+  icon but a turning Spinner) or `.snap(true)` on one `IconView`. It moves
+  horizontal and vertical lines and the sides of large circles onto whole
+  device pixels and rounds the stroke to whole device pixels, at least one:
+  at 16 px and a scale factor of 1 the 1.33 px stroke becomes 1 px, so
+  diagonals look lighter too. It works at every size; use it for apps shown
+  at a scale factor below 2, where the difference shows most. Lines in the
+  middle of an even number of pixels sit half a pixel up or left when the
+  stroke is an odd number wide. Filled icons (Phosphor, Remix Icon) do not
+  change.
+
+  ```rust
+  use shadcn_egui::components::icon::IconView;
+  use shadcn_egui::{icons::lucide, Theme};
+
+  fn sharp_icons(ctx: &egui::Context) {
+      let mut theme = Theme::vega();
+      theme.metrics.icon_snap = true;
+      theme.apply(ctx);
+  }
+
+  fn exact_icon(ui: &mut egui::Ui) {
+      ui.add(IconView::new(&lucide::MENU).snap(false));
+  }
+  ```
 - Icons are rasterised on the CPU into a cached texture per icon and pixel
   size, so a translucent colour applies once and very large icons cost a
   texture each. This works the same under a CPU rasterizer.

@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn row_sizes_from_inset_line_icons_and_gaps() {
         let ctx = egui::Context::default();
-        crate::components::icon_atom::install(&ctx);
+        crate::components::icon_atom::install(&ctx, &crate::Metrics::default());
         let mut sizes = Vec::new();
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let look = look(ui);
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn icon_atoms_take_the_row_colour_unless_tinted() {
         let ctx = egui::Context::default();
-        crate::components::icon_atom::install(&ctx);
+        crate::components::icon_atom::install(&ctx, &crate::Metrics::default());
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let look = look(ui);
             let check = crate::icons::lucide::SLOTS.check;
@@ -406,7 +406,7 @@ mod tests {
     #[test]
     fn icon_atoms_take_the_row_icon_size_unless_sized() {
         let ctx = egui::Context::default();
-        crate::components::icon_atom::install(&ctx);
+        crate::components::icon_atom::install(&ctx, &crate::Metrics::default());
         let mut sizes = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let look = look(ui);

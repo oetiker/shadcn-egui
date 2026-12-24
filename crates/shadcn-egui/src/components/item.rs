@@ -15,7 +15,7 @@
 //! (conformance 3.2).
 
 use crate::components::context;
-use crate::components::icon::{paint_icon_rotated, Glyph};
+use crate::components::icon::{paint_icon, paint_icon_rotated, Glyph};
 use crate::components::registry::{self, Group};
 use crate::components::shared::{
     interaction_state, line_width, part_painter, part_ui, pressable, shift, ActivationKeys,
@@ -653,14 +653,13 @@ impl<'a> Item<'a> {
                     }
                 };
                 let at = Rect::from_min_size(egui::pos2(left, media_top(s)), Vec2::splat(s));
-                paint_icon_rotated(
-                    &painter,
-                    at,
-                    &icon,
-                    look.resolved_color(ui),
-                    t.metrics.icon_stroke,
-                    angle,
-                );
+                let (color, stroke) = (look.resolved_color(ui), t.metrics.icon_stroke);
+                match glyph {
+                    Glyph::Icon(_) => paint_icon(&painter, at, &icon, color, stroke),
+                    Glyph::Spinner => {
+                        paint_icon_rotated(&painter, at, &icon, color, stroke, angle);
+                    }
+                }
                 next.media = at.size();
             }
             Some(Media::Image(src)) => {
