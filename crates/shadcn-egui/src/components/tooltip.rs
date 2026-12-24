@@ -125,7 +125,7 @@ impl<'a> Tooltip<'a> {
             variant: self.variant,
         };
         let shown = tip.show(|ui| {
-            Enter::mark(ui, enter_id);
+            enter.mark(ui, enter_id);
             // The popup's Ui carries egui's fade: this opacity replaces it.
             ui.set_opacity(enter.opacity());
             // egui's sizing pass draws nothing: no box either.

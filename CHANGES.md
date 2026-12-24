@@ -13,6 +13,7 @@ are recorded here. The format is based on
 ### Fixed
 
 - The window no longer stands still for seconds, using a gigabyte of memory or more, while a shadow fades in or out, as on a button that changes between the `Outline` and `Default` variants. It happened when a frame fell into the first or last few milliseconds of the fade (#65).
+- An app with a closed Popover or a Tooltip that does not show now sleeps while nothing changes; it drew at the full frame rate all the time (#66).
 
 ## 0.10.1 - 2026-12-08
 

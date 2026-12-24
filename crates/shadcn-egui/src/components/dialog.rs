@@ -170,7 +170,8 @@ impl<'a> Dialog<'a> {
             .backdrop_color(backdrop)
             .frame(frame)
             .show(ctx, |ui| {
-                Enter::mark(ui, self.id);
+                enter.mark(ui, self.id);
+                overlay_enter.mark(ui, self.id);
                 ui.multiply_opacity(enter.opacity());
                 // egui's sizing pass draws nothing: no box either.
                 let slot = ui.is_visible().then(|| RecipeBox::reserve(ui));

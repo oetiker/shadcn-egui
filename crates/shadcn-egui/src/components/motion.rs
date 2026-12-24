@@ -342,8 +342,9 @@ fn opened_key(ctx: &Context, overlay: Id) -> Id {
 /// overlay after a pass without it, along the part's `ease-*` (CSS's
 /// `ease` without one) over its `duration-*` (150 ms without one). No
 /// `animate-in`, or reduced motion (`style.animation_time == 0`), shows
-/// the open part at once. Asks for a repaint while it runs. Closing
-/// jumps: egui drops an overlay's area in the pass it closes.
+/// the open part at once. Asks for a repaint while it runs and the overlay
+/// shows ([`Enter::mark`]). Closing jumps: egui drops an overlay's area in
+/// the pass it closes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Enter {
     /// The eased progress, 0 at the start and 1 at the end.
@@ -357,7 +358,8 @@ impl Enter {
     /// The enter animation of the overlay `id` for the part with recipe
     /// stack `layers` under `s`; the open state (`data-open`) is added
     /// here. Call it before the overlay shows, and [`Enter::mark`] in its
-    /// content.
+    /// content. A closed overlay stands at the animation's start, and asks
+    /// for no repaint.
     pub(crate) fn at(ctx: &Context, id: Id, layers: &[&Recipe], s: State) -> Enter {
         let s = s | State::EXPANDED;
         let animates = pick(layers, |r| &r.animate_in, s).unwrap_or(false)
@@ -384,7 +386,6 @@ impl Enter {
         if duration <= 0.0 || elapsed >= duration {
             return done;
         }
-        ctx.request_repaint();
         let easing = pick(layers, |r| &r.easing, s).unwrap_or(Easing::Ease);
         Enter {
             progress: easing.at(elapsed.max(0.0) / duration),
@@ -394,9 +395,13 @@ impl Enter {
 
     /// Record, in the content of the overlay `id`, that it shows this
     /// pass: its first pass after one without it starts the animation.
-    /// [`Enter::at`] has asked for the next pass.
-    pub(crate) fn mark(ui: &egui::Ui, id: Id) {
+    /// While the animation runs this asks for the next pass; an overlay
+    /// with several animated parts marks each.
+    pub(crate) fn mark(self, ui: &egui::Ui, id: Id) {
         let ctx = ui.ctx();
+        if self.running() {
+            ctx.request_repaint();
+        }
         let key = opened_key(ctx, id);
         let pass = ctx.cumulative_pass_nr();
         let now = ctx.input(|i| i.time);
