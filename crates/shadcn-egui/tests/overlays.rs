@@ -925,6 +925,53 @@ fn a_click_on_an_option_shows_no_focus_ring() {
     }
 }
 
+/// A click on the open list's edge takes the focus from the trigger and
+/// leaves the keys to the list. A choice by key then gives the focus back,
+/// without a scroll of a trigger the viewport cuts; a widget the app
+/// focuses on the change keeps it.
+#[test]
+fn a_choice_by_key_gives_a_lost_focus_back_to_the_trigger() {
+    for app in [App::Plain, App::ReadsTrigger, App::FocusesOther] {
+        for cut in [false, true] {
+            for key in [Key::Enter, Key::Space] {
+                let case = format!("{app:?}, cut {cut}, {key:?}");
+                let mut p = SelectPage::new(app, cut);
+                p.open();
+                let popup = p.trigger.0.with("popup");
+                let list = p.ctx.memory(|m| m.area_rect(popup)).expect("list");
+                p.settle(common::click(list.left_top() + vec2(2.0, 2.0)));
+                assert_eq!((p.is_open(), p.focused()), (true, None), "{case}: lost");
+                p.settle(common::key(Key::ArrowDown));
+                p.pass(common::key(key));
+                assert_eq!((p.is_open(), p.selected), (false, 1), "{case}: chosen");
+                let expected = if app == App::FocusesOther {
+                    p.after.0
+                } else {
+                    p.trigger.0
+                };
+                for pass in 0..6 {
+                    assert_eq!(p.focused(), Some(expected), "{case}: pass {pass}");
+                    assert_eq!(p.offset, 0.0, "{case}: pass {pass}");
+                    p.pass(vec![]);
+                }
+            }
+        }
+    }
+}
+
+/// A choice by key on a trigger that has the focus leaves the arrow keys
+/// with it: Arrow Down in the very next pass opens the list again and
+/// moves the focus nowhere.
+#[test]
+fn an_arrow_key_right_after_a_choice_by_key_opens_the_list() {
+    let mut p = SelectPage::new(App::Plain, false);
+    p.open();
+    p.pass(common::key(Key::Enter));
+    assert!(!p.is_open());
+    p.pass(common::key(Key::ArrowDown));
+    assert_eq!((p.is_open(), p.focused()), (true, Some(p.trigger.0)));
+}
+
 /// A click outside the list closes it and gives the trigger no focus.
 #[test]
 fn a_click_outside_the_list_leaves_nothing_focused() {

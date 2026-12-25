@@ -14,7 +14,7 @@ are recorded here. The format is based on
 
 ### Fixed
 
-- After a click on an option of a Select, the Select has the focus again, as after Enter: Arrow Down opens the list again and Tab goes to the next control. Before, nothing had the focus, so the arrow keys did nothing and Tab started at the first control of the window. A partly hidden Select does not scroll, and a control that the app gives the focus on the change keeps it (#73).
+- After a click on an option of a Select, nothing had the focus: the arrow keys did nothing and Tab started at the first control of the window. The Select now has the focus again, also after a choice with Enter or Space that follows a click on the edge or the scroll bar of its list. A partly hidden Select does not scroll then, and a control that the app gives the focus on the change keeps it (#73).
 
 ## 0.11.1 - 2026-12-24
 

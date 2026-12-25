@@ -351,6 +351,12 @@ impl Widget for Select<'_> {
                 resp.mark_changed();
             }
             Popup::close_id(&ctx, popup_id);
+            // A click on the list's padding or scroll bar took the focus. A
+            // trigger that has it is left alone: a new request drops its
+            // claim on the arrow keys for a pass.
+            if !resp.has_focus() {
+                focus_without_scroll(&resp);
+            }
         }
         if toggle && enabled {
             Popup::toggle_id(&ctx, popup_id);
