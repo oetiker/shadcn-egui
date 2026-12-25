@@ -254,7 +254,9 @@ impl Scan {
         ));
         let pass = ui.ctx().cumulative_pass_nr();
         let scrolled = ui.ctx().data(|d| d.get_temp::<u64>(key));
-        if scrolled.is_some_and(|at| at + 1 >= pass) {
+        // Both ends: egui counts a closed window's passes from 0 when it
+        // opens again, so an old note can lie ahead of this pass.
+        if scrolled.is_some_and(|at| (at..=at + 1).contains(&pass)) {
             self.focused = self.before;
             ui.ctx().request_repaint();
             return;

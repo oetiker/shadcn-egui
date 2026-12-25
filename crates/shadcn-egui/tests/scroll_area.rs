@@ -1201,6 +1201,105 @@ fn focus_from_elsewhere_scrolls_a_cut_control_into_view() {
     }
 }
 
+/// egui counts the passes of a closed window from 0 when it opens again. A
+/// focus scroll before the window closed does not hold back the one after:
+/// the control comes into view, and the window rests once it has.
+#[test]
+fn focus_scrolls_in_a_window_that_opens_again() {
+    use std::cell::{Cell, RefCell};
+    let child = egui::ViewportId::from_hash_of("scroll_area_window");
+    let mut sim = Sim::vega();
+    // As eframe runs an immediate viewport: a pass of its own inside the
+    // parent's pass.
+    sim.ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+        let id = viewport.ids.this;
+        let input = egui::RawInput {
+            viewport_id: id,
+            viewports: [(id, egui::ViewportInfo::default())].into_iter().collect(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, common::PASS_WINDOW)),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui))
+            .drop_without_applying_deltas();
+    });
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        None,
+        Focus,
+        /// Back to the top, without the focus.
+        Reset,
+    }
+    let act = Cell::new(Act::None);
+    // The offset and the control's place.
+    let state = Cell::new((0.0, Rect::NOTHING));
+    // What asked for the window's pass.
+    let causes = RefCell::new(Vec::new());
+    let mut pass = |open: bool, next: Act| {
+        act.set(next);
+        sim.pass(vec![], |ui| {
+            if !open {
+                return;
+            }
+            let builder = egui::ViewportBuilder::default();
+            ui.ctx().show_viewport_immediate(child, builder, |ui, _| {
+                *causes.borrow_mut() = ui.ctx().repaint_causes();
+                let mut rect = Rect::NOTHING;
+                let offset = place(ui, ScrollArea::vertical(), |ui| {
+                    if act.get() == Act::Reset {
+                        let none = egui::style::ScrollAnimation::none();
+                        ui.scroll_with_delta_animation(vec2(0.0, 1000.0), none);
+                    }
+                    ui.add_space(300.0);
+                    let r = ui.button("Save");
+                    match act.get() {
+                        Act::Focus => r.request_focus(),
+                        Act::Reset => r.surrender_focus(),
+                        Act::None => {}
+                    }
+                    ui.add_space(500.0);
+                    rect = r.rect;
+                });
+                state.set((offset.y, rect));
+            });
+        });
+        sim.ctx.cumulative_pass_nr_for(child)
+    };
+    let mut opening = |waits: usize| {
+        for _ in 0..waits {
+            pass(true, Act::None);
+        }
+        assert_eq!(state.get().0, 0.0, "at the top");
+        let at = pass(true, Act::Focus);
+        for _ in 0..5 {
+            pass(true, Act::None);
+        }
+        let (offset, rect) = state.get();
+        let asks = causes.borrow().iter().any(|c| {
+            let file = c.file.replace('\\', "/");
+            file.ends_with("components/scroll_area.rs")
+        });
+        pass(true, Act::Reset);
+        for _ in 0..3 {
+            pass(true, Act::None);
+        }
+        // Closed: egui forgets the window and its pass count.
+        pass(false, Act::None);
+        assert_eq!(pass(false, Act::None), 0, "egui forgot the window");
+        (at, offset, rect, asks)
+    };
+    let (first, offset, rect, _) = opening(40);
+    assert!(offset > 0.0 && AREA.contains_rect(rect), "first: {rect:?}");
+    let (second, offset, rect, asks) = opening(3);
+    assert!(second < first, "the count starts again: {first}, {second}");
+    let shown = offset > 0.0 && AREA.contains_rect(rect);
+    assert!(
+        shown && !asks,
+        "again: {rect:?}, still asks for passes: {asks}"
+    );
+}
+
 /// `focus_without_scroll` leaves a cut control where it is (#74), in one
 /// area and in nested ones, called inside the areas or after them, in a
 /// pass without input and in the pass of a click on something else.
