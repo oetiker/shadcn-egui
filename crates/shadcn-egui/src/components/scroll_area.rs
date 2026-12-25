@@ -23,7 +23,9 @@
 //! and Space (Shift+Space up) by 87.5 % of its height, Home and End to
 //! the start and the end. A widget inside that takes focus is scrolled
 //! into view, centred if it was not fully visible, as the browser scrolls
-//! a focused element.
+//! a focused element. Focus from a press on the widget itself does not
+//! scroll, nor does focus the program gives with [`focus_without_scroll`],
+//! the browser's `focus({ preventScroll: true })`.
 //!
 //! In a disabled `Ui` the area scrolls as in an enabled one, as a browser
 //! scroller inside `<fieldset disabled>` does: it is a Tab stop and
@@ -229,12 +231,16 @@ impl Scan {
         // centred if it is not fully visible (Blink's `CenterIfNeeded`),
         // at once: a focus scroll is not smooth. An element that is itself
         // pressed takes focus where it is (Blink's `HandleMouseFocus`); a
-        // press on another one that hands the focus on scrolls.
+        // press on another one that hands the focus on scrolls. The note of
+        // `focus_without_scroll` is read first: `pressed_in_pass` reads the
+        // widget's response, on which egui takes the focus away in the pass
+        // of a click elsewhere.
         let (Some(id), Some(rect)) = (self.focused, focused_rect) else {
             return;
         };
         if self.focused == self.before
             || ui.clip_rect().contains_rect(rect)
+            || focused_without_scroll(ui.ctx(), id)
             || pressed_in_pass(ui.ctx(), id)
         {
             return;
@@ -260,6 +266,64 @@ impl Scan {
             egui::style::ScrollAnimation::none(),
         );
     }
+}
+
+/// Gives the widget of `response` the focus and leaves every
+/// [`ScrollArea`] around it where it is, as the browser's
+/// `focus({ preventScroll: true })`. Focus from [`egui::Response::request_focus`]
+/// scrolls a widget that is not fully in view to the centre of its area.
+///
+/// Call it in the pass that moves the focus, inside the area or after it.
+/// It holds for that one move: when the focus comes back later, by Tab or
+/// `request_focus`, the area scrolls again.
+///
+/// A popover with a field of its own takes the focus from its trigger.
+/// This one gives it back when a key closes it, and the page stays, also
+/// where the trigger is partly scrolled out of view:
+///
+/// ```
+/// use shadcn_egui::components::button::Button;
+/// use shadcn_egui::components::input::Input;
+/// use shadcn_egui::components::popover::Popover;
+/// use shadcn_egui::components::scroll_area::focus_without_scroll;
+///
+/// fn search(ui: &mut egui::Ui, text: &mut String) {
+///     let trigger = ui.add(Button::new("Search"));
+///     let popup = egui::Popup::default_response_id(&trigger);
+///     let was_open = egui::Popup::is_id_open(ui.ctx(), popup);
+///     Popover::new(&trigger).show(|ui| {
+///         ui.add(Input::new(text)).request_focus();
+///     });
+///     let closed = was_open && !egui::Popup::is_id_open(ui.ctx(), popup);
+///     // A click outside leaves the focus to what it hit.
+///     if closed && !ui.input(|i| i.pointer.any_click()) {
+///         focus_without_scroll(&trigger);
+///     }
+/// }
+/// ```
+pub fn focus_without_scroll(response: &egui::Response) {
+    let ctx = &response.ctx;
+    response.request_focus();
+    let (key, pass) = (no_scroll_key(ctx), ctx.cumulative_pass_nr());
+    ctx.data_mut(|d| d.insert_temp(key, (response.id, pass)));
+}
+
+/// Where [`focus_without_scroll`] notes the widget and the pass, per
+/// viewport: egui counts passes per viewport.
+fn no_scroll_key(ctx: &egui::Context) -> Id {
+    Id::NULL.with((
+        "shadcn_egui::scroll_area::focus_without_scroll",
+        ctx.viewport_id(),
+    ))
+}
+
+/// Whether [`focus_without_scroll`] gave the widget `id` the focus in this
+/// pass, or in the last one: called after the area has ended, the area sees
+/// the focus one pass later. The note stays, as nested areas both read it.
+fn focused_without_scroll(ctx: &egui::Context, id: Id) -> bool {
+    let (key, pass) = (no_scroll_key(ctx), ctx.cumulative_pass_nr());
+    ctx.data(|d| d.get_temp::<(Id, u64)>(key))
+        .is_some_and(|(noted, at)| noted == id && (at..=at + 1).contains(&pass))
 }
 
 /// Whether the pointer pressed or released the widget `id` in this pass,
