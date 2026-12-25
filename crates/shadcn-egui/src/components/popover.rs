@@ -5,7 +5,10 @@
 //!
 //! Behaviour follows bits-ui Popover: a click on the trigger toggles it, Esc
 //! and a click outside close it. bits-ui also moves keyboard focus into the
-//! content; egui does not, so focus stays where it was.
+//! content; egui does not, so focus stays where it was. A caller that moves
+//! it into the content gives it back to the trigger on closing with
+//! [`focus_without_scroll`](crate::components::scroll_area::focus_without_scroll),
+//! whose example shows it.
 //!
 //! Opening plays the style's enter animation (`fade-in-0 zoom-in-95`, a
 //! slide from the trigger's side, `duration-100`); closing jumps, as egui

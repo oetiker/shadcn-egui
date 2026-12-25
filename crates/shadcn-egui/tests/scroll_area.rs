@@ -5,7 +5,7 @@
 mod common;
 
 use egui::{pos2, vec2, Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
-use shadcn_egui::components::scroll_area::ScrollArea;
+use shadcn_egui::components::scroll_area::{focus_without_scroll, ScrollArea};
 use shadcn_egui::style::{Paint, Role};
 use shadcn_egui::Theme;
 
@@ -1010,6 +1010,15 @@ enum Control {
     Input,
 }
 
+/// Where a pass of [`Partly`] calls `focus_without_scroll`.
+#[derive(Clone, Copy, Debug)]
+enum Refocus {
+    /// Right after the control, inside the areas.
+    Inside,
+    /// After the areas have ended.
+    After,
+}
+
 /// Rows of 60 px in the 200 px viewport, each control 12 px into its row:
 /// the fourth is cut at the viewport's lower edge. A button outside the
 /// area focuses the fourth row's control. `nested` puts the rows' area
@@ -1022,6 +1031,9 @@ struct Partly {
     rect: Rect,
     outside: Rect,
     clicked: u32,
+    /// The next pass gives the fourth row's control the focus without a
+    /// scroll.
+    refocus: Option<Refocus>,
 }
 
 impl Partly {
@@ -1033,6 +1045,7 @@ impl Partly {
             rect: Rect::NOTHING,
             outside: Rect::NOTHING,
             clicked: 0,
+            refocus: None,
         };
         for _ in 0..3 {
             p.pass(vec![]);
@@ -1044,10 +1057,11 @@ impl Partly {
     /// focused widget being the fourth row's control.
     fn pass(&mut self, events: Vec<Event>) -> (f32, f32, bool) {
         use shadcn_egui::components::{button::Button, checkbox::Checkbox, input::Input};
-        let (control, nested) = (self.control, self.nested);
+        let (control, nested, refocus) = (self.control, self.nested, self.refocus.take());
         let (rect, outside, clicked) = (&mut self.rect, &mut self.outside, &mut self.clicked);
         let ((inner, outer, focused), _) = self.sim.pass(events, |ui| {
             let mut target = egui::Id::NULL;
+            let mut trigger = None;
             let mut rows = |ui: &mut Ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 for i in 0..10 {
@@ -1066,6 +1080,10 @@ impl Partly {
                     if i == 3 {
                         (*rect, target) = (r.rect, r.id);
                         *clicked += u32::from(r.clicked());
+                        if matches!(refocus, Some(Refocus::Inside)) {
+                            focus_without_scroll(&r);
+                        }
+                        trigger = Some(r);
                     }
                 }
             };
@@ -1089,6 +1107,9 @@ impl Partly {
             } else {
                 place(ui, ScrollArea::vertical(), &mut rows).y
             };
+            if let (Some(Refocus::After), Some(r)) = (refocus, &trigger) {
+                focus_without_scroll(r);
+            }
             let at = Rect::from_min_size(pos2(400.0, 50.0), vec2(120.0, 40.0));
             let r = ui.put(at, Button::new("focus it"));
             *outside = r.rect;
@@ -1178,6 +1199,223 @@ fn focus_from_elsewhere_scrolls_a_cut_control_into_view() {
             }
         }
     }
+}
+
+/// egui counts the passes of a closed window from 0 when it opens again. A
+/// focus scroll before the window closed does not hold back the one after:
+/// the control comes into view, and the window rests once it has.
+#[test]
+fn focus_scrolls_in_a_window_that_opens_again() {
+    use std::cell::{Cell, RefCell};
+    let child = egui::ViewportId::from_hash_of("scroll_area_window");
+    let mut sim = Sim::vega();
+    // As eframe runs an immediate viewport: a pass of its own inside the
+    // parent's pass.
+    sim.ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+        let id = viewport.ids.this;
+        let input = egui::RawInput {
+            viewport_id: id,
+            viewports: [(id, egui::ViewportInfo::default())].into_iter().collect(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, common::PASS_WINDOW)),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui))
+            .drop_without_applying_deltas();
+    });
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        None,
+        Focus,
+        /// Back to the top, without the focus.
+        Reset,
+    }
+    let act = Cell::new(Act::None);
+    // The offset and the control's place.
+    let state = Cell::new((0.0, Rect::NOTHING));
+    // What asked for the window's pass.
+    let causes = RefCell::new(Vec::new());
+    let mut pass = |open: bool, next: Act| {
+        act.set(next);
+        sim.pass(vec![], |ui| {
+            if !open {
+                return;
+            }
+            let builder = egui::ViewportBuilder::default();
+            ui.ctx().show_viewport_immediate(child, builder, |ui, _| {
+                *causes.borrow_mut() = ui.ctx().repaint_causes();
+                let mut rect = Rect::NOTHING;
+                let offset = place(ui, ScrollArea::vertical(), |ui| {
+                    if act.get() == Act::Reset {
+                        let none = egui::style::ScrollAnimation::none();
+                        ui.scroll_with_delta_animation(vec2(0.0, 1000.0), none);
+                    }
+                    ui.add_space(300.0);
+                    let r = ui.button("Save");
+                    match act.get() {
+                        Act::Focus => r.request_focus(),
+                        Act::Reset => r.surrender_focus(),
+                        Act::None => {}
+                    }
+                    ui.add_space(500.0);
+                    rect = r.rect;
+                });
+                state.set((offset.y, rect));
+            });
+        });
+        sim.ctx.cumulative_pass_nr_for(child)
+    };
+    let mut opening = |waits: usize| {
+        for _ in 0..waits {
+            pass(true, Act::None);
+        }
+        assert_eq!(state.get().0, 0.0, "at the top");
+        let at = pass(true, Act::Focus);
+        for _ in 0..5 {
+            pass(true, Act::None);
+        }
+        let (offset, rect) = state.get();
+        let asks = causes.borrow().iter().any(|c| {
+            let file = c.file.replace('\\', "/");
+            file.ends_with("components/scroll_area.rs")
+        });
+        pass(true, Act::Reset);
+        for _ in 0..3 {
+            pass(true, Act::None);
+        }
+        // Closed: egui forgets the window and its pass count.
+        pass(false, Act::None);
+        assert_eq!(pass(false, Act::None), 0, "egui forgot the window");
+        (at, offset, rect, asks)
+    };
+    let (first, offset, rect, _) = opening(40);
+    assert!(offset > 0.0 && AREA.contains_rect(rect), "first: {rect:?}");
+    let (second, offset, rect, asks) = opening(3);
+    assert!(second < first, "the count starts again: {first}, {second}");
+    let shown = offset > 0.0 && AREA.contains_rect(rect);
+    assert!(
+        shown && !asks,
+        "again: {rect:?}, still asks for passes: {asks}"
+    );
+}
+
+/// `focus_without_scroll` leaves a cut control where it is (#74), in one
+/// area and in nested ones, called inside the areas or after them, in a
+/// pass without input and in the pass of a click on something else.
+#[test]
+fn focus_without_scroll_leaves_a_cut_control_in_place() {
+    for nested in [false, true] {
+        for control in [Control::Button, Control::Checkbox, Control::Input] {
+            for refocus in [Refocus::Inside, Refocus::After] {
+                for click in [false, true] {
+                    let case = format!("{control:?}, nested {nested}, {refocus:?}, click {click}");
+                    let mut p = Partly::new(control, nested);
+                    p.visible();
+                    let mut events = vec![];
+                    if click {
+                        // Nothing lies there: only the pointer's release.
+                        p.pass(common::pointer_down(pos2(500.0, 350.0)));
+                        events = common::pointer_up(pos2(500.0, 350.0));
+                    }
+                    p.refocus = Some(refocus);
+                    let mut passes = vec![p.pass(events)];
+                    for _ in 0..5 {
+                        passes.push(p.pass(vec![]));
+                    }
+                    for (i, o) in passes.iter().enumerate() {
+                        assert_eq!(*o, (0.0, 0.0, true), "{case}: pass {i}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `focus_without_scroll` counts for the focus it gives only: when the
+/// focus leaves the control and comes back by Tab or by the program, the
+/// control is scrolled into view.
+#[test]
+fn a_later_focus_scrolls_again() {
+    for nested in [false, true] {
+        for by_tab in [false, true] {
+            let case = format!("nested {nested}, by tab {by_tab}");
+            let mut p = Partly::new(Control::Button, nested);
+            p.refocus = Some(Refocus::Inside);
+            p.pass(vec![]);
+            assert_eq!(p.settle(), (0.0, 0.0, true), "{case}");
+            if by_tab {
+                // To the third control, in full view, and back.
+                p.pass(common::key_with(Modifiers::SHIFT, Key::Tab));
+                assert_eq!(p.settle(), (0.0, 0.0, false), "{case}: away");
+                p.pass(tab());
+            } else {
+                let at = p.outside.center();
+                p.pass(common::pointer_down(at));
+                p.pass(common::pointer_up(at));
+            }
+            let (inner, outer, focused) = p.settle();
+            assert!(focused, "{case}: focused");
+            assert!(inner + outer > 0.0, "{case}: scrolled");
+            assert!(AREA.contains_rect(p.rect), "{case}: {:?}", p.rect);
+        }
+    }
+}
+
+/// A popover that closes by Escape gives the focus back to its trigger,
+/// which the viewport cuts, and the page stays (#74).
+#[test]
+fn focus_that_returns_from_a_popover_does_not_scroll() {
+    use shadcn_egui::components::{input::Input, popover::Popover};
+
+    /// The scroll offset and the place and id of the trigger.
+    fn page(ui: &mut Ui, scroll: f32) -> (f32, Rect, egui::Id) {
+        let area = ScrollArea::vertical().auto_shrink([false, false]);
+        let shown = area.show(ui, |ui| {
+            if scroll != 0.0 {
+                let none = egui::style::ScrollAnimation::none();
+                ui.scroll_with_delta_animation(vec2(0.0, -scroll), none);
+            }
+            ui.add_space(500.0);
+            let trigger = ui.button("Open");
+            let was_open = egui::Popup::is_any_open(ui.ctx());
+            Popover::new(&trigger).show(|ui| {
+                ui.add(Input::new(&mut String::new())).request_focus();
+            });
+            if was_open && !egui::Popup::is_any_open(ui.ctx()) {
+                focus_without_scroll(&trigger);
+            }
+            ui.add_space(1000.0);
+            (trigger.rect, trigger.id)
+        });
+        (shown.state.clamped_offset().y, shown.inner.0, shown.inner.1)
+    }
+
+    let mut sim = Sim::vega();
+    sim.pass(vec![], |ui| page(ui, 0.0));
+    // The upper half of the trigger is above the viewport.
+    let ((_, trigger, _), _) = sim.pass(vec![], |ui| page(ui, 0.0));
+    sim.pass(vec![], |ui| page(ui, trigger.center().y));
+    let mut settle = |events: Vec<Event>| {
+        sim.pass(events, |ui| page(ui, 0.0));
+        for _ in 0..4 {
+            sim.pass(vec![], |ui| page(ui, 0.0));
+        }
+        let (state, _) = sim.pass(vec![], |ui| page(ui, 0.0));
+        let open = egui::Popup::is_any_open(&sim.ctx);
+        (state, open, sim.ctx.memory(|m| m.focused()))
+    };
+    let ((before, trigger, id), ..) = settle(vec![]);
+    assert!(trigger.top() < 0.0 && trigger.bottom() > 2.0, "{trigger:?}");
+    let at = pos2(trigger.center().x, trigger.bottom() / 2.0);
+    let ((offset, ..), open, focused) = settle(common::click(at));
+    assert!(open, "opened");
+    assert_ne!(focused, Some(id), "the field has the focus");
+    assert_eq!(offset, before, "it opened");
+    let ((offset, ..), open, focused) = settle(common::key(Key::Escape));
+    assert!(!open, "closed");
+    assert_eq!(focused, Some(id), "the trigger has the focus");
+    assert_eq!(offset, before, "it closed");
 }
 
 #[test]

@@ -80,6 +80,11 @@
   fades the content at the edges. Where upstream scrolls, use
   `shadcn_egui::components::scroll_area::ScrollArea`: same constructors and
   setters, shadcn's bar, no fade, and keyboard scrolling.
+- **Focus scrolls.** The crate's `ScrollArea` centres a control that takes
+  focus and is not fully in view, also on `request_focus`. To give the focus
+  back to a popover's trigger without moving the page, call
+  `shadcn_egui::components::scroll_area::focus_without_scroll(&trigger)`
+  (the browser's `focus({ preventScroll: true })`) in the pass it closes.
 - **Overlays must share an area or use distinct `Order`s.** A backdrop and a
   card in two areas at the same `Order` can swap z-order once another window
   has been shown, leaving the backdrop on top. `Dialog` uses `egui::Modal`,

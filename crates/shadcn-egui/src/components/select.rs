@@ -12,12 +12,13 @@
 //! Down on a focused trigger); Up, Down, Home and End move the highlight,
 //! Enter or Space chooses it and closes; Esc and a click outside close
 //! without a change; typing a letter jumps to the next option starting with
-//! it. The pointer moves the highlight too. An open list takes the keys
-//! while its trigger has focus or no widget has; once Tab moves focus to
-//! another widget, the keys belong to that widget. Opening plays the
-//! style's enter animation (`fade-in-0 zoom-in-95`, a slide from the
-//! trigger's side, `duration-100`); closing jumps, as egui drops the
-//! popup's area in the pass it closes.
+//! it. The pointer moves the highlight too. A click on an option leaves the
+//! focus on the trigger, without a scroll of the area around it. An open
+//! list takes the keys while its trigger has focus or no widget has; once
+//! Tab moves focus to another widget, the keys belong to that widget.
+//! Opening plays the style's enter animation (`fade-in-0 zoom-in-95`, a
+//! slide from the trigger's side, `duration-100`); closing jumps, as egui
+//! drops the popup's area in the pass it closes.
 //!
 //! Differences from upstream: the options-list API has no groups, labels,
 //! separators or per-option disabled state, so `cn-select-label` and
@@ -39,7 +40,7 @@ use crate::color::Tone;
 use crate::components::field::ControlSlot;
 use crate::components::icon::paint_icon;
 use crate::components::motion::{side_and_origin, Enter};
-use crate::components::scroll_area::ScrollArea;
+use crate::components::scroll_area::{focus_without_scroll, ScrollArea};
 use crate::components::shared::{
     content_ui, disabled_cursor, interaction_state, line_width, opacity, part_painter, pressable,
     report_invalid, transitioned_text, ActivationKeys, RecipeBox, DEFAULT_SIDE_OFFSET,
@@ -237,6 +238,18 @@ impl Widget for Select<'_> {
             ui.make_persistent_id(("shadcn_select", self.id)),
             sense,
         );
+        // A click on an option gave the trigger the focus in the last pass
+        // (below); a later `read_response` in that pass took it away again.
+        // A widget that got the focus meanwhile keeps it.
+        let refocus_id = resp.id.with("shadcn_egui::select::refocus");
+        let pass = ctx.cumulative_pass_nr();
+        let refocus = ctx.data_mut(|d| d.remove_temp::<u64>(refocus_id));
+        if enabled
+            && refocus.is_some_and(|at| at + 1 == pass)
+            && ctx.memory(|m| m.focused()).is_none()
+        {
+            focus_without_scroll(&resp);
+        }
         // bits' trigger opens on Enter and Space, both on press.
         pressable(&mut resp, ActivationKeys::EnterAndSpace);
         let popup_id = Popup::default_response_id(&resp);
@@ -338,6 +351,12 @@ impl Widget for Select<'_> {
                 resp.mark_changed();
             }
             Popup::close_id(&ctx, popup_id);
+            // A click on the list's padding or scroll bar took the focus. A
+            // trigger that has it is left alone: a new request drops its
+            // claim on the arrow keys for a pass.
+            if !resp.has_focus() {
+                focus_without_scroll(&resp);
+            }
         }
         if toggle && enabled {
             Popup::toggle_id(&ctx, popup_id);
@@ -636,6 +655,13 @@ impl Widget for Select<'_> {
                     resp.mark_changed();
                 }
                 Popup::close_id(&ctx, popup_id);
+                // The option is another widget, so egui took the focus from
+                // the trigger on this click; bits gives it back. egui takes
+                // it again on every later read of the trigger's response in
+                // this pass, so the next pass looks once more.
+                focus_without_scroll(&resp);
+                ctx.data_mut(|d| d.insert_temp(refocus_id, pass));
+                ctx.request_repaint();
             }
             if let Some((list, slot)) = list.and_then(|l| l.inner.map(|slot| (l, slot))) {
                 let (layer, list_rect) = (list.response.layer_id, list.response.rect);

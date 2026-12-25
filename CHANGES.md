@@ -8,9 +8,14 @@ are recorded here. The format is based on
 
 ### New
 
+- An app can give a control the focus without moving the page: `scroll_area::focus_without_scroll(&response)`, as `focus({ preventScroll: true })` in a browser. Until now a ScrollArea jumped to a partly hidden button when a popover closed by Escape or Return and the app gave the focus back to that button. Focus from Tab or `request_focus` still scrolls the control into view (#74).
+
 ### Changed
 
 ### Fixed
+
+- After a click on an option of a Select, nothing had the focus: the arrow keys did nothing and Tab started at the first control of the window. The Select now has the focus again, also after a choice with Enter or Space that follows a click on the edge or the scroll bar of its list. A partly hidden Select does not scroll then, and a control that the app gives the focus on the change keeps it (#73).
+- In a window that was closed and opened again, Tab to a partly hidden control in a ScrollArea could leave it hidden, while the window drew at the full frame rate. The control now comes into view, as when the window opened for the first time.
 
 ## 0.11.1 - 2026-12-24
 
