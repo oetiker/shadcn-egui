@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use shadcn_egui::components::button::{Button, ButtonVariant};
 use shadcn_egui::components::dialog::{self, Dialog};
 use shadcn_egui::components::popover::{popover_header, Popover};
+use shadcn_egui::components::scroll_area::ScrollArea;
 use shadcn_egui::components::select::{Select, SelectSize};
 use shadcn_egui::components::tooltip::tooltip;
 use shadcn_egui::Theme;
@@ -649,6 +650,289 @@ fn open_select_ignores_keys_once_focus_moves_elsewhere() {
     h.key_press(Key::Enter);
     h.run();
     assert_eq!(*h.state(), 0);
+}
+
+/// What the app around the select of [`SelectPage`] does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum App {
+    Plain,
+    /// Reads the trigger's response again after the select, in every pass.
+    ReadsTrigger,
+    /// Gives another button the focus when the choice changes.
+    FocusesOther,
+    /// Disables the select once the choice has changed.
+    Disables,
+}
+
+/// Passes over a page with a button, a select and a button; `cut` puts the
+/// select into a scroll area that shows its upper part only.
+struct SelectPage {
+    ctx: egui::Context,
+    app: App,
+    cut: bool,
+    selected: usize,
+    enabled: bool,
+    /// As last placed: the trigger, the button after it, the room the
+    /// trigger is clipped to and the area's offset.
+    trigger: (egui::Id, egui::Rect),
+    after: (egui::Id, egui::Rect),
+    clip: egui::Rect,
+    offset: f32,
+}
+
+impl SelectPage {
+    fn new(app: App, cut: bool) -> Self {
+        let ctx = egui::Context::default();
+        Theme::vega().apply(&ctx);
+        ctx.set_theme(egui::Theme::Light);
+        let none = (egui::Id::NULL, egui::Rect::NOTHING);
+        let mut page = Self {
+            ctx,
+            app,
+            cut,
+            selected: 0,
+            enabled: true,
+            trigger: none,
+            after: none,
+            clip: egui::Rect::NOTHING,
+            offset: 0.0,
+        };
+        page.settle(vec![]);
+        if cut {
+            let (clip, rect) = (page.clip, page.trigger.1);
+            assert!(clip.top() < rect.top() && rect.top() < clip.bottom() - 4.0);
+            assert!(clip.bottom() < rect.bottom(), "{rect:?} cut by {clip:?}");
+        }
+        page
+    }
+
+    fn pass(&mut self, events: Vec<egui::Event>) -> common::Output {
+        let ctx = self.ctx.clone();
+        common::pass(common::Loop::RunUi, &ctx, events, |ui| {
+            ui.add(Button::new("Before"));
+            let mut changed = false;
+            let mut select = |ui: &mut egui::Ui| {
+                let r = ui.add_enabled(
+                    self.enabled,
+                    Select::new("fruit", &mut self.selected, &FRUITS),
+                );
+                self.trigger = (r.id, r.rect);
+                self.clip = ui.clip_rect();
+                changed = r.changed();
+                if self.app == App::ReadsTrigger {
+                    ui.ctx().read_response(r.id);
+                }
+            };
+            if self.cut {
+                self.offset = ScrollArea::vertical()
+                    .max_height(100.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add_space(80.0);
+                        select(ui);
+                        ui.add_space(500.0);
+                    })
+                    .state
+                    .clamped_offset()
+                    .y;
+            } else {
+                select(ui);
+            }
+            let after = ui.add(Button::new("After"));
+            self.after = (after.id, after.rect);
+            if changed && self.app == App::FocusesOther {
+                after.request_focus();
+            }
+            self.enabled &= !(changed && self.app == App::Disables);
+        })
+    }
+
+    /// `events` in one pass, then passes past the list's open animation;
+    /// the last one's output.
+    fn settle(&mut self, events: Vec<egui::Event>) -> common::Output {
+        self.pass(events);
+        for _ in 0..12 {
+            self.pass(vec![]);
+        }
+        self.pass(vec![])
+    }
+
+    fn focused(&self) -> Option<egui::Id> {
+        self.ctx.memory(|m| m.focused())
+    }
+
+    fn is_open(&self) -> bool {
+        egui::Popup::is_any_open(&self.ctx)
+    }
+
+    /// A click on the visible part of the trigger opens the list.
+    fn open(&mut self) -> common::Output {
+        let shown = self.trigger.1.intersect(self.clip);
+        let out = self.settle(common::click(shown.center()));
+        assert!(self.is_open(), "the list opened");
+        out
+    }
+
+    /// The place of the option `text` in `out`: the list paints last.
+    fn option(&self, out: &egui::FullOutput, text: &str) -> egui::Pos2 {
+        let texts = common::text_shapes(out);
+        let option = texts.iter().rev().find(|t| t.galley.text() == text);
+        option.expect("option").visual_bounding_rect().center()
+    }
+
+    /// Opens the list and clicks the option `text`, the press and the
+    /// release in passes of their own. Ends with the pass of the release.
+    fn choose(&mut self, text: &str) {
+        let out = self.open();
+        let at = self.option(&out, text);
+        self.pass(common::pointer_down(at));
+        self.pass(common::pointer_up(at));
+        assert!(!self.is_open(), "the click closed the list");
+        assert_eq!(FRUITS[self.selected], text);
+    }
+
+    /// Whether `out` paints a focus ring.
+    fn has_ring(&self, out: &egui::FullOutput) -> bool {
+        use shadcn_egui::style::{Paint, Role};
+        let ring = Theme::current(&self.ctx).paint(Paint::Role(Role::Ring, 0.5));
+        let rects = common::rect_shapes(out);
+        rects
+            .iter()
+            .any(|r| r.stroke.color == ring && r.stroke.width > 0.0)
+    }
+}
+
+/// A click on an option, the chosen one too, leaves the focus on the
+/// trigger, as Enter does (#73): in the pass of the click and after it,
+/// also where the app reads the trigger's response again, on which egui
+/// takes the focus away in the pass of a click elsewhere.
+#[test]
+fn a_click_on_an_option_leaves_the_focus_on_the_trigger() {
+    for app in [App::Plain, App::ReadsTrigger] {
+        for text in ["Blueberry", "Apple"] {
+            let mut p = SelectPage::new(app, false);
+            p.choose(text);
+            let trigger = Some(p.trigger.0);
+            if app == App::Plain {
+                assert_eq!(p.focused(), trigger, "{text}: in the pass of the click");
+            }
+            p.pass(vec![]);
+            // egui draws a pass after input anyway; the select does not
+            // count on it.
+            let causes = p.ctx.repaint_causes();
+            let asked = causes.iter().any(|c| c.file.ends_with("select.rs"));
+            assert!(asked, "{app:?}, {text}: asked for the pass: {causes:?}");
+            assert_eq!(p.focused(), trigger, "{app:?}, {text}: one pass later");
+            p.settle(vec![]);
+            assert_eq!(p.focused(), trigger, "{app:?}, {text}: settled");
+        }
+    }
+}
+
+/// The focus a click on an option gives back does not scroll a trigger the
+/// viewport cuts, also where the trigger lost the focus before, to a click
+/// on the list's edge.
+#[test]
+fn a_click_on_an_option_does_not_scroll_a_cut_trigger() {
+    for app in [App::Plain, App::ReadsTrigger] {
+        for lost in [false, true] {
+            let case = format!("{app:?}, focus lost before {lost}");
+            let mut p = SelectPage::new(app, true);
+            let mut out = p.open();
+            if lost {
+                let popup = p.trigger.0.with("popup");
+                let list = p.ctx.memory(|m| m.area_rect(popup)).expect("list");
+                out = p.settle(common::click(list.left_top() + vec2(2.0, 2.0)));
+                assert!(p.is_open(), "{case}: still open");
+                assert_eq!(p.focused(), None, "{case}: lost");
+            }
+            let at = p.option(&out, "Blueberry");
+            p.pass(common::click(at));
+            for pass in 0..6 {
+                assert_eq!(p.offset, 0.0, "{case}: pass {pass}");
+                p.pass(vec![]);
+            }
+            assert_eq!(p.selected, 2, "{case}");
+            assert_eq!(p.focused(), Some(p.trigger.0), "{case}");
+        }
+    }
+}
+
+/// The select gives the focus to its trigger only while no other widget
+/// has it and the select is enabled.
+#[test]
+fn a_click_on_an_option_leaves_the_focus_the_app_moved() {
+    let mut p = SelectPage::new(App::FocusesOther, false);
+    p.choose("Blueberry");
+    for pass in 0..4 {
+        assert_eq!(p.focused(), Some(p.after.0), "pass {pass}");
+        p.pass(vec![]);
+    }
+
+    let mut p = SelectPage::new(App::Disables, false);
+    p.choose("Blueberry");
+    for pass in 0..4 {
+        p.pass(vec![]);
+        assert_eq!(p.focused(), None, "disabled: pass {pass}");
+    }
+}
+
+/// After a click on an option the keys go on from the trigger: Arrow Down
+/// opens the list again, Tab goes to the widget after the select.
+#[test]
+fn keys_go_on_from_the_trigger_after_a_click_on_an_option() {
+    for app in [App::Plain, App::ReadsTrigger] {
+        let mut p = SelectPage::new(app, false);
+        p.choose("Blueberry");
+        p.settle(vec![]);
+        p.settle(common::key(Key::ArrowDown));
+        assert!(p.is_open(), "{app:?}: Arrow Down opens the list");
+        assert_eq!(p.focused(), Some(p.trigger.0), "{app:?}");
+
+        let mut p = SelectPage::new(app, false);
+        p.choose("Blueberry");
+        p.settle(vec![]);
+        p.settle(common::key(Key::Tab));
+        assert_eq!(p.focused(), Some(p.after.0), "{app:?}: Tab");
+    }
+}
+
+/// A choice by pointer shows no focus ring on the trigger, also when a key
+/// opened the list.
+#[test]
+fn a_click_on_an_option_shows_no_focus_ring() {
+    for app in [App::Plain, App::ReadsTrigger] {
+        let mut p = SelectPage::new(app, false);
+        p.choose("Blueberry");
+        for pass in 0..12 {
+            let out = p.pass(vec![]);
+            assert!(!p.has_ring(&out), "{app:?}: pass {pass}");
+        }
+        assert_eq!(p.focused(), Some(p.trigger.0), "{app:?}");
+
+        let mut p = SelectPage::new(app, false);
+        p.settle(common::key(Key::Tab));
+        p.settle(common::key(Key::Tab));
+        assert_eq!(p.focused(), Some(p.trigger.0), "{app:?}: Tab");
+        let out = p.settle(common::key(Key::Enter));
+        assert!(p.is_open(), "{app:?}: Enter opens the list");
+        assert!(p.has_ring(&out), "{app:?}: a ring for the keyboard");
+        let at = p.option(&out, "Blueberry");
+        p.pass(common::pointer_down(at));
+        let out = p.settle(common::pointer_up(at));
+        assert_eq!(p.focused(), Some(p.trigger.0), "{app:?}");
+        assert!(!p.has_ring(&out), "{app:?}: no ring after the click");
+    }
+}
+
+/// A click outside the list closes it and gives the trigger no focus.
+#[test]
+fn a_click_outside_the_list_leaves_nothing_focused() {
+    let mut p = SelectPage::new(App::Plain, false);
+    p.open();
+    p.settle(common::click(egui::pos2(500.0, 390.0)));
+    assert!(!p.is_open());
+    assert_eq!((p.selected, p.focused()), (0, None));
 }
 
 #[test]
