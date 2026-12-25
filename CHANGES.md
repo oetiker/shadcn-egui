@@ -8,9 +8,15 @@ are recorded here. The format is based on
 
 ### New
 
-- An app can give a control the focus without moving the page: `scroll_area::focus_without_scroll(&response)`, as `focus({ preventScroll: true })` in a browser. Until now a ScrollArea jumped to a partly hidden button when a popover closed by Escape or Return and the app gave the focus back to that button. Focus from Tab or `request_focus` still scrolls the control into view (#74).
-
 ### Changed
+
+### Fixed
+
+## 0.12.0 - 2026-12-25
+
+### New
+
+- An app can give a control the focus without moving the page: `scroll_area::focus_without_scroll(&response)`, as `focus({ preventScroll: true })` in a browser. Until now a ScrollArea jumped to a partly hidden button when a popover closed by Escape or Return and the app gave the focus back to that button. Focus from Tab or `request_focus` still scrolls the control into view (#74).
 
 ### Fixed
 
