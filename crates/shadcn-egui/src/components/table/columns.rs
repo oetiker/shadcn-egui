@@ -83,8 +83,8 @@ impl Column {
     /// Where the head, the cells and the footer cells stand in the column:
     /// `Align::Min` left (the default), `Align::Center`, `Align::Max` right
     /// (upstream's `text-end`). A cell that spans columns takes the first
-    /// one's. A widget that fills its cell does so only on the left; in
-    /// the other two it has its smallest width.
+    /// one's. A widget that fills its room (a `Progress`, a `Slider`) fills
+    /// the cell in all three.
     #[inline]
     pub fn align(mut self, align: Align) -> Self {
         self.align = Some(align);

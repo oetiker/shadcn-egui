@@ -1,8 +1,9 @@
 //! A table's rows and cells.
 
-use super::{Part, RowMemory, TableState, TOLERANCE};
+use super::{Content, Part, RowMemory, TableState, TOLERANCE};
 use crate::components::shared::{content_ui, on_pixels, part_painter, part_ui, RecipeBox};
 use crate::components::text::{content_scope, TextLook};
+use crate::layout;
 use crate::style::{pick, pick_len, Recipe, State, TextAlign};
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -46,9 +47,19 @@ impl TableRow<'_> {
         let looks = table.looks.clone();
         // The last row is known from the previous pass. Header rows keep
         // their line, as upstream's `[&_tr]:border-b` gives it to each.
-        let last = part != Part::Header && index + 1 == table.prev.counts[part as usize];
-        let st = looks.state(ui, State::NONE.with(State::LAST, last));
+        let last = part != Part::Header
+            && (table.measuring || index + 1 == table.prev.counts[part as usize]);
         let row = [looks.row()];
+        let row_state = |last| looks.state(ui, State::NONE.with(State::LAST, last));
+        let row_box = |st| RecipeBox::resolve(ui.ctx(), &looks.theme, &row, st);
+        if table.measuring && last && index > 0 {
+            // The first pass takes each row for the last one: the row
+            // before this one was not, and has a line.
+            let [_, _, line, _] = row_box(row_state(false)).border_widths();
+            let [_, _, last_line, _] = row_box(row_state(true)).border_widths();
+            ui.add_space(line - last_line);
+        }
+        let st = looks.state(ui, State::NONE.with(State::LAST, last));
         let row_box = RecipeBox::resolve(ui.ctx(), &looks.theme, &row, st);
         let [line_top, _, line_bottom, _] = row_box.border_widths();
 
@@ -136,9 +147,9 @@ pub struct TableRowUi<'a> {
     cells: Rect,
     /// The column the next cell starts in.
     column: usize,
-    /// The size of each cell's content in the previous pass, by the column
+    /// Each cell's content in the previous pass, by the column
     /// the cell starts in, and what this pass measures.
-    prev: Vec<Option<Vec2>>,
+    prev: Vec<Option<Content>>,
     next: RowMemory,
 }
 
@@ -198,7 +209,9 @@ impl TableRowUi<'_> {
     }
 
     /// A cell over `n` columns (`colspan`), else as [`TableRowUi::cell`].
-    /// Content wider than the columns widens the last of them.
+    /// Content wider than the columns widens the last of them that is not
+    /// [`Column::exact`](super::Column::exact); over exact columns only, it
+    /// runs over their edge.
     pub fn cell_span<R>(
         &mut self,
         n: usize,
@@ -214,6 +227,7 @@ impl TableRowUi<'_> {
             .interact(slot.rect, slot.id.with("cell"), Sense::hover());
         let mut cell = self.cell_ui(&slot, prev, line);
         let offered = cell.max_rect().width();
+        let outer_fills = layout::take_fills(self.ui);
         let chain = looks.chain(self.part, slot.kind);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
         let (inner, mut size) = content_ui(&mut cell, slot.id, &chain, self.state, |ui| {
@@ -223,22 +237,36 @@ impl TableRowUi<'_> {
             })
             .inner
         });
+        let asked_to_fill = layout::take_fills(self.ui);
+        layout::set_fills(self.ui, outer_fills);
         // A line box is never lower than the line height.
         size.y = size.y.max(line);
-        match prev {
-            None => self.table.redo = true,
+        let content = match prev {
+            None => {
+                self.table.redo = true;
+                // An egui widget may take all of the unbounded room.
+                let bounded = size.x.is_finite();
+                Content {
+                    size: Vec2::new(if bounded { size.x } else { 0.0 }, size.y),
+                    fills: asked_to_fill || !bounded,
+                }
+            }
             Some(prev) => {
+                let fills = prev.fills && size.x >= offered - TOLERANCE;
                 // Content as wide as its room fills it: it needs what it
                 // needed before, not the room it was given.
-                if (size.x - offered).abs() <= TOLERANCE {
-                    size.x = size.x.min(prev.x);
+                if fills || (size.x - offered).abs() <= TOLERANCE {
+                    size.x = size.x.min(prev.size.x);
                 }
-                let moved = (size - prev).abs();
-                self.table.redo |=
-                    moved.y > TOLERANCE || (slot.align != Align::Min && moved.x > TOLERANCE);
+                let moved = (size - prev.size).abs();
+                self.table.redo |= moved.y > TOLERANCE
+                    || (slot.align != Align::Min && moved.x > TOLERANCE)
+                    || fills != prev.fills;
+                Content { size, fills }
             }
-        }
-        self.measured(&slot, size);
+        };
+        self.next.cells[slot.columns.start] = Some(content);
+        self.measured(&slot, content.size);
         Some(InnerResponse::new(inner, response))
     }
 
@@ -250,7 +278,8 @@ impl TableRowUi<'_> {
         let block = look.layout(self.ui, text.clone(), TextWrapMode::Extend, f32::INFINITY);
         let line = look.line_height();
         let size = Vec2::new(block.size().x, block.size().y.max(line));
-        let mut cell = self.cell_ui(&slot, Some(size), line);
+        let content = Content { size, fills: false };
+        let mut cell = self.cell_ui(&slot, Some(content), line);
         let chain = looks.chain(self.part, kind);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
         let response = part_ui(&mut cell, slot.id, &chain, self.state, |ui| {
@@ -311,15 +340,21 @@ impl TableRowUi<'_> {
 
     /// The `Ui` of the cell at `slot`, one line high, for content of
     /// `size`: centred on the row's height and aligned in the column.
-    /// Content of unknown size is laid out in the room of the whole table,
-    /// not shown, to measure it.
-    fn cell_ui(&mut self, slot: &Slot, size: Option<Vec2>, line: f32) -> Ui {
+    /// Content of unknown size is laid out in unbounded room, not shown, to
+    /// measure it: there text does not wrap and a filling widget takes its
+    /// smallest width ([`capped_width`](crate::layout::capped_width)), the
+    /// browser's max-content.
+    fn cell_ui(&mut self, slot: &Slot, content: Option<Content>, line: f32) -> Ui {
         let inner = slot.inner;
         let mut builder = UiBuilder::new()
             .scope_id(slot.id)
             .layout(Layout::left_to_right(Align::Center));
-        let (left, right, top) = if let Some(size) = size {
-            let width = size.x.min(inner.width());
+        let (left, right, top) = if let Some(Content { size, fills }) = content {
+            let width = if fills {
+                inner.width()
+            } else {
+                size.x.min(inner.width())
+            };
             let left = match slot.align {
                 Align::Min => inner.left(),
                 Align::Center => inner.center().x - width / 2.0,
@@ -332,13 +367,7 @@ impl TableRowUi<'_> {
             (left, right, inner.center().y - size.y / 2.0)
         } else {
             builder = builder.sizing_pass().invisible();
-            let exact = |c: usize| self.table.columns[c].is_exact();
-            let width = if slot.columns.clone().all(exact) {
-                inner.width()
-            } else {
-                self.table.room
-            };
-            (inner.left(), inner.left() + width, inner.top())
+            (inner.left(), f32::INFINITY, inner.top())
         };
         let rect = Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top + line));
         self.ui.new_child(builder.max_rect(rect.round_ui()))
@@ -356,7 +385,6 @@ impl TableRowUi<'_> {
         let height = (top + size.y + bottom).max(least);
         let width = left + size.x + right;
         self.next.height = self.next.height.max(height);
-        self.next.cells[slot.columns.start] = Some(size);
         self.table.cell_width(slot.columns.clone(), width);
     }
 }

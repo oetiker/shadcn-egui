@@ -1342,7 +1342,27 @@ fn flex_item<R>(
 /// request: the widget takes `content_min`, never NaN.
 #[must_use]
 pub fn capped_width(ui: &Ui, requested: f32, content_min: f32) -> f32 {
+    if requested == f32::INFINITY && ui.available_width() == f32::INFINITY {
+        set_fills(ui, true);
+    }
     fit_width(requested, ui.available_width(), content_min)
+}
+
+/// Notes that a widget measured in unbounded room would fill a bounded one:
+/// there its rect, of its content minimum, no longer tells. A container
+/// that places its content by size (a table's cell) asks with
+/// [`take_fills`] after it measured.
+pub(crate) fn set_fills(ui: &Ui, fills: bool) {
+    ui.data_mut(|d| d.insert_temp(fills_id(), fills));
+}
+
+/// Whether a widget noted [`set_fills`] since the last call.
+pub(crate) fn take_fills(ui: &Ui) -> bool {
+    ui.data_mut(|d| d.remove_temp(fills_id())).unwrap_or(false)
+}
+
+fn fills_id() -> egui::Id {
+    egui::Id::unique("shadcn_egui::layout::fills")
 }
 
 /// [`capped_width`] for a floating overlay (dialog, popover): `requested`

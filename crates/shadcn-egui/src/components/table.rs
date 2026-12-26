@@ -234,7 +234,6 @@ impl Table {
             lefts: left_edges(&widths),
             widths,
             width,
-            room,
             spacing: frame.spacing().item_spacing,
             measuring,
             next: Memory {
@@ -258,8 +257,16 @@ impl Table {
             let max = egui::pos2(min.x + state.width, ui.cursor().top());
             let table = [looks.table()];
             looks.paint_behind(ui, slot, id, &[&table], Rect::from_min_max(min, max));
+            state.settle();
             if let Some(text) = caption {
-                looks.caption(ui, id, text, state.width);
+                // The first pass knows the table's width only now.
+                let width = if measuring {
+                    let natural = natural_width(&state.columns, &state.next.content);
+                    state.width.max(natural)
+                } else {
+                    state.width
+                };
+                looks.caption(ui, id, text, width);
             }
             (inner, ui.cursor().top() - min.y)
         };
@@ -273,7 +280,6 @@ impl Table {
             run(&mut frame, &mut state)
         };
 
-        state.settle();
         // The first pass knows the columns' widths only now.
         let outer = if measuring {
             let natural = natural_width(&state.columns, &state.next.content);
@@ -339,8 +345,19 @@ enum Part {
 struct RowMemory {
     /// The height of its cells: the row without its lines.
     height: f32,
-    /// The size of each cell's content, by the column the cell starts in.
-    cells: Vec<Option<Vec2>>,
+    /// The content of each [`TableRowUi::cell`], by the column it starts
+    /// in; text is measured before it is placed and needs no entry.
+    cells: Vec<Option<Content>>,
+}
+
+/// What a cell's widgets measured.
+#[derive(Clone, Copy, Debug)]
+struct Content {
+    /// The size they need; what fills its room counts with its smallest
+    /// width.
+    size: Vec2,
+    /// They fill the room they get (upstream's `w-full`).
+    fills: bool,
 }
 
 /// What a table keeps from one pass to the next, under its id.
@@ -370,9 +387,8 @@ pub(crate) struct TableState {
     /// Per column, its width and its left edge from the table's.
     widths: Vec<f32>,
     lefts: Vec<f32>,
-    /// The width of the rows, and the width the table has to show them in.
+    /// The width of the rows.
     width: f32,
-    room: f32,
     /// The caller's item spacing, for the cells.
     spacing: Vec2,
     /// The table's first pass: nothing is shown.
@@ -446,7 +462,10 @@ impl TableState {
         // Narrow spans first, so a wide one finds what they gave.
         self.spans.sort_by_key(|(columns, _)| columns.len());
         for (columns, width) in std::mem::take(&mut self.spans) {
-            let last = columns.end - 1;
+            let grows = |c: &usize| !self.columns[*c].is_exact();
+            let Some(last) = columns.clone().rev().find(grows) else {
+                continue;
+            };
             let has: f32 = columns
                 .map(|c| self.columns[c].natural(self.next.content[c]))
                 .sum();

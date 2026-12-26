@@ -4,6 +4,9 @@ mod common;
 
 use egui::{Align, Rect, Vec2};
 use shadcn_egui::components::badge::Badge;
+use shadcn_egui::components::input::Input;
+use shadcn_egui::components::progress::Progress;
+use shadcn_egui::components::slider::Slider;
 use shadcn_egui::components::table::{Column, Table, TableUi};
 use shadcn_egui::style::Style;
 use shadcn_egui::{Palette, Theme};
@@ -335,18 +338,21 @@ fn right_cell_count_does_not_panic() {
     row_of(2);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a table row fills its 2 columns, this one filled 1")]
 fn wrong_cell_count_panics_in_debug() {
     row_of(1);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a table row fills its 2 columns, this one filled 3")]
 fn too_many_cells_panic_in_debug() {
     row_of(3);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a table's parts come in the order header, rows, footer")]
 fn parts_out_of_order_panic_in_debug() {
@@ -459,6 +465,267 @@ fn a_filling_widget_keeps_the_columns() {
         let (width, ..) = pass(&ctx, Vec::new(), show);
         assert_eq!(width, 320.0 - 16.0);
     }
+}
+
+/// A table `room` wide of a text, `widget` in `column` and a text: the
+/// widths of the table, its row, the widget's cell and the widget.
+fn beside_texts(
+    ctx: &egui::Context,
+    room: f32,
+    column: Column,
+    mut widget: impl FnMut(&mut egui::Ui) -> f32,
+) -> [f32; 4] {
+    let (widths, ..) = pass(ctx, Vec::new(), |ui| {
+        ui.set_max_width(room);
+        let shown = Table::new()
+            .columns([Column::auto(), column.clone(), Column::auto()])
+            .show(ui, |t| {
+                t.row().show(|r| {
+                    r.text("INV001");
+                    let cell = r.cell(&mut widget).expect("a cell");
+                    r.text("$250.00");
+                    [cell.response.rect.width(), cell.inner]
+                })
+            });
+        let row = shown.inner;
+        let [cell, widget] = row.inner;
+        [
+            shown.response.rect.width(),
+            row.response.rect.width(),
+            cell,
+            widget,
+        ]
+    });
+    widths
+}
+
+/// The columns a widget is tried in: each width and each alignment.
+fn widget_columns() -> [Column; 4] {
+    [
+        Column::auto(),
+        Column::remainder(),
+        Column::auto().align(Align::Center),
+        Column::remainder().align(Align::Max),
+    ]
+}
+
+/// A `w-full` widget asks for no width: with a `Progress` the column is as
+/// wide as with an empty cell. The widget fills it, and both follow the
+/// room.
+#[test]
+fn a_progress_fills_its_column_and_does_not_widen_it() {
+    for column in widget_columns() {
+        let ctx = context(Style::nova());
+        for room in [640.0, 640.0, 400.0, 600.0] {
+            let empty = beside_texts(&context(Style::nova()), room, column.clone(), |_| 0.0);
+            let [table, row, cell, bar] = beside_texts(&ctx, room, column.clone(), |ui| {
+                ui.add(Progress::new(0.5)).rect.width()
+            });
+            assert_eq!([table, row, cell], empty[..3], "{column:?} in {room}");
+            assert_eq!(row, room, "{column:?}");
+            assert!((bar - (cell - 16.0)).abs() < 0.1, "{column:?}: {bar}");
+        }
+    }
+}
+
+/// Filling widgets with a smallest width of their own (a slider's thumb, a
+/// field's padding) fill the cell too, and the table stays in its room.
+#[test]
+fn filling_widgets_keep_the_table_in_its_room() {
+    let slider = |ui: &mut egui::Ui| ui.add(Slider::new(&mut 50.0, 0.0..=100.0)).rect.width();
+    let input = |ui: &mut egui::Ui| {
+        let mut text = String::from("Text");
+        ui.add(Input::new(&mut text).max_width(f32::INFINITY))
+            .rect
+            .width()
+    };
+    let egui_field = |ui: &mut egui::Ui| {
+        let mut text = String::from("Text");
+        ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY))
+            .rect
+            .width()
+    };
+    for (name, widget) in [
+        ("slider", slider as fn(&mut egui::Ui) -> f32),
+        ("input", input),
+        ("egui field", egui_field),
+    ] {
+        for column in widget_columns() {
+            let ctx = context(Style::nova());
+            for room in [640.0, 400.0, 600.0] {
+                let [table, row, cell, width] = beside_texts(&ctx, room, column.clone(), widget);
+                assert_eq!([table, row], [room; 2], "{name} in {column:?}");
+                assert!(
+                    (width - (cell - 16.0)).abs() < 0.1,
+                    "{name} in {column:?}: {width} in {cell}"
+                );
+            }
+        }
+    }
+}
+
+/// An `Input` has a default width and asks for it, also after a narrow
+/// window.
+#[test]
+fn an_input_asks_for_its_width() {
+    let input = |ui: &mut egui::Ui| ui.add(Input::new(&mut String::new())).rect.width();
+    let ctx = context(Style::nova());
+    let (own, ..) = pass(&ctx, Vec::new(), input);
+    for room in [200.0, 640.0, 200.0] {
+        let [table, row, cell, width] = beside_texts(&ctx, room, Column::auto(), input);
+        assert_eq!(table, room);
+        assert!(row >= own, "{row}");
+        assert_eq!(width, own);
+        assert!(cell + 0.1 >= own + 16.0, "{cell}");
+    }
+}
+
+/// Content that took a filling widget's place is aligned as its column.
+#[test]
+fn content_after_a_filling_widget_is_aligned() {
+    let ctx = context(Style::nova());
+    let show = |busy: bool| {
+        move |ui: &mut egui::Ui| {
+            Table::new()
+                .columns([Column::exact(200.0).align(Align::Max)])
+                .show(ui, |t| {
+                    t.row().show(|r| {
+                        let cell = r.cell(|ui| {
+                            if busy {
+                                ui.add(Progress::new(0.5)).rect
+                            } else {
+                                ui.add(Badge::new("Done")).rect
+                            }
+                        });
+                        let cell = cell.expect("a cell");
+                        cell.response.rect.right() - cell.inner.right()
+                    })
+                })
+                .inner
+                .inner
+        }
+    };
+    pass(&ctx, Vec::new(), show(true));
+    let (gap, ..) = pass(&ctx, Vec::new(), show(false));
+    assert!((gap - 8.0).abs() < 0.05, "{gap}");
+}
+
+/// A text that turns into a field, as for editing in place, gives the
+/// field the width it asks for.
+#[test]
+fn a_field_in_place_of_a_text_gets_its_width() {
+    let ctx = context(Style::nova());
+    let input = |ui: &mut egui::Ui| ui.add(Input::new(&mut String::new())).rect.width();
+    let (own, ..) = pass(&ctx, Vec::new(), input);
+    let show = |edit: bool| {
+        move |ui: &mut egui::Ui| {
+            Table::new()
+                .columns([Column::auto().align(Align::Max), Column::remainder()])
+                .show(ui, |t| {
+                    t.row().show(|r| {
+                        let width = if edit {
+                            r.cell(input).expect("a cell").inner
+                        } else {
+                            r.text("Name").expect("a text").rect.width()
+                        };
+                        r.text("Rest");
+                        width
+                    })
+                })
+                .inner
+                .inner
+        }
+    };
+    pass(&ctx, Vec::new(), show(false));
+    pass(&ctx, Vec::new(), show(true));
+    let (width, ..) = pass(&ctx, Vec::new(), show(true));
+    assert_eq!(width, own);
+}
+
+/// A popup opens where it stays: its first pass, which measures it, gives
+/// it the size of the table it then shows.
+#[test]
+fn a_captioned_table_in_a_popup_does_not_jump() {
+    let ctx = context(Style::nova());
+    let show = |ui: &mut egui::Ui| {
+        egui::Area::new(egui::Id::unique("popup"))
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ui.ctx(), |ui| {
+                Table::new()
+                    .columns([Column::auto(), Column::auto()])
+                    .caption("A list of your recent invoices.")
+                    .show(ui, |t| {
+                        t.header(|r| {
+                            r.head("Invoice number");
+                            r.head("Payment amount");
+                        });
+                        for [id, _, amount] in INVOICES {
+                            t.row().show(|r| {
+                                r.text(id);
+                                r.text(amount);
+                            });
+                        }
+                    })
+                    .response
+                    .rect
+            })
+            .inner
+    };
+    let (first, ..) = pass(&ctx, Vec::new(), show);
+    let (second, ..) = pass(&ctx, Vec::new(), show);
+    assert_eq!(first, second);
+    assert!(first.width() > 0.0);
+}
+
+/// Text with line breaks makes its row higher; the other cells stay
+/// centred.
+#[test]
+fn a_text_cell_takes_several_lines() {
+    let ctx = context(Style::nova());
+    let show = |ui: &mut egui::Ui| {
+        Table::new()
+            .columns([Column::auto(), Column::auto()])
+            .show(ui, |t| {
+                t.row()
+                    .show(|r| ["One\nTwo\nThree", "One"].map(|text| r.text(text).unwrap().rect))
+            })
+            .inner
+    };
+    let (row, ..) = pass(&ctx, Vec::new(), show);
+    // Three lines of 20 and the padding; the only row has no line.
+    assert_eq!(row.response.rect.height(), 76.0);
+    for rect in row.inner {
+        assert_eq!(rect.center().y, row.response.rect.center().y);
+    }
+}
+
+/// An exact column keeps its width under a span: the content widens the
+/// last column that is not exact, and runs over where all are exact.
+#[test]
+fn a_span_that_ends_on_an_exact_column_widens_the_one_before() {
+    let ctx = context(Style::nova());
+    let show = |first: Column| {
+        let (widths, ..) = pass(&ctx, Vec::new(), |ui| {
+            Table::new()
+                .columns([first.clone(), Column::exact(50.0), Column::remainder()])
+                .show(ui, |t| {
+                    let row = t.row().show(|r| {
+                        [(); 3].map(|()| r.cell(|_| ()).expect("a cell").response.rect.width())
+                    });
+                    t.footer(|r| {
+                        r.cell_span(2, |ui| {
+                            ui.allocate_response(Vec2::new(200.0, 10.0), egui::Sense::hover());
+                        });
+                        r.text("Rest");
+                    });
+                    row.inner
+                })
+                .inner
+        });
+        widths
+    };
+    assert_eq!(show(Column::auto()), [166.0, 50.0, 424.0]);
+    assert_eq!(show(Column::exact(60.0)), [60.0, 50.0, 530.0]);
 }
 
 /// Rows and content that change show in place in the same frame, and the
