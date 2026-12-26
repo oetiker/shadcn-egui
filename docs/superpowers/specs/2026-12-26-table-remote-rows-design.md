@@ -145,20 +145,23 @@ t.rows(self.log.len(), |row, i| {
     row.show(|r| { r.text(&self.log[i].time); r.text(&self.log[i].message); })
 });
 
-t.rows_by_key(&self.log, |entry| entry.id, |row, entry| {
-    row.show(|r| { r.text(&entry.time); r.text(&entry.message); })
+t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
+    row.show(|r| { r.text(&self.log[i].time); r.text(&self.log[i].message); })
 });
 ```
 
-- `rows_by_key` takes a slice and a key per entry. The first visible row keeps its
-  place when entries come or go above it, the focus stays with its entry, and at
-  the top new entries glide in: rules 8, 9 and 11 of 4.3 without a store. The
-  body looks for the key from the old index outwards and only when the entry
-  there has another key, so an unchanged list costs one comparison per frame.
-  When the entry is gone, the entry now at its index takes over.
+- `rows_by_key` takes a count, a key per index (`K: Clone + Eq + Hash`) and the row
+  closure, so any container serves (a `VecDeque` log). The first visible row keeps
+  its place when entries come or go above it, the focus stays with its entry,
+  and at the top new entries glide in: rules 8, 9 and 11 of 4.3 without a store.
+  The body remembers the keys it drew. When the key at the old index differs, it
+  looks for the first visible key from there outwards; when that entry is gone,
+  for the next one it drew. The search ends after 10'000 comparisons in a pass;
+  then the table stays at its index. An unchanged list costs one comparison.
 
 - Draws the visible rows plus one on each side, so Tab reaches the next row.
-  One windowed body per table, not mixed with `row()` (`debug_assert!`).
+  One windowed body per table, not mixed with `row()` (`debug_assert!`), except
+  that `row()` may stand in for a windowed body without rows («No results.»).
 - All rows have one height: a line of text plus the cell padding, or
   `Table::row_height` for rows with taller widgets. Taller content is clipped and
   fails a `debug_assert!`. Reason: upstream's cells do not wrap, so equal rows are
@@ -174,9 +177,14 @@ t.rows_by_key(&self.log, |entry| entry.id, |row, entry| {
 - The vertical position is `(index: u64, offset: f32)`, not one `f32` distance: at
   1'000'000 rows of 37 points an `f32` is off by up to 2 points. The crate
   `ScrollArea` still does the scrolling (wheel, touch, fling, keys, focus), over a
-  short stretch of virtual content around the current index; after each pass the
+  short stretch of virtual content around the current index; between passes the
   body moves that stretch along. The bar is drawn from the true position. The
-  hook this needs in `ScrollArea` changes no behaviour and no snapshot there.
+  hook this needs in `ScrollArea` changes no behaviour and no snapshot there. It
+  covers: Home and End to the ends of the list, not of the stretch; the thumb;
+  the Tab stop below; and scroll targets (`scroll_to_me`, the focus scroll), which
+  egui keeps as absolute offsets of the stretch. The stretch therefore moves
+  only while no target is pending, and it is longer than the fastest fling
+  covers in one pass.
 - A windowed body is always a Tab stop, also when its rows hold widgets.
   Otherwise it would gain and lose the focus as rows arrive.
 - The vertical bar sits at the table's visible right edge, whatever the
@@ -197,19 +205,19 @@ for the logic. The crate takes over the presentation only. What the guide does
 not show (a filter per column, moving a column) is the crate's own design.
 
 ```rust
+let columns = [
+    Column::auto().id("invoice").name("Invoice").hideable(false),
+    Column::auto().id("status").name("Status"),
+    Column::auto().id("amount").name("Amount").align(Align::Max),
+];
 Table::new()
-    .columns([
-        Column::auto().id("invoice").name("Invoice").hideable(false),
-        Column::auto().id("status").name("Status"),
-        Column::auto().id("amount").name("Amount").align(Align::Max),
-    ])
+    .columns(columns.clone())
     .view(&mut self.view)
     .show(ui, |t| {
         t.header(|r| {
             r.head("Invoice");
             TableHead::new("Status")
-                .filter(self.query.status.is_some(), |ui| self.query.status_ui(ui))
-                .show(r);
+                .show_filter(r, self.query.status.is_some(), |ui| self.query.status_ui(ui));
             if TableHead::new("Amount").sort(self.query.amount_sort).show(r).sort_clicked() {
                 self.query.next_amount_sort();
                 self.invoices.reset(); // remote rows: ask the server again
@@ -217,35 +225,42 @@ Table::new()
         });
         // The rows as before.
     });
-table_columns_menu(ui, "Columns", &columns, &mut self.view);
+TableColumnsMenu::new("Columns", &columns, &mut self.view).show(ui);
 ```
 
 - **Sort:** `.sort(SortState)` (`Unsorted`, `Ascending`, `Descending`) makes the head a ghost
   button with the guide's arrow icon for the state. A click, Enter or Space is
   reported by `sort_clicked()`; the app picks the next state and orders the rows.
   AccessKit gets the sort direction.
-- **Filter:** `.filter(active, |ui| ..)` adds a filter button to the head, marked while
-  `active`. It opens a crate `Popover` with the app's own controls. The table knows
-  nothing of the filter's meaning.
+- **Filter:** `show_filter(r, active, |ui| ..)` in place of `show(r)` adds a filter
+  button to the head, marked while `active`. It opens a crate `Popover` with the
+  app's own controls. The table knows nothing of the filter's meaning. egui keeps
+  one popup open per window, so in this version the filter holds controls
+  without a popup of their own (checkboxes, inputs, sliders, no Select); the docs
+  say so. Nested overlays are work of their own (conformance 5.1).
 - **Hidden columns and order:** `TableView` holds the order and the hidden columns by
   column id. The app owns it, reads it to save it (`order()`, `hidden()`) and sets it.
   The app draws every row in the declared order; the table leaves out hidden
   cells, whose closures do not run, and puts the others in their place. So row
-  code does not change with the view. No request is needed for either.
+  code does not change with the view. A hidden cell or head has no response:
+  `cell` returns `Option<InnerResponse<R>>`, and `sort_clicked()` is false. No request is needed for either.
 - **Moving a column:** by dragging its head, with a line at the place where it will
   land, or by the up and down buttons in the columns menu, which are the way for
   the keyboard. `Column::movable(false)` fixes a column.
-- **Columns menu:** `table_columns_menu` is an outline button that opens a `Popover` with
+- **Columns menu:** `TableColumnsMenu` is an outline button that opens a `Popover` with
   one checkbox per hideable column. Upstream uses a DropdownMenu, which the crate
   does not have yet.
 - Column widths are kept by column id, so a column keeps its width when it moves
   or comes back. `.view` needs an id on every column (`debug_assert!`).
 - Tab follows the order on the screen, not the declared order. egui's own Tab
   order is the order of the calls, so the table sets it for the cells of moved
-  columns **(to be proven first in step 4; the fallback is Tab in the declared
+  columns from the ids of the previous pass **(to be proven first in step 4; the fallback is Tab in the declared
   order, written in the docs)**.
-- A `cell_span` covers its declared columns. When a moved column splits them, it
-  covers the visible ones that stand together from its first column on.
+- A `cell_span` covers its declared columns. It starts at the first visible one of
+  them and covers those that stand together from there; it is left out only when
+  all of them are hidden.
+- A saved `TableView` may be older than the app: unknown ids are ignored, new
+  columns stand at their declared place, a `hideable(false)` column always shows.
 - Icons: new `IconSlots` for unsorted, ascending, descending and filter, in every
   icon set, through `icongen`.
 
@@ -306,15 +321,16 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
 - `Key` anchors are sent only after `RemoteRows::new().anchor_by_key(true)`. The
   answer then sets `anchor` to the index of the key's row. When that row is gone,
   the server takes its place in the sort order if it can tell it from the key,
-  else `index`.
+  else `index`. When it can do neither, it answers with `anchor: None`: a
+  `scroll_to_key` then ends and `error()` says that the key was not found.
 - There is no «last» anchor: `scroll_to_last` asks for the last index, once the
   count is known.
 - Methods: `answer`, `fail`, `changed`, `closed`, `reset`, `reopen`, `take_requests`,
   `scroll_to_first`, `scroll_to_last`, `scroll_to_index`, `scroll_to_key` (needs
   `anchor_by_key`, `debug_assert!`), `count() -> Option<u64>`, `get(index)`,
   `update(&key, |row| ..)`, `is_loading`, `error`, `new_above`, `page_size(usize)`.
-- `answer` returns `false` when a later `reset` or `reopen` overtook the request, so the
-  app can close the list that request opened.
+- `answer` returns `false` for every answer it does not take, so the app can close the
+  list that request opened. A repeated `Open` gets a new `ListId`.
 
 ### 4.3 Rules
 
@@ -329,11 +345,13 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    scrolling costs one request per some 75 rows.
 3. **Fast scrolling.** Above two screens per second it asks nothing; it asks 150 ms
    after the speed drops **(call: numbers to be tuned in the gallery demo)**.
-4. **Answers.** The store takes `count` first and moves the position into the list
-   if the list is now shorter. Fewer rows than asked are fine: it asks for the
-   rest. Only an answer that gives no row of the range asked for, although that
-   range, cut to `count`, is not empty, counts as a failure, so it cannot loop. An
-   answer for a place the user has left is no failure.
+4. **Answers.** The store first finds the first visible row again (rule 8), then
+   takes `count` and moves the position into the list if it lies past the end.
+   Fewer rows than asked are fine: the next request starts at the first drawn row
+   that is missing, with `before = 0`, so the screen fills first. An answer is a
+   failure when it brings no row that is missing on the screen or joins the held
+   range, although such rows exist. So it cannot loop. An answer for a place the
+   user has left is no failure.
 5. **Failures.** `Retry` asks again after 1, 2, 4, up to 30 seconds. No answer
    within 30 seconds counts as `Retry`. `Final` and `closed` stop all requests until
    `reset` or `reopen`. `error()` gives the text; the app shows it.
@@ -341,17 +359,22 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    change or a close of a list that is not the current one, do nothing.
 7. **Changes.** From `stale_from` on, rows may have moved: the store keeps showing
    them and asks again, at most every 250 ms, however many changes come. A
-   change that arrives while a request is under way leaves the rows of that
-   answer stale, so they show and are read once more. The app therefore need
-   not keep answers and changes in order.
+   change's `count` counts only with the next answer when `stale_from` is set, so
+   nothing moves before the rows are known. Without `stale_from` nothing moved:
+   the pushed rows replace the held ones and no request follows. When a change
+   arrives while a request is under way, its pushed rows are laid over that
+   answer by key, and only the rows from `stale_from` on are read once more. The
+   app therefore need not keep answers and changes in order. A key is held once:
+   storing it at a new index removes the old copy.
 8. **No jump.** After a change the store asks at the first visible row, and that
    row keeps its place on the screen although its index changed. With
-   `anchor_by_key` this holds always; when the row is gone, the row now in its
-   place takes over. With index anchors it holds while the row is still inside
+   `anchor_by_key` this holds always; when the row is gone, the next row that was on
+   the screen takes over, else the row now in its place. With index anchors it holds while the row is still inside
    the answer, so up to about 100 rows inserted above between two answers;
    beyond that the table stays at its index. The docs say so.
 9. **New rows at the top.** When the table stands at its first row, new rows are
-   added out of sight and the table glides to them within 0.5 s, so the user
+   loaded and added out of sight, then the table glides to them within 0.5 s, at
+   most one screen of them, so the user
    sees the movement. Rows that arrive meanwhile join in. Any input of the user
    ends the glide; under reduced motion the table goes there at once. Away
    from the top, or with the focus in a row, nothing moves and `new_above()`
@@ -366,7 +389,7 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
     keeps its data until the focus leaves it.
 12. **Missing rows** show as placeholders: a bar per cell in the look of upstream's
     Skeleton (`cn-skeleton` recipe) with its pulse, which stands still under reduced
-    motion. A public Skeleton component is not part of this work. The row
+    motion and while no request is due (after `Final` or `closed`). A public Skeleton component is not part of this work. The row
     closure runs only for rows that are there.
 13. **Before the first answer** the count is unknown: the body shows placeholders
     for the height it has, and no vertical bar.
@@ -409,6 +432,8 @@ Tests:
   drops and fails; after it settles, the drawn rows equal the server's. With key
   anchors the first visible row never moved except by the user or the glide;
   with index anchors the same holds within the limit of rule 8.
+- Rules 4, 7 and 8 together: 100 rows deleted above a screen near the end; steady
+  content updates cause no request; a server that sends at most 50 rows.
 - Request counts: a slow scroll over 1'000 rows, a fling over the whole list and
   100 changes per second each stay below a number written in the test.
 - `rows_by_key`: inserts and deletes above, at and below the first visible row, a
@@ -418,7 +443,7 @@ Tests:
 - Section 3.4: snapshots of each sort state, an active filter, the columns menu and
   a column in motion; hidden and moved columns keep widths and row code; Tab order.
 - Interaction: wheel, thumb, keys, Tab past the last drawn row, focus kept
-  over a scroll, wheel passed to the parent at the ends.
+  over a scroll, a focus scroll while the stretch moves, Home and End, wheel passed to the parent at the ends.
 - `ScrollArea` tests and snapshots unchanged.
 
 ## 7. For the maintainer to confirm
@@ -433,4 +458,7 @@ Tests:
 A builder's check and a pushback review ran on the first draft (2026-12-26).
 Their findings on list identity, late changes, valid answers taken for
 failures, timers, request triggers, row identity, the no-jump limit of index
-anchors and the scroll code are worked into sections 3 to 6.
+anchors and the scroll code are worked into sections 3 to 6. A second pushback
+review of the whole document (2026-12-26) gave 16 findings, all worked in: among
+them popups in a filter, pending scroll targets, shrinking lists, endless
+re-reading, short answers, `rows_by_key` with any container.
