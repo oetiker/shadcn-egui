@@ -1452,10 +1452,16 @@ pub(crate) fn begin_item(ui: &mut Ui) -> (egui::Pos2, Ui) {
 /// fills the room the row's other items leave. A content-sized container
 /// (a card) goes through [`as_flex_item`] instead.
 pub(crate) fn begin_block(ui: &mut Ui, width: f32) -> (egui::Pos2, Ui) {
+    wrap_block(ui, width);
+    begin_item(ui)
+}
+
+/// The line break of [`begin_block`], for a `w-full` container that makes
+/// its `Ui` itself (a table, whose `Ui` has an id of its own).
+pub(crate) fn wrap_block(ui: &mut Ui, width: f32) {
     if ui.layout().main_wrap() {
         wrap_line(ui, width);
     }
-    begin_item(ui)
 }
 
 /// Allocates the box `rect` of a container that [`begin_item`] began and

@@ -1,0 +1,647 @@
+//! shadcn Table, ported from shadcn-svelte `ui/table/*.svelte` at
+//! `tools/stylegen/PIN`: styled `<table>` elements without behaviour of
+//! their own. Text size, padding, the head's height, lines and fills come
+//! from the style's `cn-table*` recipes.
+//!
+//! The columns are the browser's automatic table layout ([`Column`]): a
+//! column is as wide as its widest cell, and room that is left is shared
+//! out. Those widths, like the rows' heights, come from the previous pass,
+//! as in [`egui::Grid`]; a table's first pass measures and is not shown.
+//!
+//! Upstream's `border-collapse` puts half of a row's line in the row above
+//! it. Here the line belongs to the row whole, inside its lower edge; the
+//! lines land on the same pixels.
+
+mod columns;
+mod row;
+
+pub use columns::Column;
+pub use row::{TableRow, TableRowUi};
+
+use crate::components::scroll_area::ScrollArea;
+use crate::components::shared::{on_pixels, part_painter, part_ui, RecipeBox};
+use crate::components::text::TextLook;
+use crate::layout;
+use crate::style::app::{default_variant, Resolved};
+use crate::style::{pick_len, Prop, Recipe, State, Style};
+use crate::Theme;
+use egui::layers::ShapeIdx;
+use egui::{
+    Align, Id, IdMap, IdSalt, InnerResponse, Layout, Rect, Sense, Shape, TextWrapMode, Ui,
+    UiBuilder, Vec2, WidgetText,
+};
+use row::Kind;
+use std::fmt::Debug;
+use std::hash::Hash;
+use std::ops::{Deref, DerefMut, Range};
+use std::rc::Rc;
+
+default_variant!(
+    /// The table's variant: upstream has none, so only app variants
+    /// ([`TableVariant::app`]) differ from `Default`.
+    TableVariant,
+    /// The table's recipes an app variant's edit changes.
+    TableRecipes {
+        /// `data-slot="table-container"`: the box around the table, which
+        /// scrolls sideways.
+        table_container,
+        /// `data-slot="table"`: the table, without its caption.
+        table,
+        /// `data-slot="table-header"`: the header rows together.
+        table_header,
+        /// `data-slot="table-body"`: the body rows together.
+        table_body,
+        /// `data-slot="table-footer"`: the footer rows together.
+        table_footer,
+        /// `data-slot="table-row"`: a row of any part.
+        table_row,
+        /// `data-slot="table-head"`: a column's heading.
+        table_head,
+        /// `data-slot="table-cell"`: a cell of the body or the footer.
+        table_cell,
+        /// `data-slot="table-caption"`: the text below the table.
+        table_caption,
+    }
+);
+
+/// A size that changes by less from one pass to the next has not changed.
+const TOLERANCE: f32 = 0.01; // behaviour-ok: float tolerance, not a design token
+
+/// A shadcn table: a header, rows and a footer in shared columns.
+///
+/// ```
+/// # egui::__run_test_ui(|ui| {
+/// use shadcn_egui::components::badge::Badge;
+/// use shadcn_egui::components::table::{Column, Table};
+///
+/// let invoices = [("INV001", "Paid", "$250.00"), ("INV002", "Pending", "$150.00")];
+/// Table::new()
+///     .columns([
+///         Column::exact(100.0),
+///         Column::auto(),
+///         Column::auto().align(egui::Align::Max),
+///     ])
+///     .caption("A list of your recent invoices.")
+///     .show(ui, |t| {
+///         t.header(|r| {
+///             r.head("Invoice");
+///             r.head("Status");
+///             r.head("Amount");
+///         });
+///         for (id, status, amount) in invoices {
+///             t.row().show(|r| {
+///                 r.text(id);
+///                 r.cell(|ui| ui.add(Badge::new(status)));
+///                 r.text(amount);
+///             });
+///         }
+///         t.footer(|r| {
+///             r.cell_span(2, |ui| ui.label("Total"));
+///             r.text("$400.00");
+///         });
+///     });
+/// # });
+/// ```
+///
+/// The table fills the width of its `Ui` (upstream's `w-full`) and scrolls
+/// sideways where its columns need more. In unbounded room it is as wide
+/// as its columns need.
+///
+/// It keeps its measures from pass to pass under an id made from the `Ui`'s
+/// and the salt `"table"`: two tables in one `Ui` need [`Table::id_salt`].
+/// An app that runs egui with a single pass per frame sees the table from
+/// its second frame on, and a change of its content one frame late.
+#[must_use = "Call .show(ui, |t| ..)"]
+#[derive(Clone)]
+pub struct Table {
+    columns: Vec<Column>,
+    caption: Option<WidgetText>,
+    variant: TableVariant,
+    id_salt: IdSalt,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Table {
+    /// A table without columns; [`Table::columns`] gives it some.
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            columns: Vec::new(),
+            caption: None,
+            variant: TableVariant::Default,
+            id_salt: IdSalt::new("table"),
+        }
+    }
+
+    /// The columns, from left to right. Every row fills all of them.
+    #[inline]
+    pub fn columns(mut self, columns: impl IntoIterator<Item = impl Into<Column>>) -> Self {
+        self.columns = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// The text below the table, centred (`Table.Caption`).
+    #[inline]
+    pub fn caption(mut self, text: impl Into<WidgetText>) -> Self {
+        self.caption = Some(text.into());
+        self
+    }
+
+    /// An app variant ([`TableVariant::app`]).
+    #[inline]
+    pub fn variant(mut self, variant: impl Into<TableVariant>) -> Self {
+        self.variant = variant.into();
+        self
+    }
+
+    /// A source for the table's id where a `Ui` holds more than one, as
+    /// egui's `id_salt`; the default is `"table"`.
+    #[inline]
+    pub fn id_salt(mut self, salt: impl Hash + Debug) -> Self {
+        self.id_salt = IdSalt::new(salt);
+        self
+    }
+
+    /// Shows the table. `add` draws its parts in upstream's order: the
+    /// header, the rows, the footer; any of them can be left out. Another
+    /// order fails a `debug_assert!`.
+    pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut TableUi<'_>) -> R) -> InnerResponse<R> {
+        let Self {
+            columns,
+            caption,
+            variant,
+            id_salt,
+        } = self;
+        let id = ui.make_persistent_id(id_salt);
+        let theme = Theme::current(ui.ctx());
+        let looks = Rc::new(Looks {
+            variant: theme.resolve(variant),
+            theme,
+        });
+        // Columns that came or went are measured from the start.
+        let prev = ui
+            .data(|d| d.get_temp::<Memory>(id))
+            .filter(|memory| memory.content.len() == columns.len());
+        let measuring = prev.is_none();
+        // As `may_store` of the layout helpers: an outer sizing pass has a
+        // room of its own and must not replace what a shown pass measured.
+        let keeps = measuring || !ui.is_sizing_pass();
+        let prev = prev.unwrap_or_default();
+
+        let st = looks.state(ui, State::NONE);
+        let container = [looks.container()];
+        let container_box = RecipeBox::resolve(ui.ctx(), &looks.theme, &container, st);
+        let borders = container_box.border_widths();
+        let pad = |f: fn(&Recipe) -> &Prop<f32>| pick_len(&container, f, st);
+        let [top, right, bottom, left] = [
+            borders[0] + pad(|r| &r.pad_top),
+            borders[1] + pad(|r| &r.pad_right),
+            borders[2] + pad(|r| &r.pad_bottom),
+            borders[3] + pad(|r| &r.pad_left),
+        ];
+
+        let natural = natural_width(&columns, &prev.content);
+        let outer = outer_width(ui, left + natural + right);
+        layout::wrap_block(ui, outer.min(ui.available_width()));
+        let at = ui.available_rect_before_wrap();
+        let room = at.width() - left - right;
+        let width = outer - left - right;
+        let widths = columns::widths(&columns, &prev.content, width);
+
+        let mut builder = UiBuilder::new()
+            .scope_id(id)
+            .max_rect(Rect::from_min_max(
+                at.min + Vec2::new(left, top),
+                egui::pos2((at.max.x - right).max(at.min.x + left), at.max.y),
+            ))
+            .layout(Layout::top_down(Align::Min));
+        if measuring {
+            builder = builder.sizing_pass().invisible();
+        }
+        let mut frame = ui.new_child(builder);
+        // The node the rows' nodes go in, made before them.
+        ui.ctx().accesskit_node_builder(id, |_| {});
+        let back = RecipeBox::reserve(&frame);
+
+        let mut state = TableState {
+            id,
+            looks: looks.clone(),
+            lefts: left_edges(&widths),
+            widths,
+            width,
+            room,
+            spacing: frame.spacing().item_spacing,
+            measuring,
+            next: Memory {
+                content: vec![0.0; columns.len()],
+                ..Memory::default()
+            },
+            columns,
+            prev,
+            spans: Vec::new(),
+            open: None,
+            redo: false,
+        };
+        // Rows follow each other without a gap; cells get the caller's
+        // spacing back.
+        frame.spacing_mut().item_spacing.y = 0.0;
+        let run = |ui: &mut Ui, state: &mut TableState| {
+            let slot = RecipeBox::reserve(ui);
+            let min = ui.cursor().min;
+            let inner = add(&mut TableUi { ui, table: state });
+            state.close(ui);
+            let max = egui::pos2(min.x + state.width, ui.cursor().top());
+            let table = [looks.table()];
+            looks.paint_behind(ui, slot, id, &[&table], Rect::from_min_max(min, max));
+            if let Some(text) = caption {
+                looks.caption(ui, id, text, state.width);
+            }
+            (inner, ui.cursor().top() - min.y)
+        };
+        let (inner, height) = if !measuring && natural > room + TOLERANCE {
+            // The table's height is its own, whatever its `Ui` has left.
+            frame.set_max_height(f32::INFINITY);
+            ScrollArea::horizontal()
+                .show(&mut frame, |ui| run(ui, &mut state))
+                .inner
+        } else {
+            run(&mut frame, &mut state)
+        };
+
+        state.settle();
+        // The first pass knows the columns' widths only now.
+        let outer = if measuring {
+            let natural = natural_width(&state.columns, &state.next.content);
+            outer_width(ui, left + natural + right)
+        } else {
+            outer
+        };
+        let size = Vec2::new(outer.min(at.width()), top + height + bottom);
+        let rect = Rect::from_min_size(at.min, size);
+        looks.paint_behind(&frame, back, id.with("container"), &[&container], rect);
+        let response = layout::end_item(ui, frame, rect, Sense::hover());
+        if keeps {
+            ui.data_mut(|d| d.insert_temp(id, state.next));
+            if state.redo {
+                ui.ctx()
+                    .request_discard("a table's columns or rows changed");
+                if !ui.ctx().will_discard() {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        InnerResponse::new(inner, response)
+    }
+}
+
+/// Where each column of `widths` begins, from the table's left edge.
+fn left_edges(widths: &[f32]) -> Vec<f32> {
+    let edge = |left: &mut f32, width: &f32| {
+        let at = *left;
+        *left += width;
+        Some(at)
+    };
+    widths.iter().scan(0.0, edge).collect()
+}
+
+/// The width the `columns` need for `content`.
+fn natural_width(columns: &[Column], content: &[f32]) -> f32 {
+    columns::widths(columns, content, 0.0).iter().sum()
+}
+
+/// The width of a table that needs `natural`: all the room there is, and
+/// not less than it needs. A sizing pass gets what the table needs, so it
+/// does not widen a parent that takes its content's width.
+fn outer_width(ui: &Ui, natural: f32) -> f32 {
+    let requested = if ui.is_sizing_pass() {
+        natural
+    } else {
+        f32::INFINITY
+    };
+    layout::capped_width(ui, requested, natural)
+}
+
+/// The parts of a table, in upstream's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Part {
+    Header,
+    Body,
+    Footer,
+}
+
+/// What a row measured.
+#[derive(Clone, Debug, Default)]
+struct RowMemory {
+    /// The height of its cells: the row without its lines.
+    height: f32,
+    /// The size of each cell's content, by the column the cell starts in.
+    cells: Vec<Option<Vec2>>,
+}
+
+/// What a table keeps from one pass to the next, under its id.
+#[derive(Clone, Debug, Default)]
+struct Memory {
+    /// The widest cell of each column, padding included.
+    content: Vec<f32>,
+    /// The number of rows of each [`Part`].
+    counts: [usize; 3],
+    rows: IdMap<RowMemory>,
+}
+
+/// A part whose rows are being drawn: where it began, and the place its box
+/// is painted into when its height is known.
+#[derive(Clone, Copy, Debug)]
+struct OpenPart {
+    part: Part,
+    top: f32,
+    slot: ShapeIdx,
+}
+
+/// The table while its closure runs.
+pub(crate) struct TableState {
+    id: Id,
+    looks: Rc<Looks>,
+    columns: Vec<Column>,
+    /// Per column, its width and its left edge from the table's.
+    widths: Vec<f32>,
+    lefts: Vec<f32>,
+    /// The width of the rows, and the width the table has to show them in.
+    width: f32,
+    room: f32,
+    /// The caller's item spacing, for the cells.
+    spacing: Vec2,
+    /// The table's first pass: nothing is shown.
+    measuring: bool,
+    prev: Memory,
+    next: Memory,
+    /// The cells over several columns, and the width each needs.
+    spans: Vec<(Range<usize>, f32)>,
+    open: Option<OpenPart>,
+    /// This pass used a measure that turned out to be wrong.
+    redo: bool,
+}
+
+impl TableState {
+    /// Notes that the cell over `columns` needs `width`.
+    fn cell_width(&mut self, columns: Range<usize>, width: f32) {
+        if columns.len() == 1 {
+            let content = &mut self.next.content[columns.start];
+            *content = content.max(width);
+        } else {
+            self.spans.push((columns, width));
+        }
+    }
+
+    /// Starts `part` unless it is the one being drawn.
+    fn enter(&mut self, ui: &mut Ui, part: Part) {
+        let open = self.open.map(|open| open.part);
+        if open == Some(part) {
+            return;
+        }
+        debug_assert!(
+            open < Some(part),
+            "a table's parts come in the order header, rows, footer; {part:?} came after {open:?}"
+        );
+        self.close(ui);
+        self.open = Some(OpenPart {
+            part,
+            top: ui.cursor().top(),
+            slot: RecipeBox::reserve(ui),
+        });
+        let [line, ..] = self.part_lines(ui, part);
+        ui.add_space(line);
+    }
+
+    /// Ends the part being drawn, and paints its box behind its rows.
+    fn close(&mut self, ui: &mut Ui) {
+        let Some(OpenPart { part, top, slot }) = self.open.take() else {
+            return;
+        };
+        let [_, _, line, _] = self.part_lines(ui, part);
+        ui.add_space(line);
+        let rect = Rect::from_min_size(
+            egui::pos2(ui.max_rect().left(), top),
+            Vec2::new(self.width, ui.cursor().top() - top),
+        );
+        let looks = self.looks.clone();
+        let chain: [&[&Recipe]; 2] = [&[looks.part(part)], &[looks.table()]];
+        looks.paint_behind(ui, slot, self.id.with(part), &chain, rect);
+    }
+
+    /// The widths of the lines around `part`: top, right, bottom, left.
+    fn part_lines(&self, ui: &Ui, part: Part) -> [f32; 4] {
+        let looks = &self.looks;
+        let st = looks.state(ui, State::NONE);
+        RecipeBox::resolve(ui.ctx(), &looks.theme, &[looks.part(part)], st).border_widths()
+    }
+
+    /// Completes this pass's measures and compares them with the ones it
+    /// was drawn with.
+    fn settle(&mut self) {
+        // Narrow spans first, so a wide one finds what they gave.
+        self.spans.sort_by_key(|(columns, _)| columns.len());
+        for (columns, width) in std::mem::take(&mut self.spans) {
+            let last = columns.end - 1;
+            let has: f32 = columns
+                .map(|c| self.columns[c].natural(self.next.content[c]))
+                .sum();
+            self.next.content[last] += (width - has).max(0.0);
+        }
+        let widths = self.next.content.iter().zip(&self.prev.content);
+        let changed = widths
+            .zip(&self.columns)
+            .any(|((new, old), column)| !column.is_exact() && (new - old).abs() > TOLERANCE);
+        self.redo |= self.measuring || changed || self.next.counts != self.prev.counts;
+    }
+}
+
+/// The recipes a table draws with.
+struct Looks {
+    theme: Theme,
+    variant: Resolved<TableVariant>,
+}
+
+impl Looks {
+    fn get(
+        &self,
+        builtin: fn(TableVariant, &Style) -> &Recipe,
+        app: fn(&TableRecipes) -> &Recipe,
+    ) -> &Recipe {
+        self.variant.part(&self.theme.style, builtin, app)
+    }
+
+    fn container(&self) -> &Recipe {
+        self.get(|_, s| &s.table_container, |r| &r.table_container)
+    }
+
+    fn table(&self) -> &Recipe {
+        self.get(|_, s| &s.table, |r| &r.table)
+    }
+
+    fn part(&self, part: Part) -> &Recipe {
+        match part {
+            Part::Header => self.get(|_, s| &s.table_header, |r| &r.table_header),
+            Part::Body => self.get(|_, s| &s.table_body, |r| &r.table_body),
+            Part::Footer => self.get(|_, s| &s.table_footer, |r| &r.table_footer),
+        }
+    }
+
+    fn row(&self) -> &Recipe {
+        self.get(|_, s| &s.table_row, |r| &r.table_row)
+    }
+
+    fn cell(&self, kind: Kind) -> &Recipe {
+        match kind {
+            Kind::Head => self.get(|_, s| &s.table_head, |r| &r.table_head),
+            Kind::Cell => self.get(|_, s| &s.table_cell, |r| &r.table_cell),
+        }
+    }
+
+    /// The recipes a cell's text takes its look from, the outermost first:
+    /// text attributes inherit from the table, the part and the row.
+    fn text(&self, part: Part, kind: Kind) -> [&Recipe; 4] {
+        [self.table(), self.part(part), self.row(), self.cell(kind)]
+    }
+
+    /// The elements around a cell's content, the cell first, for its
+    /// opacity.
+    fn chain(&self, part: Part, kind: Kind) -> [&Recipe; 4] {
+        [self.cell(kind), self.row(), self.part(part), self.table()]
+    }
+
+    fn state(&self, ui: &Ui, state: State) -> State {
+        self.theme.state(ui.ctx(), self.variant.bits().or(state))
+    }
+
+    /// The height of a row of `part` with one line of text, without its
+    /// lines.
+    fn line_row(&self, ui: &Ui, part: Part, st: State) -> f32 {
+        let kind = match part {
+            Part::Header => Kind::Head,
+            Part::Body | Part::Footer => Kind::Cell,
+        };
+        let cell = [self.cell(kind)];
+        let text = TextLook::resolve(ui, &self.text(part, kind), st).line_height();
+        let padding = pick_len(&cell, |r| &r.pad_top, st) + pick_len(&cell, |r| &r.pad_bottom, st);
+        (text + padding).max(pick_len(&cell, |r| &r.height, st))
+    }
+
+    /// Paints the box of the element `chain` begins with on `rect`, into
+    /// the place `slot` held under its content.
+    fn paint_behind(&self, ui: &Ui, slot: ShapeIdx, id: Id, chain: &[&[&Recipe]], rect: Rect) {
+        let st = self.state(ui, State::NONE);
+        let ctx = ui.ctx();
+        let painter = part_painter(ui, id, chain, st);
+        let shapes = RecipeBox::resolve(ctx, &self.theme, chain[0], st).shapes_at(
+            ctx,
+            on_pixels(ctx, rect),
+            painter.opacity(),
+        );
+        painter.set(slot, Shape::Vec(shapes));
+    }
+
+    /// Draws the caption below a table `width` wide: it wraps, and is
+    /// centred, the browser's default for a `<caption>`.
+    fn caption(&self, ui: &mut Ui, id: Id, text: WidgetText, width: f32) {
+        let layers = [
+            self.table(),
+            self.get(|_, s| &s.table_caption, |r| &r.table_caption),
+        ];
+        let st = self.state(ui, State::NONE);
+        let own = &layers[1..];
+        ui.add_space(pick_len(own, |r| &r.margin_top, st));
+        let look = TextLook::resolve(ui, &layers, st);
+        let origin = egui::pos2(ui.max_rect().left(), ui.cursor().top());
+        let id = id.with("caption");
+        let mut caption = ui.new_child(
+            UiBuilder::new()
+                .scope_id(id)
+                .max_rect(Rect::from_min_size(
+                    origin,
+                    Vec2::new(width, look.line_height()),
+                ))
+                .layout(Layout::top_down(Align::Center)),
+        );
+        part_ui(&mut caption, id, &[own, &layers[..1]], st, |ui| {
+            look.label(ui, text, TextWrapMode::Wrap)
+        });
+        ui.advance_cursor_after_rect(caption.min_rect());
+        ui.add_space(pick_len(own, |r| &r.margin_bottom, st));
+    }
+}
+
+/// What the closure of [`Table::show`] draws the table with. It is also the
+/// table's [`Ui`].
+pub struct TableUi<'a> {
+    ui: &'a mut Ui,
+    table: &'a mut TableState,
+}
+
+impl Deref for TableUi<'_> {
+    type Target = Ui;
+    fn deref(&self) -> &Ui {
+        self.ui
+    }
+}
+
+impl DerefMut for TableUi<'_> {
+    fn deref_mut(&mut self) -> &mut Ui {
+        self.ui
+    }
+}
+
+impl TableUi<'_> {
+    /// A header row (`Table.Header` with a `Table.Row`), before any other
+    /// row. Its cells are [`TableRowUi::head`]s.
+    pub fn header<R>(&mut self, add: impl FnOnce(&mut TableRowUi<'_>) -> R) -> InnerResponse<R> {
+        self.row_of(Part::Header).show(add)
+    }
+
+    /// The next row of the body: `t.row().show(|r| ..)`.
+    pub fn row(&mut self) -> TableRow<'_> {
+        self.row_of(Part::Body)
+    }
+
+    /// A footer row (`Table.Footer` with a `Table.Row`), after the rows.
+    pub fn footer<R>(&mut self, add: impl FnOnce(&mut TableRowUi<'_>) -> R) -> InnerResponse<R> {
+        self.row_of(Part::Footer).show(add)
+    }
+
+    fn row_of(&mut self, part: Part) -> TableRow<'_> {
+        TableRow {
+            ui: self.ui,
+            table: self.table,
+            part,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{AppVariant, Paint, Role};
+
+    /// An app variant's edit gets `TableRecipes` and changes only what it
+    /// names.
+    #[test]
+    fn edit_compiles_and_changes_its_part() {
+        const LOUD: AppVariant<TableVariant> = TableVariant::app("loud");
+        let t = Theme::vega().variant(LOUD, TableVariant::Default, |r: &mut TableRecipes, _| {
+            r.table_head.text.set(Paint::Role(Role::Primary, 1.0))
+        });
+        let v = t.resolve(TableVariant::from(LOUD));
+        let head = v.part(&t.style, |_, s| &s.table_head, |r| &r.table_head);
+        assert_eq!(
+            head.text.get(State::NONE),
+            Some(Paint::Role(Role::Primary, 1.0))
+        );
+        assert_eq!(head.height, t.style.table_head.height);
+        let cell = v.part(&t.style, |_, s| &s.table_cell, |r| &r.table_cell);
+        assert_eq!(cell, &*t.style.table_cell);
+    }
+}
