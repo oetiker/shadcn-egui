@@ -233,10 +233,14 @@ impl TableRowUi<'_> {
         let ctx = self.ui.ctx().clone();
         let frame = ctx.cumulative_frame_nr();
         let prev = self.prev.get(slot.columns.start).copied().flatten();
-        // Not under a held pointer: a slider would take its value from the
-        // place it has in the measuring pass.
-        let held = ctx.input(|i| i.pointer.any_down());
-        let prev = prev.filter(|content| held || !content.is_stale(frame));
+        // A slider would take its value from the place it has in the
+        // measuring pass: none while the pointer is held or released, nor
+        // later in that frame, where egui no longer tells the release.
+        let down = ctx.input(|i| i.pointer.any_down());
+        let held = down || ctx.current_pass_index() > 0 || ctx.input(|i| i.pointer.any_released());
+        let stale = prev.is_some_and(|content| content.is_stale(frame));
+        self.table.repaint |= stale && held && !down;
+        let prev = prev.filter(|_| held || !stale);
         let looks = self.table.looks.clone();
         let look = TextLook::resolve(self.ui, &looks.text(self.part, slot.kind), self.state);
         let line = look.line_height();
@@ -258,7 +262,11 @@ impl TableRowUi<'_> {
                 .inner
             })
         });
-        let painted = layout::content_hash(&ctx, layer, first);
+        // egui does not paint text outside the clip: only a row in full view
+        // tells what its content is.
+        let in_view = self.ui.clip_rect().y_range();
+        let in_view = in_view.contains(slot.rect.top()) && in_view.contains(slot.rect.bottom());
+        let painted = in_view.then(|| layout::content_hash(&ctx, layer, first));
         // A line box is never lower than the line height.
         size.y = size.y.max(line);
         let content = match prev {

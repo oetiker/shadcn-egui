@@ -19,8 +19,9 @@ struct Seen {
     offered: f32,
     width: f32,
     notes: CellNotes,
-    /// [`content_hash`](crate::layout::content_hash) of what it painted.
-    painted: u64,
+    /// [`content_hash`](crate::layout::content_hash) of what it painted
+    /// when it was last in view.
+    painted: Option<u64>,
 }
 
 /// What a cell's widgets measured.
@@ -88,13 +89,15 @@ impl Content {
         size: Vec2,
         offered: f32,
         notes: CellNotes,
-        painted: u64,
+        painted: Option<u64>,
         frame: u64,
     ) -> Self {
         let near = |a: f32, b: f32| (a - b).abs() <= EDGE;
         let last = self.seen.filter(|seen| near(seen.offered, offered));
-        let changed = last
-            .is_some_and(|l| !near(l.width, size.x) || l.notes != notes || l.painted != painted);
+        let before = last.and_then(|l| l.painted);
+        let painted = painted.or(before);
+        let changed = last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes)
+            || (before.is_some() && before != painted);
         let fills = notes.fills || (self.fills && near(size.x, offered));
         // Only a measuring pass knows what a widget needs that fills its
         // room or got less than it asked for. Content that ran over before

@@ -1141,6 +1141,143 @@ fn a_dragged_slider_beside_its_value_does_not_jump() {
     assert!(all.last() > Some(&20.0), "{all:?}");
 }
 
+/// A click on a slider beside a text of its value sets the value of the
+/// place clicked, and a button that counts its clicks counts one: the cell
+/// is not measured before the release is handled. The release asks for the
+/// frame that measures.
+#[test]
+fn a_click_beside_a_text_that_follows_it_lands() {
+    for (room, column) in places() {
+        let ctx = context(Style::nova());
+        let mut value = 0.0;
+        let mut clicks = 0;
+        let mut show = |events: Vec<egui::Event>| {
+            let mut rects = [Rect::NOTHING; 2];
+            let (_, _, delay) = pass(&ctx, events, |ui| {
+                ui.set_max_width(room);
+                Table::new()
+                    .columns([Column::exact(200.0), column.clone()])
+                    .show(ui, |t| {
+                        t.row().show(|r| {
+                            r.cell(|ui| {
+                                ui.label(format!("{value:06.2}"));
+                                rects[0] = ui.add(Slider::new(&mut value, 0.0..=100.0)).rect;
+                            });
+                            r.cell(|ui| {
+                                let button = ui.add(Button::new(format!("Clicked {clicks}")));
+                                clicks += i32::from(button.clicked());
+                                rects[1] = button.rect;
+                            });
+                        });
+                    });
+            });
+            (rects, delay, value, clicks)
+        };
+        for _ in 0..5 {
+            show(Vec::new());
+        }
+        let ([slider, button], ..) = show(Vec::new());
+        let mut click = |pos: egui::Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            show(vec![egui::Event::PointerMoved(pos)]);
+            show(vec![press(true)]);
+            show(Vec::new());
+            let (_, _, down, _) = show(Vec::new());
+            let (_, delay, ..) = show(vec![press(false)]);
+            for _ in 0..4 {
+                show(Vec::new());
+            }
+            let (_, _, value, clicks) = show(Vec::new());
+            (down, delay, value, clicks)
+        };
+        let what = format!("{room}, {column:?}");
+        let (down, delay, value, _) = click(slider.lerp_inside(Vec2::new(0.3, 0.5)));
+        assert!((value - 30.0).abs() < 5.0, "{what}: {value}");
+        // The slider moves a little with the width of the text.
+        assert!((value - down).abs() < 1.0, "{what}: {value} after {down}");
+        assert_eq!(delay, Duration::ZERO, "{what}: the release measures next");
+        // At 120 points the button's column is scrolled out of the table.
+        if room > 200.0 {
+            assert_eq!(click(button.center()).3, 1, "{what}");
+        }
+    }
+}
+
+/// Rows that scroll into view and out of it are the same rows: no frame
+/// needs a second pass. A row that changed out of view is measured when it
+/// comes back.
+#[test]
+fn scrolling_a_long_table_takes_one_pass() {
+    let ctx = context(Style::nova());
+    let show = |events: Vec<egui::Event>, first: &str| {
+        pass(&ctx, events, |ui| {
+            ui.set_max_height(300.0);
+            let scroll = egui::ScrollArea::vertical().show(ui, |ui| {
+                Table::new()
+                    .columns([Column::auto(), Column::auto()])
+                    .show(ui, |t| {
+                        let mut width = 0.0;
+                        for row in 0..200 {
+                            t.row().show(|r| {
+                                let cell = r.cell(|ui| {
+                                    if row == 0 {
+                                        alert(ui, first);
+                                    } else {
+                                        ui.add(Badge::new(format!("Badge {row}")));
+                                    }
+                                });
+                                width = cell.expect("a cell").response.rect.width();
+                                r.text("Rest");
+                            });
+                        }
+                        width
+                    })
+                    .inner
+            });
+            (scroll.inner, scroll.state.clamped_offset().y)
+        })
+    };
+    let wheel = |y| {
+        vec![
+            egui::Event::PointerMoved(egui::pos2(50.0, 100.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, y),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    for _ in 0..4 {
+        show(Vec::new(), "Closed");
+    }
+    let ((before, _), ..) = show(Vec::new(), "Closed");
+    let mut twice = 0;
+    for _ in 0..60 {
+        let (_, passes, _) = show(wheel(-37.0), "Closed");
+        twice += usize::from(passes > 1);
+    }
+    let ((_, offset), ..) = show(Vec::new(), "Closed");
+    assert!(offset > 1000.0, "{offset}");
+    assert_eq!(twice, 0, "frames of two passes");
+    let long = "The bank is closed on Monday and on Tuesday";
+    for _ in 0..3 {
+        show(Vec::new(), long);
+    }
+    for _ in 0..90 {
+        show(wheel(37.0), long);
+    }
+    let ((after, offset), ..) = show(Vec::new(), long);
+    assert_eq!(offset, 0.0);
+    assert!(after > before + 20.0, "{after} after {before}");
+}
+
 /// The cell's content is painted in every frame, also where a field takes a
 /// badge's place, and where a field's width follows an animation; the
 /// column ends as wide as in a new table. No width is that of a room: such
