@@ -29,6 +29,8 @@ row's identity, chosen by the app; **window** = the rows the client holds;
   1'000'000 rows as smooth as 100.
 - Local data is a full citizen: small tables row by row, long lists windowed, with
   the same look, scrolling, keys and no-jump behaviour as remote rows.
+- Sort state, column filters, hidden columns and column order are presented by the
+  widget; the app acts on them.
 - A store that decides what to fetch, takes answers and changes, and holds a
   bounded number of rows. An app writes only the transport.
 - `egui_extras` tables under a shadcn theme lose egui's stripes and take
@@ -38,8 +40,9 @@ row's identity, chosen by the app; **window** = the rows the client holds;
 ### 1.2 Non-goals
 
 - Transport, serialisation, async, threads: the app owns them.
-- Sorting, filtering, paging controls, column resizing, reordering or hiding.
-  The app sorts and filters on the server and resets the store.
+- The data work: Table never sorts, filters or pages rows, local or remote. It
+  shows the state the app gives it and reports what the user asks for (3.4).
+- Paging controls (upstream's Pagination) and column resizing.
 - Rows of different heights in a windowed body.
 - Backends that cannot give a row count (cursor only).
 - Date or letter labels on the scroll bar.
@@ -186,6 +189,66 @@ t.rows_by_key(&self.log, |entry| entry.id, |row, entry| {
 - `Table::scroll_to_row(index, Option<Align>)`, as `egui_extras`, for `rows` and `rows_by_key`;
   with `remote_rows` the store owns the position (`debug_assert!`).
 
+### 3.4 Sort, filter, hidden and moved columns
+
+Upstream's Table has none of these. Its Data Table guide shows a sort button in
+the head, a filter field above the table and a «Columns» menu, with TanStack Table
+for the logic. The crate takes over the presentation only. What the guide does
+not show (a filter per column, moving a column) is the crate's own design.
+
+```rust
+Table::new()
+    .columns([
+        Column::auto().id("invoice").name("Invoice").hideable(false),
+        Column::auto().id("status").name("Status"),
+        Column::auto().id("amount").name("Amount").align(Align::Max),
+    ])
+    .view(&mut self.view)
+    .show(ui, |t| {
+        t.header(|r| {
+            r.head("Invoice");
+            TableHead::new("Status")
+                .filter(self.query.status.is_some(), |ui| self.query.status_ui(ui))
+                .show(r);
+            if TableHead::new("Amount").sort(self.query.amount_sort).show(r).sort_clicked() {
+                self.query.next_amount_sort();
+                self.invoices.reset(); // remote rows: ask the server again
+            }
+        });
+        // The rows as before.
+    });
+table_columns_menu(ui, "Columns", &columns, &mut self.view);
+```
+
+- **Sort:** `.sort(SortState)` (`Unsorted`, `Ascending`, `Descending`) makes the head a ghost
+  button with the guide's arrow icon for the state. A click, Enter or Space is
+  reported by `sort_clicked()`; the app picks the next state and orders the rows.
+  AccessKit gets the sort direction.
+- **Filter:** `.filter(active, |ui| ..)` adds a filter button to the head, marked while
+  `active`. It opens a crate `Popover` with the app's own controls. The table knows
+  nothing of the filter's meaning.
+- **Hidden columns and order:** `TableView` holds the order and the hidden columns by
+  column id. The app owns it, reads it to save it (`order()`, `hidden()`) and sets it.
+  The app draws every row in the declared order; the table leaves out hidden
+  cells, whose closures do not run, and puts the others in their place. So row
+  code does not change with the view. No request is needed for either.
+- **Moving a column:** by dragging its head, with a line at the place where it will
+  land, or by the up and down buttons in the columns menu, which are the way for
+  the keyboard. `Column::movable(false)` fixes a column.
+- **Columns menu:** `table_columns_menu` is an outline button that opens a `Popover` with
+  one checkbox per hideable column. Upstream uses a DropdownMenu, which the crate
+  does not have yet.
+- Column widths are kept by column id, so a column keeps its width when it moves
+  or comes back. `.view` needs an id on every column (`debug_assert!`).
+- Tab follows the order on the screen, not the declared order. egui's own Tab
+  order is the order of the calls, so the table sets it for the cells of moved
+  columns **(to be proven first in step 4; the fallback is Tab in the declared
+  order, written in the docs)**.
+- A `cell_span` covers its declared columns. When a moved column splits them, it
+  covers the visible ones that stand together from its first column on.
+- Icons: new `IconSlots` for unsorted, ascending, descending and filter, in every
+  icon set, through `icongen`.
+
 ## 4. RemoteRows
 
 ### 4.1 Use
@@ -325,13 +388,15 @@ shows the hover fill only in a table with `TableBuilder::sense`.
 
 ## 6. Work
 
-One branch and one pull request, in three steps that each pass the gates:
+One branch and one pull request, in four steps that each pass the gates:
 
 1. Generator, static Table, theme values for `egui_extras`.
 2. The `ScrollArea` hook of 3.3; `rows`, `rows_by_key`.
 3. `RemoteRows`, `remote_rows`, a gallery page with a simulated slow server (latency,
    failures, live inserts, 1'000'000 rows; no network), a build-ui recipe for a
    remote table, the component map, CHANGES.
+4. Section 3.4: heads, view, columns menu, icons, the gallery page with a server
+   that sorts and filters.
 
 Tests:
 
@@ -350,6 +415,8 @@ Tests:
   list replaced whole, the glide at the top.
 - Scale: 1'000'000 rows, local and remote, end to end; drawn rows at most the screen plus three,
   held rows within rule 1, rows placed to within 0.1 point at the end.
+- Section 3.4: snapshots of each sort state, an active filter, the columns menu and
+  a column in motion; hidden and moved columns keep widths and row code; Tab order.
 - Interaction: wheel, thumb, keys, Tab past the last drawn row, focus kept
   over a scroll, wheel passed to the parent at the ends.
 - `ScrollArea` tests and snapshots unchanged.
@@ -359,6 +426,7 @@ Tests:
 1. The glide at the top (4.3 rule 9).
 2. The new host setters `Table::row_height` and `Table::scroll_to_row`.
 3. Header and footer fixed in a windowed body, unlike upstream (3.3).
+4. The additions of 3.4, which upstream's Table does not have.
 
 ## 8. Reviews
 
