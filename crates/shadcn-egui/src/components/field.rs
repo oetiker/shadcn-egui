@@ -1118,7 +1118,8 @@ impl Field {
         );
         let look = TextLook::resolve(ui, &root, st);
 
-        let (bounded, outer_w) = layout::block_width(ui, pad_l + pad_r);
+        let bounded = !layout::is_unbounded(ui);
+        let outer_w = layout::capped_width(ui, f32::INFINITY, pad_l + pad_r);
         let (origin, mut frame) = layout::begin_block(ui, outer_w);
         let column = Rect::from_min_max(
             egui::pos2(origin.x + pad_l, origin.y + pad_t),
@@ -1810,7 +1811,8 @@ fn column_container<R>(
     gap: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, Response, Children) {
-    let (bounded, outer_w) = layout::block_width(ui, 0.0);
+    let bounded = !layout::is_unbounded(ui);
+    let outer_w = layout::capped_width(ui, f32::INFINITY, 0.0);
     let (origin, mut frame) = layout::begin_block(ui, outer_w);
     let column = Rect::from_min_max(
         origin,
@@ -2080,7 +2082,8 @@ impl FieldChoiceCard {
         let card = CardCx { id, state: had };
         ui.data_mut(|d| d.remove_temp::<CardName>(id.with(CARD_NAME)));
         let inner = as_child(ui, false, |ui, _| {
-            let (bounded, outer_w) = layout::block_width(ui, border * 2.0);
+            let bounded = !layout::is_unbounded(ui);
+            let outer_w = layout::capped_width(ui, f32::INFINITY, border * 2.0);
             let (origin, mut frame) = layout::begin_block(ui, outer_w);
             let back = RecipeBox::reserve(&frame);
             let column = Rect::from_min_max(

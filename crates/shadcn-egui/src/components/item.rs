@@ -576,9 +576,9 @@ impl<'a> Item<'a> {
         let end = pad_r + border;
         // `w-full`: the item fills its room; in unbounded room it takes
         // its content's width, measured in the previous pass.
-        let (bounded, outer_w) = layout::block_width(ui, side + end);
+        let bounded = !layout::is_unbounded(ui);
         let outer_w = if bounded {
-            outer_w
+            layout::capped_width(ui, f32::INFINITY, side + end)
         } else {
             side + mem.natural + end
         };

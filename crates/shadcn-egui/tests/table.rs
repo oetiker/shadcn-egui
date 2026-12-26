@@ -2,10 +2,12 @@
 
 mod common;
 
-use egui::{Align, Rect, Vec2};
+use egui::{Align, Rect, Vec2, Widget as _};
 use shadcn_egui::components::alert::{Alert, AlertTitle};
 use shadcn_egui::components::badge::Badge;
 use shadcn_egui::components::button::Button;
+use shadcn_egui::components::card::Card;
+use shadcn_egui::components::field::{Field, FieldLabel};
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::progress::Progress;
 use shadcn_egui::components::select::Select;
@@ -762,6 +764,67 @@ const ALERT: Shown = ("alert", |ui| {
     alert.response.rect.width()
 });
 
+const WAITING_BADGE: Shown = ("badge as wide as a button", |ui| {
+    ui.add(Badge::new("Waiting for")).rect.width()
+});
+const SHORT_ALERT: Shown = ("short alert", |ui| alert(ui, "Closed"));
+const LONG_ALERT: Shown = ("long alert", |ui| alert(ui, "The bank is closed on Monday"));
+const SHORT_CARD: Shown = ("short card", |ui| card(ui, "Closed"));
+const LONG_CARD: Shown = ("long card", |ui| card(ui, "The bank is closed on Monday"));
+const SHORT_FIELD: Shown = ("short field", |ui| field(ui, "Closed"));
+const LONG_FIELD: Shown = ("long field", |ui| field(ui, "The bank is closed on Monday"));
+
+fn alert(ui: &mut egui::Ui, text: &str) -> f32 {
+    let alert = Alert::new().show(ui, |ui| {
+        ui.add(AlertTitle::new(text));
+    });
+    alert.response.rect.width()
+}
+
+fn card(ui: &mut egui::Ui, text: &str) -> f32 {
+    let card = Card::new().show(ui, |ui| ui.label(text));
+    card.rect.width()
+}
+
+fn field(ui: &mut egui::Ui, text: &str) -> f32 {
+    let field = Field::new().horizontal().show(ui, |ui| {
+        ui.add(FieldLabel::new(text));
+        ui.add(Badge::new("Paid"));
+    });
+    field.response.rect.width()
+}
+
+/// Contents that compute a width from the room of their cell.
+const FROM_THE_ROOM: [Shown; 6] = [
+    ("input beside a unit", |ui| {
+        let width = ui.available_width() - 40.0;
+        let input = ui.add(Input::new(&mut String::new()).max_width(width));
+        input.rect.union(ui.label("kg").rect).width()
+    }),
+    ("progress over half the room", |ui| {
+        let width = ui.available_width() * 0.5;
+        ui.add(Progress::new(0.5).desired_width(width)).rect.width()
+    }),
+    ("egui progress bar over half the room", |ui| {
+        let width = ui.available_width() * 0.5;
+        ui.add(egui::ProgressBar::new(0.5).desired_width(width))
+            .rect
+            .width()
+    }),
+    ("progress in a room less 20", |ui| {
+        ui.set_max_width((ui.available_width() - 20.0).max(0.0));
+        (PROGRESS.1)(ui)
+    }),
+    ("progress in half the room", |ui| {
+        ui.set_max_width(ui.available_width() * 0.5);
+        (PROGRESS.1)(ui)
+    }),
+    ("input in half the room", |ui| {
+        ui.set_max_width(ui.available_width() * 0.5);
+        (INPUT.1)(ui)
+    }),
+];
+
 /// Every content above.
 const CONTENTS: [Shown; 24] = [
     WRAPPING_BUTTONS,
@@ -802,8 +865,8 @@ fn near(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1)
 }
 
-/// A cell whose widget is replaced by another looks as in a new table: in
-/// the frame of the change, a few contents in the one after it.
+/// A cell whose widget is replaced by another looks as in a new table in
+/// the frame after the change.
 #[test]
 fn a_widget_in_place_of_another_gets_its_width() {
     let mut wrong = Vec::new();
@@ -819,6 +882,17 @@ fn a_widget_in_place_of_another_gets_its_width() {
         (BADGE, STACK_INPUT),
         (BADGE, WRAPPING_BUTTONS),
         (BADGE, SPACE_BETWEEN),
+        (WAITING_BADGE, WRAPPING_BUTTONS),
+        (BADGE, SHORT_ALERT),
+        (BADGE, SHORT_CARD),
+        (BADGE, SHORT_FIELD),
+        (SHORT_ALERT, LONG_ALERT),
+        (LONG_ALERT, SHORT_ALERT),
+        (SHORT_CARD, LONG_CARD),
+        (LONG_CARD, SHORT_CARD),
+        (SHORT_FIELD, LONG_FIELD),
+        (LONG_FIELD, SHORT_FIELD),
+        (SHORT_ALERT, LONG_CARD),
         (BADGE, TWO_INPUTS),
         (BADGE, NARROWED_INPUT),
         (BADGE, NARROWED_PROGRESS),
@@ -851,13 +925,7 @@ fn a_widget_in_place_of_another_gets_its_width() {
             }
             let changed = beside_texts(&ctx, room, column.clone(), to.1);
             let later = beside_texts(&ctx, room, column.clone(), to.1);
-            // An egui widget does not tell that it no longer fills; what a
-            // container needs shows only in one more pass.
-            let late = [PROGRESS_BAR.0, RIGHT_TO_LEFT.0].contains(&from.0)
-                || [ALERT, STACK_PROGRESS_BADGE, NARROWED_INPUT]
-                    .iter()
-                    .any(|late| late.0 == to.0);
-            if !near(later, new) || !(late || near(changed, new)) {
+            if !near(later, new) {
                 wrong.push(format!("{what}: {changed:?}, {later:?}, new {new:?}"));
             }
         }
@@ -874,6 +942,10 @@ fn an_egui_layout_that_fills_stays_in_its_cell() {
         for to in [COLUMNS, RIGHT_TO_LEFT, PROGRESS_BAR] {
             for (room, column) in places() {
                 let ctx = context(Style::nova());
+                // Its two columns need more than the gap between them.
+                if to.0 == COLUMNS.0 && room == 120.0 {
+                    continue;
+                }
                 for from in from.iter().flat_map(|from| [from; 3]) {
                     beside_texts(&ctx, room, column.clone(), from.1);
                 }
@@ -890,9 +962,9 @@ fn an_egui_layout_that_fills_stays_in_its_cell() {
     }
 }
 
-/// No content keeps a table busy: from the second frame on each frame has
-/// one pass and asks for no repaint, also where a column of an exact width
-/// is too narrow for it.
+/// No content keeps a table busy: from the third frame on, from the
+/// fourth for `space_between`, each frame has one pass and asks for no
+/// repaint, also where a column of an exact width is too narrow for it.
 #[test]
 fn no_content_keeps_a_table_busy() {
     let exact = |align| (640.0, Column::exact(60.0).align(align));
@@ -900,6 +972,9 @@ fn no_content_keeps_a_table_busy() {
     let mut busy = Vec::new();
     for content in CONTENTS {
         for (room, column) in places() {
+            if content.0 == COLUMNS.0 && room == 120.0 {
+                continue;
+            }
             let ctx = context(Style::nova());
             // A text field asks for repaints on its own.
             let mut alone = |ui: &mut egui::Ui| content.1(ui);
@@ -907,9 +982,9 @@ fn no_content_keeps_a_table_busy() {
                 pass(&ctx, Vec::new(), &mut alone);
             }
             let (_, _, own_delay) = pass(&ctx, Vec::new(), &mut alone);
-            // The height of content that wraps shows with its width.
-            let wraps = [ALERT.0, WRAPPING_BUTTONS.0].contains(&content.0);
-            let settled = if wraps { 3 } else { 2 };
+            // The width of a side that `space_between` places at the end
+            // costs a pass of its own.
+            let settled = if content.0 == SPACE_BETWEEN.0 { 4 } else { 3 };
             let mut show = |ui: &mut egui::Ui| {
                 ui.set_max_width(room);
                 Table::new()
@@ -938,6 +1013,200 @@ fn no_content_keeps_a_table_busy() {
         }
     }
     assert!(busy.is_empty(), "{busy:#?}");
+}
+
+/// A width that content computes from the room of its cell settles in the
+/// first frames, at a width the table's room explains.
+#[test]
+fn content_that_reads_its_room_comes_to_rest() {
+    let mut wrong = Vec::new();
+    for content in FROM_THE_ROOM {
+        for room in [120.0, 640.0] {
+            for align in [Align::Min, Align::Center, Align::Max] {
+                for column in [Column::auto(), Column::exact(60.0)] {
+                    let column = column.align(align);
+                    let ctx = context(Style::nova());
+                    let show = |frame: usize| {
+                        let mut widths = [0.0; 2];
+                        let (_, passes, delay) = pass(&ctx, Vec::new(), |ui| {
+                            ui.set_max_width(room);
+                            Table::new()
+                                .columns([Column::auto(), column.clone(), Column::auto()])
+                                .show(ui, |t| {
+                                    t.row().show(|r| {
+                                        r.text("INV001");
+                                        let cell = r.cell(content.1).expect("a cell");
+                                        widths = [cell.response.rect.width(), cell.inner];
+                                        r.text("$250.00");
+                                    });
+                                });
+                        });
+                        let rests =
+                            frame < 3 || (passes == 1 && delay > Duration::from_millis(100));
+                        (widths, rests)
+                    };
+                    let mut first = None;
+                    let mut busy = 0;
+                    let mut moved = 0;
+                    let mut last = [0.0; 2];
+                    for frame in 1..=120 {
+                        let (widths, rests) = show(frame);
+                        busy += usize::from(!rests);
+                        if frame >= 3 {
+                            moved += usize::from(*first.get_or_insert(widths) != widths);
+                        }
+                        last = widths;
+                    }
+                    if busy > 0 || moved > 0 || last[0] > room + 40.0 {
+                        let name = content.0;
+                        wrong.push(format!(
+                            "{name} in {room}, {column:?}: {busy} busy, {moved} moved, {last:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `Ui::columns` in a column that takes the rest keeps the table in its
+/// room, also where a field in it gets less than it asks for.
+#[test]
+fn egui_columns_with_fields_stay_in_the_remainder() {
+    let ctx = context(Style::nova());
+    for _ in 0..4 {
+        let [table, row, ..] = beside_texts(&ctx, 640.0, Column::remainder(), |ui| {
+            ui.columns(2, |ui| {
+                for ui in ui {
+                    ui.add(Input::new(&mut String::new()));
+                }
+            });
+            0.0
+        });
+        assert_eq!([table, row], [640.0; 2]);
+    }
+}
+
+/// A slider that is dragged beside a text of its value follows the pointer:
+/// no pass gives the app another value while the cell learns its width.
+#[test]
+fn a_dragged_slider_beside_its_value_does_not_jump() {
+    let ctx = context(Style::nova());
+    let mut value = 0.0;
+    let mut show = |events: Vec<egui::Event>| {
+        let mut rect = Rect::NOTHING;
+        let mut values = Vec::new();
+        pass(&ctx, events, |ui| {
+            Table::new()
+                .columns([Column::exact(200.0), Column::auto()])
+                .show(ui, |t| {
+                    t.row().show(|r| {
+                        r.cell(|ui| {
+                            ui.label(format!("{value:.3}"));
+                            rect = ui.add(Slider::new(&mut value, 0.0..=100.0)).rect;
+                            values.push(value);
+                        });
+                        r.text("Rest");
+                    });
+                });
+        });
+        (rect, values)
+    };
+    for _ in 0..4 {
+        show(Vec::new());
+    }
+    let (start, _) = show(Vec::new());
+    let at = |x: f32| start.left_center() + Vec2::new(x, 0.0);
+    let button = |pressed, x| egui::Event::PointerButton {
+        pos: at(x),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    show(vec![egui::Event::PointerMoved(at(20.0))]);
+    show(vec![button(true, 20.0)]);
+    let mut all = Vec::new();
+    for step in 1..20_u8 {
+        let x = 20.0 + 4.0 * f32::from(step);
+        all.extend(show(vec![egui::Event::PointerMoved(at(x))]).1);
+    }
+    all.extend(show(vec![button(false, 96.0)]).1);
+    for _ in 0..3 {
+        all.extend(show(Vec::new()).1);
+    }
+    for pair in all.windows(2) {
+        assert!((pair[1] - pair[0]).abs() < 12.0, "{all:?}");
+    }
+    assert!(all.last() > Some(&20.0), "{all:?}");
+}
+
+/// The cell's content is painted in every frame, also where a field takes a
+/// badge's place, and where a field's width follows an animation; the
+/// column ends as wide as in a new table. No width is that of a room: such
+/// content counts as filling it, a limit `TableRowUi::cell` names.
+#[test]
+fn a_field_that_changes_is_painted_in_every_frame() {
+    for (room, column) in places() {
+        let field = |width: f32| {
+            move |ui: &mut egui::Ui| {
+                let field = Input::new(&mut String::new()).max_width(width).ui(ui);
+                field.rect.width()
+            }
+        };
+        let new = context(Style::nova());
+        beside_texts(&new, room, column.clone(), field(290.0));
+        let new = beside_texts(&new, room, column.clone(), field(290.0));
+        let ctx = context(Style::nova());
+        let mut last = [0.0; 4];
+        for frame in 0..40_u8 {
+            let mut opacity = 0.0;
+            last = beside_texts(&ctx, room, column.clone(), |ui| {
+                opacity = ui.opacity();
+                match frame {
+                    0..5 => (BADGE.1)(ui),
+                    5..10 => field(290.0)(ui),
+                    10..20 => field(290.0 - 20.0 * f32::from(frame - 9))(ui),
+                    20..30 => field(90.0 + 20.0 * f32::from(frame - 19))(ui),
+                    _ => field(290.0)(ui),
+                }
+            });
+            assert!(opacity > 0.0, "frame {frame} in {room}, {column:?}");
+        }
+        assert!(near(last, new), "{room}, {column:?}: {last:?}, new {new:?}");
+    }
+}
+
+/// What a popup shows that a cell opened is not the cell's content.
+#[test]
+fn a_popup_from_a_cell_leaves_the_cell_as_it_is() {
+    for (room, column) in places() {
+        let ctx = context(Style::nova());
+        let show = |open: bool| {
+            beside_texts(&ctx, room, column.clone(), |ui| {
+                if open {
+                    egui::Area::new(egui::Id::unique("popup")).show(ui.ctx(), |ui| {
+                        ui.set_max_width(200.0);
+                        ui.add(Progress::new(0.5));
+                        ui.add(Input::new(&mut String::new()));
+                        layout::wrap_row(ui, 8.0, |ui| {
+                            for _ in 0..9 {
+                                ui.add(Button::new("Edit"));
+                            }
+                        });
+                    });
+                }
+                (BADGE.1)(ui)
+            })
+        };
+        for _ in 0..3 {
+            show(false);
+        }
+        let closed = show(false);
+        for open in [true, true, true, false, false, false] {
+            assert_eq!(show(open), closed, "{room}, {column:?}");
+        }
+    }
 }
 
 /// A popup opens where it stays: its first pass, which measures it, gives

@@ -180,26 +180,6 @@ struct Slot {
     inner: Rect,
 }
 
-/// How wide the `widgets` at the left and at the right end of the wide
-/// `room` are together: the content of a right-to-left layout stands at the
-/// right end. Wider ones fill the room, and one that stands between has its
-/// place from the room (`Ui::columns`); they do not count.
-fn widgets_at_ends(room: Rect, widgets: impl Iterator<Item = Rect>) -> f32 {
-    let part = room.width() / 16.0; // behaviour-ok: wider than any window
-    let (left, right) = widgets.fold((0.0_f32, 0.0_f32), |(left, right), rect| {
-        let from_left = rect.right() - room.left();
-        let from_right = room.right() - rect.left();
-        if from_left < part {
-            (left.max(from_left), right)
-        } else if from_right < part {
-            (left, right.max(from_right))
-        } else {
-            (left, right)
-        }
-    });
-    left + right
-}
-
 impl TableRowUi<'_> {
     /// A column's heading (`Table.Head`, a `<th>`). `None` where the column
     /// is not shown; so far that is a column the table does not have.
@@ -221,11 +201,16 @@ impl TableRowUi<'_> {
     /// [`layout::row`](crate::layout::row), upstream's `flex items-center`
     /// element in a cell.
     ///
-    /// The column takes the width the widgets ask for, also when one of them
-    /// takes another's place. A widget that takes all the room it gets
-    /// without a sign, as egui's `TextEdit`, keeps the width of the content
-    /// it replaces: use an [`Input`](crate::components::input::Input) or a
-    /// [`Column::exact`](super::Column::exact).
+    /// The column takes the width the widgets ask for; a widget that changes
+    /// gets its width one frame later, under a held pointer after its
+    /// release. An egui widget that caps itself
+    /// without a sign, as `TextEdit`, is not noticed where it replaces
+    /// content of the same width: use an
+    /// [`Input`](crate::components::input::Input) there. `Ui::columns` wants
+    /// a [`Column::exact`](super::Column::exact) or a
+    /// [`Column::remainder`](super::Column::remainder).
+    /// Content exactly as wide as the table's room counts as filling it, and
+    /// its column gets only what the others leave.
     ///
     /// egui's `Label` takes the size and colour of the cell's text, not its
     /// weight (medium in a footer), and sits up to a point lower than
@@ -245,7 +230,13 @@ impl TableRowUi<'_> {
         add: impl FnOnce(&mut Ui) -> R,
     ) -> Option<InnerResponse<R>> {
         let slot = self.next_slot(Kind::Cell, n)?;
+        let ctx = self.ui.ctx().clone();
+        let frame = ctx.cumulative_frame_nr();
         let prev = self.prev.get(slot.columns.start).copied().flatten();
+        // Not under a held pointer: a slider would take its value from the
+        // place it has in the measuring pass.
+        let held = ctx.input(|i| i.pointer.any_down());
+        let prev = prev.filter(|content| held || !content.is_stale(frame));
         let looks = self.table.looks.clone();
         let look = TextLook::resolve(self.ui, &looks.text(self.part, slot.kind), self.state);
         let line = look.line_height();
@@ -256,10 +247,9 @@ impl TableRowUi<'_> {
         let offered = cell.max_rect().width();
         let chain = looks.chain(self.part, slot.kind);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
-        let ctx = self.ui.ctx().clone();
         let layer = cell.layer_id();
-        let before = ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).count());
-        let ((inner, mut size), asks) = layout::collect_asks(&ctx, || {
+        let first = ctx.graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
+        let ((inner, mut size), notes) = layout::cell_notes(&ctx, || {
             content_ui(&mut cell, slot.id, &chain, self.state, |ui| {
                 content_scope(ui, &look, |ui| {
                     let inner = add(ui);
@@ -268,29 +258,26 @@ impl TableRowUi<'_> {
                 .inner
             })
         });
+        let painted = layout::content_hash(&ctx, layer, first);
         // A line box is never lower than the line height.
         size.y = size.y.max(line);
         let content = match prev {
             None => {
-                let ends = ctx.viewport(|v| {
-                    let widgets = v.this_pass.widgets.get_layer(layer).skip(before);
-                    widgets_at_ends(cell.max_rect(), widgets.map(|w| w.rect))
-                });
-                Some(Content::measured(size, ends, &asks))
+                self.table.redo = true;
+                Content::measured(size, offered, notes)
             }
-            Some(prev) => prev.next(size, offered, &asks),
-        };
-        self.table.redo |= match (&prev, &content) {
-            (Some(prev), Some(content)) => {
+            Some(prev) => {
+                let content = prev.shown(size, offered, notes, painted, frame);
+                self.table.repaint |= content.changed_in(frame);
                 let room = slot.inner.width();
                 let moved = (content.width_in(room) - prev.width_in(room)).abs();
-                (size.y - prev.size.y).abs() > TOLERANCE
-                    || (slot.align != Align::Min && moved > TOLERANCE)
+                self.table.redo |= (size.y - prev.size.y).abs() > TOLERANCE
+                    || (slot.align != Align::Min && moved > TOLERANCE);
+                content
             }
-            _ => true,
         };
-        self.next.cells[slot.columns.start] = content;
-        self.measured(&slot, content.or(prev).map_or(size, |c| c.size));
+        self.next.cells[slot.columns.start] = Some(content);
+        self.measured(&slot, content.size);
         Some(InnerResponse::new(inner, response))
     }
 
@@ -363,11 +350,10 @@ impl TableRowUi<'_> {
 
     /// The `Ui` of the cell at `slot`, one line high, for content of
     /// `size`: centred on the row's height and aligned in the column.
-    /// Content of unknown size is laid out in [`layout::MEASURING_ROOM`],
-    /// not shown, to measure it: there text does not wrap and a filling
-    /// widget takes its smallest width
-    /// ([`capped_width`](crate::layout::capped_width)), the browser's
-    /// max-content.
+    /// Content of unknown size is laid out in the table's room, not shown,
+    /// to measure it: there text does not wrap and a filling widget takes
+    /// its smallest width ([`capped_width`](crate::layout::capped_width)),
+    /// the browser's max-content.
     fn cell_ui(&mut self, slot: &Slot, content: Option<Content>, line: f32) -> Ui {
         let inner = slot.inner;
         let mut builder = UiBuilder::new()
@@ -387,12 +373,13 @@ impl TableRowUi<'_> {
             (left, right, inner.center().y - content.size.y / 2.0)
         } else {
             builder = builder.sizing_pass();
-            let right = inner.left() + layout::MEASURING_ROOM;
+            let right = inner.left() + self.table.measuring_room;
             (inner.left(), right, inner.top())
         };
-        let builder = layout::cell_builder(builder, content.is_none());
         let rect = Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top + line));
-        let mut cell = self.ui.new_child(builder.max_rect(rect.round_ui()));
+        let rect = rect.round_ui();
+        let builder = layout::cell_builder(builder, content.is_none().then_some(rect.right()));
+        let mut cell = self.ui.new_child(builder.max_rect(rect));
         if content.is_none() {
             hide(&mut cell);
         }

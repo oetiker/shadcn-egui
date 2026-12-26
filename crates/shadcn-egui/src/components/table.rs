@@ -241,6 +241,11 @@ impl Table {
             width,
             spacing: frame.spacing().item_spacing,
             measuring,
+            measuring_room: if room.is_finite() {
+                room
+            } else {
+                ui.ctx().content_rect().width()
+            },
             next: Memory {
                 content: vec![0.0; columns.len()],
                 ..Memory::default()
@@ -250,6 +255,7 @@ impl Table {
             spans: Vec::new(),
             open: None,
             redo: false,
+            repaint: false,
         };
         // Rows follow each other without a gap; cells get the caller's
         // spacing back.
@@ -292,7 +298,7 @@ impl Table {
         } else {
             outer
         };
-        let size = Vec2::new(outer.min(at.width()), top + height + bottom);
+        let size = Vec2::new(outer.min(layout::room_width(ui)), top + height + bottom);
         let rect = Rect::from_min_size(at.min, size);
         looks.paint_behind(&frame, back, id.with("container"), &[&container], rect);
         let response = layout::end_item(ui, frame, rect, Sense::hover());
@@ -304,6 +310,9 @@ impl Table {
                 if !ui.ctx().will_discard() {
                     ui.ctx().request_repaint();
                 }
+            }
+            if state.repaint {
+                ui.ctx().request_repaint();
             }
         }
         InnerResponse::new(inner, response)
@@ -395,6 +404,8 @@ pub(crate) struct TableState {
     spacing: Vec2,
     /// The table's first pass: nothing is shown.
     measuring: bool,
+    /// The room a cell measures its content in: the table's own.
+    measuring_room: f32,
     prev: Memory,
     next: Memory,
     /// The cells over several columns, and the width each needs.
@@ -402,6 +413,8 @@ pub(crate) struct TableState {
     open: Option<OpenPart>,
     /// This pass used a measure that turned out to be wrong.
     redo: bool,
+    /// A cell's content changed: the next frame measures it.
+    repaint: bool,
 }
 
 impl TableState {
