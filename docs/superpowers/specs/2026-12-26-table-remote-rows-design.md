@@ -27,6 +27,8 @@ row's identity, chosen by the app; **window** = the rows the client holds;
 - shadcn's Table in all seven styles, light and dark, from generated recipes.
 - A body that draws only the visible rows, for local and for remote data, with
   1'000'000 rows as smooth as 100.
+- Local data is a full citizen: small tables row by row, long lists windowed, with
+  the same look, scrolling, keys and no-jump behaviour as remote rows.
 - A store that decides what to fetch, takes answers and changes, and holds a
   bounded number of rows. An app writes only the transport.
 - `egui_extras` tables under a shadcn theme lose egui's stripes and take
@@ -131,11 +133,26 @@ Table::new()
 
 ### 3.3 Windowed body, local data
 
+Three forms take local data: `row()` for a small table (3.1), `rows` for a long list
+that does not change above the screen, `rows_by_key` for a long list that does (a
+live log, newest first).
+
 ```rust
 t.rows(self.log.len(), |row, i| {
     row.show(|r| { r.text(&self.log[i].time); r.text(&self.log[i].message); })
 });
+
+t.rows_by_key(&self.log, |entry| entry.id, |row, entry| {
+    row.show(|r| { r.text(&entry.time); r.text(&entry.message); })
+});
 ```
+
+- `rows_by_key` takes a slice and a key per entry. The first visible row keeps its
+  place when entries come or go above it, the focus stays with its entry, and at
+  the top new entries glide in: rules 8, 9 and 11 of 4.3 without a store. The
+  body looks for the key from the old index outwards and only when the entry
+  there has another key, so an unchanged list costs one comparison per frame.
+  When the entry is gone, the entry now at its index takes over.
 
 - Draws the visible rows plus one on each side, so Tab reaches the next row.
   One windowed body per table, not mixed with `row()` (`debug_assert!`).
@@ -166,7 +183,7 @@ t.rows(self.log.len(), |row, i| {
   or a new theme measures again.
 - The row that holds the focus stays laid out when it is scrolled away, so the
   focus is not lost. It is one row beside the drawn ones.
-- `Table::scroll_to_row(index, Option<Align>)`, as `egui_extras`, for `rows` only;
+- `Table::scroll_to_row(index, Option<Align>)`, as `egui_extras`, for `rows` and `rows_by_key`;
   with `remote_rows` the store owns the position (`debug_assert!`).
 
 ## 4. RemoteRows
@@ -311,7 +328,7 @@ shows the hover fill only in a table with `TableBuilder::sense`.
 One branch and one pull request, in three steps that each pass the gates:
 
 1. Generator, static Table, theme values for `egui_extras`.
-2. The `ScrollArea` hook of 3.3; `rows`.
+2. The `ScrollArea` hook of 3.3; `rows`, `rows_by_key`.
 3. `RemoteRows`, `remote_rows`, a gallery page with a simulated slow server (latency,
    failures, live inserts, 1'000'000 rows; no network), a build-ui recipe for a
    remote table, the component map, CHANGES.
@@ -329,7 +346,9 @@ Tests:
   with index anchors the same holds within the limit of rule 8.
 - Request counts: a slow scroll over 1'000 rows, a fling over the whole list and
   100 changes per second each stay below a number written in the test.
-- Scale: 1'000'000 rows, end to end; drawn rows at most the screen plus three,
+- `rows_by_key`: inserts and deletes above, at and below the first visible row, a
+  list replaced whole, the glide at the top.
+- Scale: 1'000'000 rows, local and remote, end to end; drawn rows at most the screen plus three,
   held rows within rule 1, rows placed to within 0.1 point at the end.
 - Interaction: wheel, thumb, keys, Tab past the last drawn row, focus kept
   over a scroll, wheel passed to the parent at the ends.
