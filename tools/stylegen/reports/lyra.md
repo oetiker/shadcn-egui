@@ -821,6 +821,46 @@ Unsupported classes in shipped markers: **0** (exportable)
 - ignored `relative`: structure: egui layout is done by the component
 - ignored `flex-1`: structure: egui layout is done by the component
 
+## `cn-table-container`
+
+- ignored `relative`: structure: egui layout is done by the component
+- ignored `w-full`: size or alignment relative to the parent; egui layout is done by the component
+- ignored `overflow-x-auto`: browser behaviour the component handles itself
+
+## `cn-table`
+
+- ignored `w-full`: size or alignment relative to the parent; egui layout is done by the component
+- ignored `caption-bottom`: the crate puts the caption below the table
+
+## `cn-table-header`
+
+- ignored `[&_tr]:border-b`: the row's own `border-b` draws the line
+
+## `cn-table-body`
+
+- moved `[&_tr:last-child]:border-0` to `cn-table-row` under State::LAST
+
+## `cn-table-footer`
+
+- moved `[&>tr]:last:border-b-0` to `cn-table-row` under State::LAST
+
+## `cn-table-row`
+
+- from `cn-table-body`: `[&_tr:last-child]:border-0` under State::LAST
+- from `cn-table-footer`: `[&>tr]:last:border-b-0` under State::LAST
+
+## `cn-table-head`
+
+- ignored `align-middle`: cells are centred on the row's height
+- ignored `whitespace-nowrap`: browser behaviour the component handles itself
+- ignored `[&:has([role=checkbox])]:pr-0`: `Column::checkbox()` drops the padding
+
+## `cn-table-cell`
+
+- ignored `align-middle`: cells are centred on the row's height
+- ignored `whitespace-nowrap`: browser behaviour the component handles itself
+- ignored `[&:has([role=checkbox])]:pr-0`: `Column::checkbox()` drops the padding
+
 ## `example:typography-inline-code`
 
 - ignored `relative`: structure: egui layout is done by the component

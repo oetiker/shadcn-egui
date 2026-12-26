@@ -778,6 +778,8 @@ pub struct Recipe {
     pub text: Prop<Paint>,
     pub border_width: Prop<f32>,
     pub border_top_width: Prop<f32>,
+    /// `border-b`, `border-b-N`.
+    pub border_bottom_width: Prop<f32>,
     /// `border-l`, `border-l-N`.
     pub border_left_width: Prop<f32>,
     pub border_color: Prop<Paint>,
@@ -823,6 +825,9 @@ pub struct Recipe {
     pub animate_out: Prop<bool>,
     /// `animate-spin`: the part turns without end, one turn per `duration`.
     pub animate_spin: Prop<bool>,
+    /// `animate-pulse`: the part fades from opacity 1 to 0.5 and back without
+    /// end, one cycle per `duration` on `cubic-bezier(0.4, 0, 0.6, 1)`.
+    pub animate_pulse: Prop<bool>,
     /// `fade-in-N`: the opacity the enter animation starts from.
     pub enter_opacity: Prop<f32>,
     /// `zoom-in-N`: the scale the enter animation starts from.
@@ -1038,6 +1043,7 @@ macro_rules! recipe_props {
             text,
             border_width,
             border_top_width,
+            border_bottom_width,
             border_left_width,
             border_color,
             ring_width,
@@ -1063,6 +1069,7 @@ macro_rules! recipe_props {
             animate_in,
             animate_out,
             animate_spin,
+            animate_pulse,
             enter_opacity,
             enter_scale,
             enter_x,

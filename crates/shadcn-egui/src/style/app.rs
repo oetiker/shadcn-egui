@@ -844,7 +844,7 @@ mod tests {
         bg.on(State::DARK | State::SM | State::ACTIVE, P(Role::Ring));
         assert_eq!(
             bg.rules.last().map(|r| r.rank),
-            Some((1 << 38) | (1 << 85) | (1 << 87) | (2 << 122))
+            Some((1 << 38) | (1 << 87) | (1 << 89) | (2 << 122))
         );
     }
 

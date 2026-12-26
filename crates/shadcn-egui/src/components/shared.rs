@@ -283,7 +283,7 @@ impl RecipeBox {
     /// order, as for [`pick`]) under `state`, its border and outline widths
     /// on the device pixels of `ctx`.
     ///
-    /// A side's border width (`border-t-*`, `border-l-*`) and a corner's
+    /// A side's border width (`border-t-*`, `border-b-*`, `border-l-*`) and a corner's
     /// radius (`rounded-t-*`, `rounded-b-*`, `rounded-l-*`, `rounded-r-*`)
     /// win against `border-*` and `rounded-*` by rank, as in CSS; at equal
     /// rank the later layer wins (tailwind-merge drops the earlier class),
@@ -306,11 +306,12 @@ impl RecipeBox {
         let width = |f: fn(&Recipe) -> &Prop<f32>| pick_ranked(layers, f, state);
         let all = width(|r| &r.border_width);
         let top = width(|r| &r.border_top_width);
+        let bottom = width(|r| &r.border_bottom_width);
         let left = width(|r| &r.border_left_width);
         let borders = [
             side(&[all, top]),
             side(&[all]),
-            side(&[all]),
+            side(&[all, bottom]),
             side(&[all, left]),
         ]
         .map(|w| line_width(w.unwrap_or(0.0), ppp));
@@ -2658,6 +2659,30 @@ mod tests {
         // Top 20 + bottom 20 + right 8, plus egui's feathering band.
         let border = area(meshes[0]);
         assert!((48.0..48.0 + 60.0).contains(&border), "{border}");
+    }
+
+    /// `border-b` draws the bottom side only, and a higher-ranked `border-0`
+    /// (the last table row) takes it away again.
+    #[test]
+    fn a_bottom_border_width_is_the_bottom_side() {
+        let resolve = |r: &Recipe| {
+            RecipeBox::resolve(
+                &egui::Context::default(),
+                &Theme::vega().in_mode(egui::Theme::Light),
+                &[r],
+                State::LAST,
+            )
+            .border_widths()
+        };
+        let mut r = Recipe::default();
+        r.border_bottom_width.base = Some(1.0);
+        assert_eq!(resolve(&r), [0.0, 0.0, 1.0, 0.0]);
+        r.border_width.rules.push(crate::style::Rule {
+            when: crate::style::When::all(State::LAST),
+            rank: 1,
+            value: 0.0,
+        });
+        assert_eq!(resolve(&r), [0.0, 0.0, 0.0, 0.0]);
     }
 
     /// A faded box with sides of unequal width, as the button group's

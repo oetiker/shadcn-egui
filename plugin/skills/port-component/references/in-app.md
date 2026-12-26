@@ -82,12 +82,12 @@ builds the recipes itself:
   than `[&>svg]:` but behind it at equal specificity. A `placeholder:` rule
   adds `1 << 126`, which puts it above every rule without it, and
   `!important` adds `1 << 127`. The bits used below: `focus-visible:`
-  `1 << 37`, `disabled:` `1 << 39`, `aria-checked:` `1 << 57`,
-  `aria-invalid:` `1 << 59`, `dark:` `1 << 87`, `data-checked:` `1 << 90`,
+  `1 << 37`, `disabled:` `1 << 39`, `aria-checked:` `1 << 58`,
+  `aria-invalid:` `1 << 60`, `dark:` `1 << 89`, `data-checked:` `1 << 92`,
   `not-data-checked:` `1 << 5`,
   `group-has-[:focus-visible]/field-label:` `1 << 12`;
-  so `dark:aria-invalid:` is `(1 << 59) | (1 << 87) | (2 << 122)` and
-  `dark:data-checked:` is `(1 << 87) | (1 << 90) | (1 << 122)`. A focused
+  so `dark:aria-invalid:` is `(1 << 60) | (1 << 89) | (2 << 122)` and
+  `dark:data-checked:` is `(1 << 89) | (1 << 92) | (1 << 122)`. A focused
   checked item thus shows the focus border: `focus-visible:` has a class
   step, `data-checked:` none.
   A class whose rank is above 0 without a state
@@ -125,15 +125,15 @@ fn radio_group_item_nova() -> Recipe {
         bg: Prop {
             base: None,
             rules: vec![
-                Rule { when: when(checked), rank: 1 << 90, value: Paint::Role(Role::Primary, 1.0) },
-                Rule { when: when(dark), rank: (1 << 87) | (1 << 122), value: Paint::Role(Role::Input, 0.3) },
-                Rule { when: when(dark | checked), rank: (1 << 87) | (1 << 90) | (1 << 122), value: Paint::Role(Role::Primary, 1.0) },
+                Rule { when: when(checked), rank: 1 << 92, value: Paint::Role(Role::Primary, 1.0) },
+                Rule { when: when(dark), rank: (1 << 89) | (1 << 122), value: Paint::Role(Role::Input, 0.3) },
+                Rule { when: when(dark | checked), rank: (1 << 89) | (1 << 92) | (1 << 122), value: Paint::Role(Role::Primary, 1.0) },
             ],
         },
         text: Prop {
             base: None,
             rules: vec![
-                Rule { when: when(checked), rank: 1 << 90, value: Paint::Role(Role::PrimaryForeground, 1.0) },
+                Rule { when: when(checked), rank: 1 << 92, value: Paint::Role(Role::PrimaryForeground, 1.0) },
             ],
         },
         // base: "border"
@@ -141,20 +141,20 @@ fn radio_group_item_nova() -> Recipe {
         border_color: Prop {
             base: Some(Paint::Role(Role::Input, 1.0)),
             rules: vec![
-                Rule { when: when(checked), rank: 1 << 90, value: Paint::Role(Role::Primary, 1.0) },
+                Rule { when: when(checked), rank: 1 << 92, value: Paint::Role(Role::Primary, 1.0) },
                 Rule { when: when(focus), rank: (1 << 37) | (1 << 122), value: Paint::Role(Role::Ring, 1.0) },
-                Rule { when: when(invalid), rank: (1 << 59) | (1 << 122), value: Paint::Role(Role::Destructive, 1.0) },
-                Rule { when: when(invalid | checked), rank: (1 << 57) | (1 << 59) | (2 << 122), value: Paint::Role(Role::Primary, 1.0) },
-                Rule { when: when(dark | invalid), rank: (1 << 59) | (1 << 87) | (2 << 122), value: Paint::Role(Role::Destructive, 0.5) },
+                Rule { when: when(invalid), rank: (1 << 60) | (1 << 122), value: Paint::Role(Role::Destructive, 1.0) },
+                Rule { when: when(invalid | checked), rank: (1 << 58) | (1 << 60) | (2 << 122), value: Paint::Role(Role::Primary, 1.0) },
+                Rule { when: when(dark | invalid), rank: (1 << 60) | (1 << 89) | (2 << 122), value: Paint::Role(Role::Destructive, 0.5) },
                 Rule { when: When::new(in_card, checked), rank: (1 << 5) | (1 << 12) | (1 << 122), value: Paint::Role(Role::Input, 1.0) },
-                Rule { when: when(in_card | checked), rank: (1 << 12) | (1 << 90) | (1 << 122), value: Paint::Role(Role::Primary, 1.0) },
+                Rule { when: when(in_card | checked), rank: (1 << 12) | (1 << 92) | (1 << 122), value: Paint::Role(Role::Primary, 1.0) },
             ],
         },
         ring_width: Prop {
             base: None,
             rules: vec![
                 Rule { when: when(focus), rank: (1 << 37) | (1 << 122), value: 3.0 },
-                Rule { when: when(invalid), rank: (1 << 59) | (1 << 122), value: 3.0 },
+                Rule { when: when(invalid), rank: (1 << 60) | (1 << 122), value: 3.0 },
                 Rule { when: when(in_card), rank: (1 << 12) | (1 << 122), value: 0.0 },
             ],
         },
@@ -162,8 +162,8 @@ fn radio_group_item_nova() -> Recipe {
             base: None,
             rules: vec![
                 Rule { when: when(focus), rank: (1 << 37) | (1 << 122), value: Paint::Role(Role::Ring, 0.5) },
-                Rule { when: when(invalid), rank: (1 << 59) | (1 << 122), value: Paint::Role(Role::Destructive, 0.2) },
-                Rule { when: when(dark | invalid), rank: (1 << 59) | (1 << 87) | (2 << 122), value: Paint::Role(Role::Destructive, 0.4) },
+                Rule { when: when(invalid), rank: (1 << 60) | (1 << 122), value: Paint::Role(Role::Destructive, 0.2) },
+                Rule { when: when(dark | invalid), rank: (1 << 60) | (1 << 89) | (2 << 122), value: Paint::Role(Role::Destructive, 0.4) },
             ],
         },
         // base: "outline-none"

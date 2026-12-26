@@ -52,6 +52,8 @@ const FONT_SANS: &str = "sets the theme's sans font, which crate text uses alrea
 const FONT_MONO: &str =
     "sets the theme's mono font, which egui code text (`TextStyle::Monospace`) uses already";
 const DEAD_BLEND: &str = "`background-blend-mode` without a background image: the browser paints the plain colour (dead rule, conformance 2.8)";
+const CAPTION_BELOW: &str = "the crate puts the caption below the table";
+const ROW_CENTRED: &str = "cells are centred on the row's height";
 const CENTRE: &str = "dialog centring: egui centres the dialog window";
 const INHERIT_RADIUS: &str = "clips the content to the parent's radius; egui clips to a rectangle (accepted difference, as card's `overflow-hidden`)";
 
@@ -89,6 +91,8 @@ const IGNORE_EXACT: &[(&str, &str)] = &[
     ("whitespace-nowrap", BROWSER),
     ("w-fit", DEFAULT_SIZE),
     ("h-fit", DEFAULT_SIZE),
+    ("caption-bottom", CAPTION_BELOW),
+    ("align-middle", ROW_CENTRED),
     ("top-1/2", CENTRE),
     ("left-1/2", CENTRE),
 ];
@@ -448,6 +452,7 @@ pub fn utility(u: &str, pseudo: Option<Pseudo>) -> U {
         "border" => return px(&[BorderWidth], 1.0),
         "border-none" => return px(&[BorderWidth], 0.0),
         "border-t" => return px(&[BorderTopWidth], 1.0),
+        "border-b" => return px(&[BorderBottomWidth], 1.0),
         "border-l" => return px(&[BorderLeftWidth], 1.0),
         "ring" => return px(&[RingWidth], 1.0),
         "outline" => return px(&[OutlineWidth], 1.0),
@@ -493,6 +498,11 @@ pub fn utility(u: &str, pseudo: Option<Pseudo>) -> U {
         if let Ok(n) = v.parse::<f32>() {
             return px(&[BorderWidth], n);
         }
+        // A bottom line takes the box's colour; `border-b-<role>` stays
+        // unsupported.
+        if let Some(n) = v.strip_prefix("b-").and_then(|n| n.parse::<f32>().ok()) {
+            return px(&[BorderBottomWidth], n);
+        }
         for (side, field) in [("t-", BorderTopWidth), ("l-", BorderLeftWidth)] {
             if let Some(n) = v.strip_prefix(side).and_then(|n| n.parse::<f32>().ok()) {
                 return px(&[field], n);
@@ -508,7 +518,7 @@ pub fn utility(u: &str, pseudo: Option<Pseudo>) -> U {
             || v.starts_with("y-")
         {
             return U::Unsupported(
-                "single-side border other than border-t or border-l (underline-style inputs)",
+                "single-side border other than a border-t, -l or -b width, or a border-t or -l colour",
             );
         }
         return role(v).map_or(U::Unsupported("border-* value"), |(r, a)| {
@@ -622,6 +632,15 @@ fn motion(u: &str) -> Option<U> {
     match u {
         "animate-in" => return set(AnimateIn, Value::Bool(true)),
         "animate-out" => return set(AnimateOut, Value::Bool(true)),
+        // Tailwind 4: `--animate-pulse: pulse 2s cubic-bezier(0.4, 0, 0.6, 1)
+        // infinite`, opacity 1 to 0.5 and back. The curve is no `ease-*`
+        // one: it belongs to `animate_pulse` itself.
+        "animate-pulse" => {
+            return Some(U::Set(vec![
+                (AnimatePulse, Value::Bool(true)),
+                (Duration, Value::Factor(2.0)),
+            ]))
+        }
         // Tailwind 4: `--animate-spin: spin 1s linear infinite`, one turn a
         // second.
         "animate-spin" => {

@@ -195,10 +195,14 @@ pub const TRANSLATED: &[(&str, Meaning, Spec)] = &[
     ("data-[state=unchecked]", Is("UNCHECKED"), CLASS),
     ("not-data-checked", IsNot("CHECKED"), WHERE),
     ("aria-expanded", Is("EXPANDED"), CLASS),
+    // `&:has(*:is([aria-expanded="true"]))`: the table row's own flag stands
+    // for the expanded control in it.
+    ("has-aria-expanded", Is("EXPANDED"), CLASS),
     ("not-aria-[haspopup]", IsNot("HAS_POPUP"), CLASS),
     ("data-active", Is("SELECTED"), WHERE),
     ("data-[active=true]", Is("SELECTED"), CLASS),
     ("data-selected", Is("SELECTED"), CLASS),
+    ("data-[state=selected]", Is("SELECTED"), CLASS),
     ("not-data-selected", IsNot("SELECTED"), CLASS),
     ("data-placeholder", Is("PLACEHOLDER"), CLASS),
     // `&::placeholder`: a pseudo-element.
@@ -398,6 +402,8 @@ pub const IGNORED: &[(&str, &str)] = &[
         "a hidden native `<select>` after a select trigger; the crate renders none, so the trigger is the group's last child (`LAST`)",
     ),
     ("rtl", "right-to-left layout; the crate lays out left to right"),
+    ("[&_tr]", "the row's own `border-b` draws the line"),
+    ("[&:has([role=checkbox])]", "`Column::checkbox()` drops the padding"),
     ("[&_svg]", crate::utility::SVG_CHILD),
     ("has-data-[slot=card-action]", "card header grid template; the crate lays out the header itself"),
     ("has-data-[slot=card-description]", "card header grid template; the crate lays out the header itself"),
@@ -806,6 +812,14 @@ pub const CHILD_TARGETS: &[(&str, Option<&str>, &[&str], Spec)] = &[
         &["LAST"],
         TWO_CLASSES,
     ),
+    // A table's rows: the body's last one and the footer's (with `last:`).
+    (
+        "[&_tr:last-child]",
+        Some("table-row"),
+        &["LAST"],
+        CLASS_ELEMENT,
+    ),
+    ("[&>tr]", Some("table-row"), &[], ELEMENT),
     ("[&>input]", Some("input"), &[], ELEMENT),
     (
         "[&>input:focus-visible]",
