@@ -10,6 +10,8 @@ are recorded here. The format is based on
 
 ### Changed
 
+- Tables built with `egui_extras` now look like shadcn's Table: no stripes, a line under the header and between the rows, shadcn's hover and selected row colours and wider cell padding. `egui_extras` still draws the text of a selected row in the focus ring colour.
+
 ### Fixed
 
 ## 0.12.0 - 2026-12-25
