@@ -47,7 +47,7 @@ row's identity, chosen by the app; **window** = the rows the client holds;
 
 - Memory or frame time that grows with the row count.
 - A scroll bar that shows the place within the loaded rows only.
-- A visible row that moves because rows changed above it.
+- A visible row that jumps because rows changed above it.
 - A request storm: one per frame, or for rows the user only flew past.
 - An API that fits one protocol and no plain `offset`/`limit` endpoint.
 
@@ -94,8 +94,9 @@ Table::new()
 ```
 
 - `Table` is a handle component (rules, Handle). `show` returns
-  `InnerResponse<R>`. Setters: `columns`, `caption`, `variant`, `id_salt`, `height`, `row_height`.
-  `row_height` is a new host setter and needs the maintainer's approval (3.3).
+  `InnerResponse<R>`. Setters: `columns`, `caption`, `variant`, `id_salt`, `height`,
+  `row_height`, `scroll_to_row`. The last two are new host setters (3.3) and need the
+  maintainer's approval, because that list is closed.
 - `Column`: `auto()`, `exact(f32)`, `remainder()`, `checkbox()` (drops the right
   padding, upstream's `[&:has([role=checkbox])]:pr-0`) and `.align(Align)`, which
   holds for the head, the cells and the footer.
@@ -122,7 +123,9 @@ Table::new()
 - The row fill (hover `muted/50`, selected `muted`, expanded `muted/50`) fades with the
   recipe's `transition-colors`. The last body row has no line below it.
 - Generator: `table.rs table: cn-table-container cn-table cn-table-header cn-table-body cn-table-footer cn-table-row cn-table-head cn-table-cell cn-table-caption`
-  in `markers.txt`. New to it: `has-aria-expanded:`, `data-[state=selected]:`, `[&_tr]:`, `[&_tr:last-child]:`, `[&>tr]:last:`.
+  in `markers.txt`. New to it: `has-aria-expanded:`, `data-[state=selected]:`, `[&_tr]:`,
+  `[&_tr:last-child]:`, `[&>tr]:last:`; `[&:has([role=checkbox])]:` is ignored with
+  the reason `Column::checkbox()`. A `cn-skeleton` line serves the placeholders (4.3).
 - AccessKit roles table, row, column header and cell, with the true row count
   and row index also in a windowed body.
 
@@ -140,23 +143,31 @@ t.rows(self.log.len(), |row, i| {
   `Table::row_height` for rows with taller widgets. Taller content is clipped and
   fails a `debug_assert!`. Reason: upstream's cells do not wrap, so equal rows are
   the normal case, and the total height is then exact without measuring.
+- The closure returns any `R`, so it may end in `row.show(..)`.
 - The body takes the height the `Ui` has, or `Table::height`, and shrinks to its rows
-  when they fit. Header and footer stay in place while the rows scroll
-  **(call: upstream scrolls them away; in a long table that hides the column
-  names)**.
+  when they fit. In a `Ui` without a finite height (inside a vertical scroll
+  area) `Table::height` is required: a `debug_assert!` says so, and a release build
+  takes the window's height.
+- Header and footer stay in place while the rows scroll **(call: upstream
+  scrolls them away; in a long table that hides the column names)**. They
+  share only the sideways scroll with the rows.
 - The vertical position is `(index: u64, offset: f32)`, not one `f32` distance: at
-  1'000'000 rows of 37 points an `f32` is off by up to 2 points. So the body does
-  not scroll in `egui::ScrollArea`; it shares bars, keys, wheel, touch and focus
-  behaviour with the crate `ScrollArea` through code extracted from it, which
-  changes no behaviour and no snapshot there.
+  1'000'000 rows of 37 points an `f32` is off by up to 2 points. The crate
+  `ScrollArea` still does the scrolling (wheel, touch, fling, keys, focus), over a
+  short stretch of virtual content around the current index; after each pass the
+  body moves that stretch along. The bar is drawn from the true position. The
+  hook this needs in `ScrollArea` changes no behaviour and no snapshot there.
+- A windowed body is always a Tab stop, also when its rows hold widgets.
+  Otherwise it would gain and lose the focus as rows arrive.
 - The vertical bar sits at the table's visible right edge, whatever the
   sideways scroll.
 - Auto widths come from the drawn rows and only grow while scrolling, so
   columns do not shift back and forth. A change of the columns, a store reset
   or a new theme measures again.
-- The row that holds the focus stays drawn when it is scrolled away, so the
-  focus is not lost.
-- `Table::scroll_to_row(index, Option<Align>)`, as `egui_extras`.
+- The row that holds the focus stays laid out when it is scrolled away, so the
+  focus is not lost. It is one row beside the drawn ones.
+- `Table::scroll_to_row(index, Option<Align>)`, as `egui_extras`, for `rows` only;
+  with `remote_rows` the store owns the position (`debug_assert!`).
 
 ## 4. RemoteRows
 
@@ -168,9 +179,10 @@ struct App { invoices: RemoteRows<Invoice>, conn: Connection }
 // Each frame: what the network brought.
 for message in self.conn.received() {
     match message {
-        Message::Answer(id, page) => { self.invoices.answer(id, page.into()); }
-        Message::Failed(id, why) => self.invoices.fail(id, RowFailure::Retry(why)),
-        Message::Changed(change) => self.invoices.changed(change.into()),
+        Message::Answer(request, page) => { self.invoices.answer(request, page.into()); }
+        Message::Failed(request, why) => self.invoices.fail(request, RowFailure::Retry(why)),
+        Message::Changed(list, change) => self.invoices.changed(list, change.into()),
+        Message::Closed(list, why) => self.invoices.closed(list, why),
         Message::Reconnected => self.invoices.reopen(),
     }
 }
@@ -178,7 +190,8 @@ for message in self.conn.received() {
 Table::new().columns(columns).show(ui, |t| {
     t.header(|r| { r.head("Invoice"); r.head("Amount"); });
     t.remote_rows(&mut self.invoices, |row, inv| {
-        row.show(|r| { r.text(&inv.id); r.text(&inv.amount); })
+        row.selected(self.picked.contains(inv.key))
+            .show(|r| { r.text(&inv.id); r.text(&inv.amount); })
     });
 });
 
@@ -187,83 +200,118 @@ for request in self.invoices.take_requests() {
 }
 ```
 
+The closure gets a `RemoteRow` with `index` and `key` that derefs to the app's row.
 The app calls `ctx.request_repaint()` from its network thread when a message
-arrives; the docs say so.
+arrives; the docs say so. The store's own timers (4.3) wake the app by
+`request_repaint_after`; while nothing is due, nothing repaints.
 
 ### 4.2 Types
 
 | Type | Content |
 |---|---|
 | `RemoteRows<T, K = String>` | The store. `K: Clone + Eq + Hash`. |
-| `RowRequest<K>` | `id: RequestId`, `kind: Open or Move`, `anchor: RowAnchor<K>`, `before: usize`, `after: usize` |
-| `RowAnchor<K>` | `First`, `Last`, `Index(u64)`, `Key(K)` |
-| `RowWindow<T, K>` | `count: u64`, `first: u64`, `anchor: u64`, `rows: Vec<(K, T)>`; the rows are contiguous from `first` |
+| `RowRequest<K>` | `list: ListId`, `id: RequestId`, `kind: Open or Move`, `anchor: RowAnchor<K>`, `before: usize`, `after: usize` |
+| `RowAnchor<K>` | `Index(u64)` or `Key { key: K, index: Option<u64> }` |
+| `RowWindow<T, K>` | `count: u64`, `first: u64`, `anchor: Option<u64>`, `rows: Vec<(K, T)>`; the rows are contiguous from `first` |
 | `RowChange<T, K>` | `count: u64`, `stale_from: Option<u64>`, `rows: Vec<(u64, K, T)>` |
 | `RowFailure` | `Retry(String)`, `Final(String)` |
 
-- `Open` starts a list (first use, `reset`, `reopen`); `Move` reads on in it. A backend
-  with a server-side list handle needs the difference; an `offset`/`limit` endpoint
-  ignores it.
-- `Key` anchors are sent only after `RemoteRows::new().anchor_by_key(true)`. Without
-  it the store asks by index only, which every `offset`/`limit` endpoint can answer:
-  `RowWindow::from_offset(count, offset, rows)` fills `anchor`.
-- Methods: `answer`, `fail`, `changed`, `reset`, `reopen`, `take_requests`, `scroll_to(RowAnchor)`, `count() -> Option<u64>`, `get(index)`, `update(&key, |row| ..)`, `is_loading`, `error`, `new_above`.
-- `answer` returns `false` when a later `reset` or `reopen` overtook the request, so the app
-  can close the list that request opened.
+- A **list** is one opened query. `Open` starts it (first use, `reset`, `reopen`) and
+  gives it a new `ListId`; `Move` reads on in it. A backend with a server-side list
+  handle maps the handle to the `ListId`; an offset endpoint ignores both.
+- A request asks for the anchor row, `before` rows before it and `after` rows after
+  it. For an `Index` anchor `request.offset()` and `request.limit()` give the numbers
+  for an `offset`/`limit` endpoint, and `RowWindow::from_offset(count, offset, rows)`
+  builds the answer.
+- `Key` anchors are sent only after `RemoteRows::new().anchor_by_key(true)`. The
+  answer then sets `anchor` to the index of the key's row. When that row is gone,
+  the server takes its place in the sort order if it can tell it from the key,
+  else `index`.
+- There is no «last» anchor: `scroll_to_last` asks for the last index, once the
+  count is known.
+- Methods: `answer`, `fail`, `changed`, `closed`, `reset`, `reopen`, `take_requests`,
+  `scroll_to_first`, `scroll_to_last`, `scroll_to_index`, `scroll_to_key` (needs
+  `anchor_by_key`, `debug_assert!`), `count() -> Option<u64>`, `get(index)`,
+  `update(&key, |row| ..)`, `is_loading`, `error`, `new_above`, `page_size(usize)`.
+- `answer` returns `false` when a later `reset` or `reopen` overtook the request, so the
+  app can close the list that request opened.
 
 ### 4.3 Rules
 
-1. **Window.** One request covers at most 100 rows before and 100 after the
-   first visible row. Rows farther than 100 from the drawn rows are dropped.
-   So the store holds at most 200 rows plus the drawn ones.
-   `RemoteRows::max_request(usize)` changes the 100.
-2. **When it asks.** Only for missing rows near the screen, at most one request
-   under way. While the user scrolls faster than two screens per second it
-   asks nothing; it asks 150 ms after the speed drops **(call: numbers to be
-   tuned in the gallery demo)**.
-3. **Short answers.** A server may send fewer rows than asked. The store asks for
-   the rest, nearest to the screen first. An answer with none of the missing
-   rows counts as a failure, so it cannot loop.
-4. **Failures.** `Retry` asks again after 1, 2, 4, up to 30 seconds. `Final` asks no more
-   until `reset` or `reopen`. `error()` gives the text; the app shows it.
-5. **Old answers.** An answer to a request the store no longer waits for changes
-   nothing.
-6. **Changes.** From `stale_from` on, rows may have moved: the store keeps showing
-   them until the new rows arrive, and asks again at the first visible row, by
-   key when it may. The first visible row then keeps its place on the screen,
-   also when its index changed. When its row is gone, the row now in its
-   place takes over.
-7. **At the top.** New rows above the first row also do not move the screen;
-   `new_above()` counts them, and the app can show a button that calls
-   `scroll_to(First)` (section 7, question 1).
-8. **Reconnect.** `reopen` keeps the rows on the screen and opens again at the first
-   visible one. `reset` (another query, sort or filter) drops all rows and starts
-   at the top.
-9. **Missing rows** show as placeholders: a bar per cell in the look of upstream's
-   Skeleton (`cn-skeleton` recipe, without its pulse; Skeleton itself is not part
-   of this work). The row closure runs only for rows that are there.
-10. **Before the first answer** the count is unknown: the body shows placeholders for
-    the height it has, and no vertical bar.
-11. An empty list (`count() == Some(0)`) shows what the app draws, for example one
+1. **What it holds.** One contiguous range around the drawn rows, plus the row
+   that holds the focus. Rows farther than `page_size` (default 100, at least the
+   rows on the screen) from the drawn rows are dropped. So the store holds at most
+   2 x 100 rows, the drawn ones and one more.
+2. **When it asks.** When a drawn row is missing or stale, or when fewer than a
+   quarter of `page_size` rows are loaded before or after the screen and the list
+   has more. One request then fills one gap, the nearest to the screen, up to
+   `page_size` rows beyond the screen. At most one request is under way, so slow
+   scrolling costs one request per some 75 rows.
+3. **Fast scrolling.** Above two screens per second it asks nothing; it asks 150 ms
+   after the speed drops **(call: numbers to be tuned in the gallery demo)**.
+4. **Answers.** The store takes `count` first and moves the position into the list
+   if the list is now shorter. Fewer rows than asked are fine: it asks for the
+   rest. Only an answer that gives no row of the range asked for, although that
+   range, cut to `count`, is not empty, counts as a failure, so it cannot loop. An
+   answer for a place the user has left is no failure.
+5. **Failures.** `Retry` asks again after 1, 2, 4, up to 30 seconds. No answer
+   within 30 seconds counts as `Retry`. `Final` and `closed` stop all requests until
+   `reset` or `reopen`. `error()` gives the text; the app shows it.
+6. **Late messages.** An answer to a request the store no longer waits for, and a
+   change or a close of a list that is not the current one, do nothing.
+7. **Changes.** From `stale_from` on, rows may have moved: the store keeps showing
+   them and asks again, at most every 250 ms, however many changes come. A
+   change that arrives while a request is under way leaves the rows of that
+   answer stale, so they show and are read once more. The app therefore need
+   not keep answers and changes in order.
+8. **No jump.** After a change the store asks at the first visible row, and that
+   row keeps its place on the screen although its index changed. With
+   `anchor_by_key` this holds always; when the row is gone, the row now in its
+   place takes over. With index anchors it holds while the row is still inside
+   the answer, so up to about 100 rows inserted above between two answers;
+   beyond that the table stays at its index. The docs say so.
+9. **New rows at the top.** When the table stands at its first row, new rows are
+   added out of sight and the table glides to them within 0.5 s, so the user
+   sees the movement. Rows that arrive meanwhile join in. Any input of the user
+   ends the glide; under reduced motion the table goes there at once. Away
+   from the top, or with the focus in a row, nothing moves and `new_above()`
+   counts the new rows until the user reaches them, for a button of the app
+   that calls `scroll_to_first`. With index anchors the number is the growth of
+   `count`, an estimate.
+10. **Reconnect.** `reopen` keeps the rows on the screen and opens again at the first
+    visible one. `reset` (another query, sort or filter) drops all rows and starts
+    at the top.
+11. **Row identity.** The ids of the widgets in a row come from its key, never from
+    its index: the focus stays with the record when rows move. The focused row
+    keeps its data until the focus leaves it.
+12. **Missing rows** show as placeholders: a bar per cell in the look of upstream's
+    Skeleton (`cn-skeleton` recipe) with its pulse, which stands still under reduced
+    motion. A public Skeleton component is not part of this work. The row
+    closure runs only for rows that are there.
+13. **Before the first answer** the count is unknown: the body shows placeholders
+    for the height it has, and no vertical bar.
+14. An empty list (`count() == Some(0)`) shows what the app draws, for example one
     `cell_span` row «No results.», as upstream's demo.
 
-The store has no clock of its own and no egui type in its API: `remote_rows` hands
-it the time and the visible rows. So it is tested without a `Ui`.
+The store has no egui type in its API and no clock: `remote_rows` hands it the time
+and the visible rows and gets back when to wake. So it is tested without a `Ui`.
 
 ## 5. egui_extras tables
 
 `Theme` sets `Visuals::table`: `striped: false`; header and row lines from the border
 role at the style's width; hover `muted/50`; selected `muted`; no column lines; the
-cell margin from the style's cell padding. A test renders one `TableBuilder` table.
+cell margin from the style's cell padding. The code that keeps hairlines sharp
+per window scale (`set_hairline`) covers these lines too. A test renders one `TableBuilder` table.
 Limit, for the docs: `egui_extras` paints the text of a selected row in the
-selection's stroke colour, which the theme shares with other widgets.
+selection's stroke colour, which the theme shares with other widgets, and it
+shows the hover fill only in a table with `TableBuilder::sense`.
 
 ## 6. Work
 
 One branch and one pull request, in three steps that each pass the gates:
 
 1. Generator, static Table, theme values for `egui_extras`.
-2. Shared scroll code extracted from `ScrollArea`; `rows`.
+2. The `ScrollArea` hook of 3.3; `rows`.
 3. `RemoteRows`, `remote_rows`, a gallery page with a simulated slow server (latency,
    failures, live inserts, 1'000'000 rows; no network), a build-ui recipe for a
    remote table, the component map, CHANGES.
@@ -275,18 +323,27 @@ Tests:
   mode.
 - Column widths against widths taken from a browser for the demo table.
 - Store unit tests, one or more per rule of 4.3.
-- A random test: a fake server that inserts, deletes, delays, cuts and fails;
-  after it settles, the drawn rows equal the server's, and the first visible
-  row never moved except by the user.
+- A random test: a fake server that inserts, deletes, delays, reorders, cuts,
+  drops and fails; after it settles, the drawn rows equal the server's. With key
+  anchors the first visible row never moved except by the user or the glide;
+  with index anchors the same holds within the limit of rule 8.
+- Request counts: a slow scroll over 1'000 rows, a fling over the whole list and
+  100 changes per second each stay below a number written in the test.
 - Scale: 1'000'000 rows, end to end; drawn rows at most the screen plus three,
   held rows within rule 1, rows placed to within 0.1 point at the end.
 - Interaction: wheel, thumb, keys, Tab past the last drawn row, focus kept
   over a scroll, wheel passed to the parent at the ends.
 - `ScrollArea` tests and snapshots unchanged.
 
-## 7. Questions for the maintainer
+## 7. For the maintainer to confirm
 
-1. New rows while the table stands at its top: keep still and count
-   (`new_above`, recommended for this version), or glide to them?
-2. `Table::row_height` as a new host setter?
-3. Header and footer fixed in a windowed body?
+1. The glide at the top (4.3 rule 9).
+2. The new host setters `Table::row_height` and `Table::scroll_to_row`.
+3. Header and footer fixed in a windowed body, unlike upstream (3.3).
+
+## 8. Reviews
+
+A builder's check and a pushback review ran on the first draft (2026-12-26).
+Their findings on list identity, late changes, valid answers taken for
+failures, timers, request triggers, row identity, the no-jump limit of index
+anchors and the scroll code are worked into sections 3 to 6.
