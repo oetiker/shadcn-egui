@@ -1,7 +1,7 @@
 # Table with remote rows (design)
 
 Date: 2026-12-26
-Status: draft, for the maintainer's approval
+Status: approved by the maintainer on 2026-12-26, the points of section 7 included
 Branch: `feat/table`
 
 Binding: the API rules (`2026-10-18-api-rules.md`), the conformance rules
@@ -101,14 +101,15 @@ Table::new()
 - `Table` is a handle component (rules, Handle). `show` returns
   `InnerResponse<R>`. Setters: `columns`, `caption`, `variant`, `id_salt`, `height`,
   `row_height`, `scroll_to_row`. The last two are new host setters (3.3) and need the
-  maintainer's approval, because that list is closed.
+  maintainer's approval, because that list is closed (given 2026-12-26).
 - `Column`: `auto()`, `exact(f32)`, `remainder()`, `checkbox()` (drops the right
   padding, upstream's `[&:has([role=checkbox])]:pr-0`) and `.align(Align)`, which
   holds for the head, the cells and the footer.
 - Parts in source order: header, rows, footer; out of order fails a
   `debug_assert!`, as does a row whose cells do not add up to the columns.
 - A row is a builder: `.selected(bool)`, `.expanded(bool)`, `.sense(Sense)`, `.show(..)`.
-  `show` returns the row's `Response`, so an app opens a detail view on a click.
+  `show` returns an `InnerResponse<R>` whose `response` is the row's, so an app opens
+  a detail view on a click.
   A row with a click sense is a Tab stop and acts on Enter **(call: a row that
   only a mouse can open is not accessible)**.
 - Cells: `text(impl Into<WidgetText>)`, `cell(|ui| ..)`, `cell_span(n, |ui| ..)`. Text does not
@@ -150,7 +151,7 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
 });
 ```
 
-- `rows_by_key` takes a count, a key per index (`K: Clone + Eq + Hash`) and the row
+- `rows_by_key` takes a count, a key per index (`K: Clone + Eq + Hash + Send + Sync + 'static`) and the row
   closure, so any container serves (a `VecDeque` log). The first visible row keeps
   its place when entries come or go above it, the focus stays with its entry,
   and at the top new entries glide in: rules 8, 9 and 11 of 4.3 without a store.
@@ -187,7 +188,7 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
   covers in one pass (40'000 points, section 9).
 - Every cell has an id made from its row and its column, never from a call
   counter, so a hidden cell or a row that goes does not rename other widgets.
-- A windowed body is always a Tab stop, also when its rows hold widgets.
+- A windowed body whose rows overflow is always a Tab stop, also when they hold widgets.
   Otherwise it would gain and lose the focus as rows arrive.
 - The vertical bar sits at the table's visible right edge, whatever the
   sideways scroll.
@@ -227,7 +228,7 @@ Table::new()
         });
         // The rows as before.
     });
-TableColumnsMenu::new("Columns", &columns, &mut self.view).show(ui);
+ui.add(TableColumnsMenu::new("Columns", &columns, &mut self.view));
 ```
 
 - **Sort:** `.sort(SortState)` (`Unsorted`, `Ascending`, `Descending`) makes the head a ghost
@@ -250,7 +251,7 @@ TableColumnsMenu::new("Columns", &columns, &mut self.view).show(ui);
   land, or by the up and down buttons in the columns menu, which are the way for
   the keyboard. `Column::movable(false)` fixes a column.
 - **Columns menu:** `TableColumnsMenu` is an outline button that opens a `Popover` with
-  one checkbox per hideable column. Upstream uses a DropdownMenu, which the crate
+  one checkbox per hideable column. The last visible column cannot be hidden. Upstream uses a DropdownMenu, which the crate
   does not have yet.
 - Column widths are kept by column id, so a column keeps its width when it moves
   or comes back. `.view` needs an id on every column (`debug_assert!`).
@@ -450,7 +451,7 @@ Tests:
   over a scroll, a focus scroll while the stretch moves, Home and End, wheel passed to the parent at the ends.
 - `ScrollArea` tests and snapshots unchanged.
 
-## 7. For the maintainer to confirm
+## 7. Confirmed by the maintainer (2026-12-26)
 
 1. The glide at the top (4.3 rule 9).
 2. The new host setters `Table::row_height` and `Table::scroll_to_row`.
