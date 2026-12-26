@@ -163,7 +163,7 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
   One windowed body per table, not mixed with `row()` (`debug_assert!`), except
   that `row()` may stand in for a windowed body without rows («No results.»).
 - All rows have one height: a line of text plus the cell padding, or
-  `Table::row_height` for rows with taller widgets. Taller content is clipped and
+  `Table::row_height` for rows with taller widgets, rounded to whole device pixels. Taller content is clipped and
   fails a `debug_assert!`. Reason: upstream's cells do not wrap, so equal rows are
   the normal case, and the total height is then exact without measuring.
 - The closure returns any `R`, so it may end in `row.show(..)`.
@@ -184,7 +184,9 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
   the Tab stop below; and scroll targets (`scroll_to_me`, the focus scroll), which
   egui keeps as absolute offsets of the stretch. The stretch therefore moves
   only while no target is pending, and it is longer than the fastest fling
-  covers in one pass.
+  covers in one pass (40'000 points, section 9).
+- Every cell has an id made from its row and its column, never from a call
+  counter, so a hidden cell or a row that goes does not rename other widgets.
 - A windowed body is always a Tab stop, also when its rows hold widgets.
   Otherwise it would gain and lose the focus as rows arrive.
 - The vertical bar sits at the table's visible right edge, whatever the
@@ -253,9 +255,11 @@ TableColumnsMenu::new("Columns", &columns, &mut self.view).show(ui);
 - Column widths are kept by column id, so a column keeps its width when it moves
   or comes back. `.view` needs an id on every column (`debug_assert!`).
 - Tab follows the order on the screen, not the declared order. egui's own Tab
-  order is the order of the calls, so the table sets it for the cells of moved
-  columns from the ids of the previous pass **(to be proven first in step 4; the fallback is Tab in the declared
-  order, written in the docs)**.
+  order is the order of the calls, so before a row draws its cells it names its
+  focusable widgets of the previous pass to egui in screen order (proven in a
+  trial, section 9). Only a view with moved columns does this.
+- Hiding the column that holds the focus drops the focus, as a browser does when
+  the focused element is removed.
 - A `cell_span` covers its declared columns. It starts at the first visible one of
   them and covers those that stand together from there; it is left out only when
   all of them are hidden.
@@ -462,3 +466,25 @@ anchors and the scroll code are worked into sections 3 to 6. A second pushback
 review of the whole document (2026-12-26) gave 16 findings, all worked in: among
 them popups in a filter, pending scroll targets, shrinking lists, endless
 re-reading, short answers, `rows_by_key` with any container.
+
+## 9. Trials
+
+Two throwaway trials ran on 2026-12-26 on egui 0.38.1.
+
+**Tab order of moved columns: works**, with egui's public functions only. A row
+calls `Memory::interested_in_focus` for its widgets of the previous pass in screen
+order before the cells run, and once more for its last widget after them. A
+focus that lands on a widget which is gone moves on in the same direction.
+Entry and exit at both ends, rows that come and go, and frames with several
+passes were tested. Shift+Tab, and Tab into a row that was not drawn before, can
+take one pass more. Tab from the trigger of an open popup must still enter the
+popup: the row names nothing after a trigger whose popup is open.
+
+**`ScrollArea` over a stretch: works.** Rows sit within 0.02 points of their place
+at 1'000'000 rows; wheel, drag, fling, thumb, keys, focus scroll and rows inserted
+above cross a move of the stretch without a jump. egui keeps a pending scroll
+target private: the crate reads it from the `Debug` text of
+`egui::scroll_area::State`. If a later egui renames the field, a test fails, and a
+release build takes a target as pending, so the stretch then moves only at its
+end, where a running fling stops. No scroll goes to a wrong place.
+After a restart of the app a table opens at its top.
