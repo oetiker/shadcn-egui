@@ -193,8 +193,7 @@ impl<'a> Card<'a> {
 
         // A block fills the room left; where that is unbounded, the card
         // is laid out unbounded and takes its content's width.
-        let bounded = ui.available_width().is_finite();
-        let fill = layout::capped_width(ui, f32::INFINITY, side_l + side_r);
+        let (bounded, fill) = layout::block_width(ui, side_l + side_r);
         let outer_w = if bounded { fill } else { f32::INFINITY };
         let (origin, mut frame) = crate::layout::begin_item(ui);
         let back = ui.painter().add(Shape::Noop);

@@ -3,13 +3,17 @@
 mod common;
 
 use egui::{Align, Rect, Vec2};
+use shadcn_egui::components::alert::{Alert, AlertTitle};
 use shadcn_egui::components::badge::Badge;
+use shadcn_egui::components::button::Button;
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::progress::Progress;
+use shadcn_egui::components::select::Select;
 use shadcn_egui::components::slider::Slider;
 use shadcn_egui::components::table::{Column, Table, TableUi};
+use shadcn_egui::components::textarea::Textarea;
 use shadcn_egui::style::Style;
-use shadcn_egui::{Palette, Theme};
+use shadcn_egui::{layout, Palette, Theme};
 use std::time::Duration;
 
 const INVOICES: [[&str; 3]; 7] = [
@@ -640,6 +644,300 @@ fn a_field_in_place_of_a_text_gets_its_width() {
     pass(&ctx, Vec::new(), show(true));
     let (width, ..) = pass(&ctx, Vec::new(), show(true));
     assert_eq!(width, own);
+}
+
+/// What a cell shows: a name for messages, and the widget.
+type Shown = (&'static str, fn(&mut egui::Ui) -> f32);
+
+const BADGE: Shown = ("badge", |ui| ui.add(Badge::new("Paid")).rect.width());
+const LONG_BADGE: Shown = ("long badge", |ui| {
+    ui.add(Badge::new("Waiting for the bank's answer"))
+        .rect
+        .width()
+});
+const INPUT: Shown = ("input", |ui| {
+    ui.add(Input::new(&mut String::new())).rect.width()
+});
+const TEXTAREA: Shown = ("textarea", |ui| {
+    ui.add(Textarea::new(&mut String::new())).rect.width()
+});
+const SELECT: Shown = ("select", |ui| {
+    ui.add(Select::new(
+        "state",
+        &mut 0,
+        &["Paid", "Waiting for the bank"],
+    ))
+    .rect
+    .width()
+});
+const TWO_BUTTONS: Shown = ("row of two buttons", |ui| {
+    layout::row(ui, 8.0, |ui| {
+        let edit = ui.add(Button::new("Edit"));
+        edit.rect.union(ui.add(Button::new("Delete")).rect).width()
+    })
+});
+const PROGRESS: Shown = ("progress", |ui| ui.add(Progress::new(0.5)).rect.width());
+const BADGE_PROGRESS: Shown = ("badge and progress", |ui| {
+    ui.add(Badge::new("Paid"));
+    ui.add(Progress::new(0.5)).rect.width()
+});
+const LONG_BADGE_PROGRESS: Shown = ("long badge and progress", |ui| {
+    ui.add(Badge::new("Waiting for the bank's answer"));
+    ui.add(Progress::new(0.5)).rect.width()
+});
+const PROGRESS_BADGE: Shown = ("progress and badge", |ui| {
+    ui.add(Progress::new(0.5));
+    ui.add(Badge::new("50 %")).rect.width()
+});
+const ROW_PROGRESS_BADGE: Shown = ("row of progress and badge", |ui| {
+    layout::row(ui, 8.0, |ui| (PROGRESS_BADGE.1)(ui))
+});
+const STACK_PROGRESS_BADGE: Shown = ("stack of progress and badge", |ui| {
+    layout::vstack(ui, 4.0, |ui| {
+        ui.add(Progress::new(0.5));
+        ui.add(Badge::new("Waiting for the bank")).rect.width()
+    })
+});
+const STACK_INPUT: Shown = ("stack of an input", |ui| {
+    layout::vstack(ui, 4.0, |ui| (INPUT.1)(ui))
+});
+const TWO_INPUTS: Shown = ("two inputs", |ui| {
+    let field = |ui: &mut egui::Ui| ui.add(Input::new(&mut String::new()).max_width(90.0)).rect;
+    let from = field(ui);
+    from.union(field(ui)).width()
+});
+const WRAPPING_BUTTONS: Shown = ("wrapping row of two buttons", |ui| {
+    layout::wrap_row(ui, 8.0, |ui| {
+        let edit = ui.add(Button::new("Edit"));
+        edit.rect.union(ui.add(Button::new("Delete")).rect).width()
+    })
+});
+const SPACE_BETWEEN: Shown = ("space between", |ui| {
+    layout::space_between(
+        ui,
+        |ui| {
+            ui.add(Badge::new("Waiting"));
+        },
+        |ui| {
+            ui.add(Button::new("Delete"));
+        },
+    );
+    ui.min_rect().width()
+});
+const NARROWED_INPUT: Shown = ("input in a narrowed room", |ui| {
+    ui.set_max_width(100.0);
+    (INPUT.1)(ui)
+});
+const NARROWED_PROGRESS: Shown = ("progress in a narrowed room", |ui| {
+    ui.set_max_width(100.0);
+    (PROGRESS.1)(ui)
+});
+const COLUMNS: Shown = ("ui.columns", |ui| {
+    ui.columns(2, |ui| {
+        ui[0].label("A");
+        ui[1].label("B");
+    });
+    ui.min_rect().width()
+});
+const RIGHT_TO_LEFT: Shown = ("right to left", |ui| {
+    let layout = egui::Layout::right_to_left(Align::Center);
+    ui.with_layout(layout, |ui| {
+        let delete = ui.add(Button::new("Delete"));
+        delete.rect.union(ui.add(Button::new("Edit")).rect).width()
+    })
+    .inner
+});
+const PROGRESS_BAR: Shown = ("egui progress bar", |ui| {
+    ui.add(egui::ProgressBar::new(0.5)).rect.width()
+});
+const FIELD_BADGE: Shown = ("egui field and badge", |ui| {
+    let mut text = String::new();
+    ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
+    ui.add(Badge::new("Paid")).rect.width()
+});
+const ALERT: Shown = ("alert", |ui| {
+    let alert = Alert::new().show(ui, |ui| {
+        ui.add(AlertTitle::new("The bank is closed"));
+    });
+    alert.response.rect.width()
+});
+
+/// Every content above.
+const CONTENTS: [Shown; 24] = [
+    WRAPPING_BUTTONS,
+    SPACE_BETWEEN,
+    BADGE,
+    LONG_BADGE,
+    INPUT,
+    TEXTAREA,
+    SELECT,
+    TWO_BUTTONS,
+    PROGRESS,
+    BADGE_PROGRESS,
+    LONG_BADGE_PROGRESS,
+    PROGRESS_BADGE,
+    ROW_PROGRESS_BADGE,
+    STACK_PROGRESS_BADGE,
+    STACK_INPUT,
+    TWO_INPUTS,
+    NARROWED_INPUT,
+    NARROWED_PROGRESS,
+    COLUMNS,
+    RIGHT_TO_LEFT,
+    PROGRESS_BAR,
+    FIELD_BADGE,
+    ALERT,
+    ("nothing", |_| 0.0),
+];
+
+/// The rooms and the alignments a content is tried in: a table wider than
+/// its room, and one with room left.
+fn places() -> impl Iterator<Item = (f32, Column)> {
+    [120.0, 640.0].into_iter().flat_map(|room| {
+        [Align::Min, Align::Max].map(move |align| (room, Column::auto().align(align)))
+    })
+}
+
+fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1)
+}
+
+/// A cell whose widget is replaced by another looks as in a new table: in
+/// the frame of the change, a few contents in the one after it.
+#[test]
+fn a_widget_in_place_of_another_gets_its_width() {
+    let mut wrong = Vec::new();
+    for (from, to) in [
+        (BADGE, INPUT),
+        (BADGE, TEXTAREA),
+        (BADGE, SELECT),
+        (BADGE, TWO_BUTTONS),
+        (BADGE, LONG_BADGE),
+        (BADGE, PROGRESS),
+        (BADGE, PROGRESS_BADGE),
+        (BADGE, ROW_PROGRESS_BADGE),
+        (BADGE, STACK_INPUT),
+        (BADGE, WRAPPING_BUTTONS),
+        (BADGE, SPACE_BETWEEN),
+        (BADGE, TWO_INPUTS),
+        (BADGE, NARROWED_INPUT),
+        (BADGE, NARROWED_PROGRESS),
+        (BADGE, STACK_PROGRESS_BADGE),
+        (BADGE, ALERT),
+        (PROGRESS, STACK_INPUT),
+        (PROGRESS, ALERT),
+        (INPUT, BADGE),
+        (INPUT, SELECT),
+        (LONG_BADGE, TWO_BUTTONS),
+        (PROGRESS, BADGE),
+        (PROGRESS, LONG_BADGE),
+        (PROGRESS, INPUT),
+        (PROGRESS, TEXTAREA),
+        (PROGRESS, SELECT),
+        (PROGRESS, TWO_BUTTONS),
+        (BADGE_PROGRESS, LONG_BADGE_PROGRESS),
+        (LONG_BADGE_PROGRESS, BADGE_PROGRESS),
+        (PROGRESS_BAR, LONG_BADGE),
+        (RIGHT_TO_LEFT, INPUT),
+    ] {
+        for (room, column) in places() {
+            let what = format!("{} to {} in {room}, {column:?}", from.0, to.0);
+            let new = context(Style::nova());
+            beside_texts(&new, room, column.clone(), to.1);
+            let new = beside_texts(&new, room, column.clone(), to.1);
+            let ctx = context(Style::nova());
+            for _ in 0..3 {
+                beside_texts(&ctx, room, column.clone(), from.1);
+            }
+            let changed = beside_texts(&ctx, room, column.clone(), to.1);
+            let later = beside_texts(&ctx, room, column.clone(), to.1);
+            // An egui widget does not tell that it no longer fills; what a
+            // container needs shows only in one more pass.
+            let late = [PROGRESS_BAR.0, RIGHT_TO_LEFT.0].contains(&from.0)
+                || [ALERT, STACK_PROGRESS_BADGE, NARROWED_INPUT]
+                    .iter()
+                    .any(|late| late.0 == to.0);
+            if !near(later, new) || !(late || near(changed, new)) {
+                wrong.push(format!("{what}: {changed:?}, {later:?}, new {new:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// egui's layouts that take the room they get give no width of their own:
+/// they fill the cell, and the column is never narrower than what they
+/// hold.
+#[test]
+fn an_egui_layout_that_fills_stays_in_its_cell() {
+    for from in [None, Some(BADGE), Some(LONG_BADGE), Some(INPUT)] {
+        for to in [COLUMNS, RIGHT_TO_LEFT, PROGRESS_BAR] {
+            for (room, column) in places() {
+                let ctx = context(Style::nova());
+                for from in from.iter().flat_map(|from| [from; 3]) {
+                    beside_texts(&ctx, room, column.clone(), from.1);
+                }
+                for _ in 0..2 {
+                    beside_texts(&ctx, room, column.clone(), to.1);
+                }
+                let [_, row, cell, width] = beside_texts(&ctx, room, column.clone(), to.1);
+                let what = format!("{from:?} to {} in {room}, {column:?}", to.0);
+                assert!(width <= cell - 16.0 + 0.1, "{what}: {width} in {cell}");
+                assert!(width > 30.0, "{what}: {width}");
+                assert!(row <= 640.0, "{what}: {row}");
+            }
+        }
+    }
+}
+
+/// No content keeps a table busy: from the second frame on each frame has
+/// one pass and asks for no repaint, also where a column of an exact width
+/// is too narrow for it.
+#[test]
+fn no_content_keeps_a_table_busy() {
+    let exact = |align| (640.0, Column::exact(60.0).align(align));
+    let places = || places().chain([Align::Min, Align::Max].map(exact));
+    let mut busy = Vec::new();
+    for content in CONTENTS {
+        for (room, column) in places() {
+            let ctx = context(Style::nova());
+            // A text field asks for repaints on its own.
+            let mut alone = |ui: &mut egui::Ui| content.1(ui);
+            for _ in 0..3 {
+                pass(&ctx, Vec::new(), &mut alone);
+            }
+            let (_, _, own_delay) = pass(&ctx, Vec::new(), &mut alone);
+            // The height of content that wraps shows with its width.
+            let wraps = [ALERT.0, WRAPPING_BUTTONS.0].contains(&content.0);
+            let settled = if wraps { 3 } else { 2 };
+            let mut show = |ui: &mut egui::Ui| {
+                ui.set_max_width(room);
+                Table::new()
+                    .columns([Column::auto(), column.clone(), Column::auto()])
+                    .show(ui, |t| {
+                        let row = t.row().show(|r| {
+                            r.text("INV001");
+                            r.cell(content.1);
+                            r.text("$250.00");
+                        });
+                        row.response.rect.width()
+                    })
+                    .inner
+            };
+            pass(&ctx, Vec::new(), &mut show);
+            for frame in 2..6 {
+                let (_, passes, delay) = pass(&ctx, Vec::new(), &mut show);
+                if frame >= settled && (passes != 1 || delay < own_delay) {
+                    let name = content.0;
+                    let cause = ctx.repaint_causes();
+                    busy.push(format!(
+                        "{name} in {room}, {column:?}, frame {frame}: {passes} {delay:?} {cause:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(busy.is_empty(), "{busy:#?}");
 }
 
 /// A popup opens where it stays: its first pass, which measures it, gives

@@ -513,7 +513,13 @@ pub fn wrap_row<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
         let pass = ui
             .data_mut(|d| d.remove_temp::<WrapLines>(key))
             .unwrap_or_default();
-        (inner, items.finish(ui, true), pass.started)
+        let lines = items.finish(ui, true);
+        if lines.len() > 1 {
+            let items: usize = lines.iter().map(|l| l.items).sum();
+            let widths: f32 = lines.iter().map(|l| l.widths).sum();
+            note_row_content(ui, widths + gap * (items - 1) as f32, 0.0);
+        }
+        (inner, lines, pass.started)
     });
     let measured: Vec<f32> = lines.iter().map(|l| l.height).collect();
     let changed = stored.as_ref().is_none_or(|old| {
@@ -712,6 +718,7 @@ fn overflow_row<R>(
     wrap: Option<WrapContext>,
     add: impl FnOnce(&Ui, &mut Ui) -> R,
 ) -> R {
+    let asks = in_asking_cell(ui);
     ui.allocate_ui_with_layout(size, layout, |room| {
         let max = room.max_rect();
         let mut builder = row_builder(max, layout);
@@ -719,8 +726,17 @@ fn overflow_row<R>(
             let info = builder.ui_stack_info.clone();
             builder = builder.ui_stack_info(context::inherited_info(info, wrap));
         }
+        if asks {
+            builder = cell_builder(builder, false);
+        }
         let mut row = room.new_child(builder);
-        let inner = add(room, &mut row);
+        let (inner, asks) = if asks {
+            let ctx = room.ctx().clone();
+            let (inner, asks) = collect_asks(&ctx, || add(room, &mut row));
+            (inner, Some(asks))
+        } else {
+            (add(room, &mut row), None)
+        };
         // Dropping the row registers its `min_rect`.
         let used = row.min_rect();
         drop(row);
@@ -732,10 +748,17 @@ fn overflow_row<R>(
                 v.clamp(max.left(), max.right())
             }
         };
-        room.advance_cursor_after_rect(egui::Rect::from_x_y_ranges(
-            x(used.left())..=x(used.right()),
-            used.y_range(),
-        ));
+        let taken = egui::Rect::from_x_y_ranges(x(used.left())..=x(used.right()), used.y_range());
+        if let Some(asks) = asks {
+            // A cell sees the row as one widget, which would be as wide as
+            // its items on one line.
+            let (content, shrunk) = asks.content.unwrap_or((used.width(), 0.0));
+            let wanted = content + asks.beside + shrunk.max(asks.stacked.unwrap_or(0.0));
+            let spreads = used.width() > content + ROW_HEIGHT_EPSILON;
+            let fills = spreads || (asks.fills && !asks.loose);
+            note_ask(room, taken.width(), wanted, fills, false);
+        }
+        room.advance_cursor_after_rect(taken);
         inner
     })
     .inner
@@ -1124,6 +1147,8 @@ pub(crate) fn shrink_stacks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> (R, f32
         .data_mut(|d| d.remove_temp::<Vec<FlexItem>>(flex_items_id(row)))
         .unwrap_or_default();
     let stacks: f32 = items.iter().map(|i| i.width).sum();
+    let shrunk = items.iter().map(|i| (i.basis - i.width).max(0.0));
+    note_row_content(ui, content, shrunk.filter(|w| w.is_finite()).sum());
     // A stack that filled the unbounded room (egui's `Separator`) took an
     // infinite width and pushed the rest of the row out of reach; its plan
     // gives it a finite one, and the next pass measures the rest.
@@ -1342,27 +1367,165 @@ fn flex_item<R>(
 /// request: the widget takes `content_min`, never NaN.
 #[must_use]
 pub fn capped_width(ui: &Ui, requested: f32, content_min: f32) -> f32 {
-    if requested == f32::INFINITY && ui.available_width() == f32::INFINITY {
-        set_fills(ui, true);
+    let width = fit_width(requested, room_width(ui), content_min);
+    let fills = requested == f32::INFINITY;
+    // What it takes in unbounded room.
+    let wanted = fit_width(requested, f32::INFINITY, content_min);
+    note_ask(ui, width, wanted, fills, false);
+    width
+}
+
+/// The width of a `w-full` container (an alert, a card, a field) with
+/// `content_min` as [`capped_width`] takes it, and whether its room is
+/// bounded. In unbounded room the container goes on to take its content's
+/// width, so a table's cell learns that width only there.
+pub(crate) fn block_width(ui: &Ui, content_min: f32) -> (bool, f32) {
+    let room = room_width(ui);
+    let width = fit_width(f32::INFINITY, room, content_min);
+    note_ask(ui, width, content_min.max(0.0), true, true);
+    (room.is_finite(), width)
+}
+
+/// The width a table's cell measures its content in. It is finite, because
+/// egui's `Ui::columns` computes NaN and a right-to-left layout no width
+/// from an infinite one. It is wider than any window, and small enough that
+/// f32 still tells 1/256 point apart there, less than the tables'
+/// tolerance of 0.01.
+pub(crate) const MEASURING_ROOM: f32 = 32_768.0; // behaviour-ok: stands for unbounded, see above
+
+/// The context on the `Ui` of a cell that measures its content in
+/// [`MEASURING_ROOM`].
+#[derive(Clone, Copy)]
+struct Measuring;
+
+/// The width `ui` has left; infinite in a cell that measures its content,
+/// where a crate widget takes its content's width.
+pub(crate) fn room_width(ui: &Ui) -> f32 {
+    let width = ui.available_width();
+    // A part of that room is unbounded too, as a column of `Ui::columns`.
+    let unbounded = MEASURING_ROOM / 4.0; // behaviour-ok: still wider than any window
+    if width >= unbounded && context::find::<Measuring>(ui).is_some() {
+        f32::INFINITY
+    } else {
+        width
     }
-    fit_width(requested, ui.available_width(), content_min)
 }
 
-/// Notes that a widget measured in unbounded room would fill a bounded one:
-/// there its rect, of its content minimum, no longer tells. A container
-/// that places its content by size (a table's cell) asks with
-/// [`take_fills`] after it measured.
-pub(crate) fn set_fills(ui: &Ui, fills: bool) {
-    ui.data_mut(|d| d.insert_temp(fills_id(), fills));
+/// What the crate widgets in a [`cell_builder`]'s `Ui` or in a crate row
+/// inside it asked for: how their widths would differ in unbounded room.
+/// Their rects do not tell, a widget caps itself to its room.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Asks {
+    /// Of the widgets side by side: the sum of the differences.
+    beside: f32,
+    /// Of the widgets in a vertical `Ui` inside: the largest difference.
+    stacked: Option<f32>,
+    /// A widget fills its room.
+    pub(crate) fills: bool,
+    /// One of them is a container ([`block_width`]) or shares a vertical
+    /// `Ui` with others: the difference is no more than a lower bound.
+    pub(crate) loose: bool,
+    /// A crate row's content without free space, and what the row took
+    /// from its shrinking items ([`shrink_stacks`]).
+    content: Option<(f32, f32)>,
 }
 
-/// Whether a widget noted [`set_fills`] since the last call.
-pub(crate) fn take_fills(ui: &Ui) -> bool {
-    ui.data_mut(|d| d.remove_temp(fills_id())).unwrap_or(false)
+impl Asks {
+    /// How much wider the content would be in unbounded room.
+    pub(crate) fn difference(&self) -> f32 {
+        self.beside + self.stacked.unwrap_or(0.0)
+    }
 }
 
-fn fills_id() -> egui::Id {
-    egui::Id::unique("shadcn_egui::layout::fills")
+/// The context on a `Ui` whose widgets' [`Asks`] are collected.
+#[derive(Clone, Copy)]
+struct AskScope;
+
+fn asks_id() -> egui::Id {
+    egui::Id::unique("shadcn_egui::layout::asks")
+}
+
+/// `builder` for the `Ui` of a table's cell, whose widgets' [`Asks`]
+/// [`collect_asks`] gives; `measuring` in [`MEASURING_ROOM`].
+pub(crate) fn cell_builder(mut builder: egui::UiBuilder, measuring: bool) -> egui::UiBuilder {
+    builder.ui_stack_info = context::inherited_info(builder.ui_stack_info, AskScope);
+    if measuring {
+        builder.ui_stack_info = context::inherited_info(builder.ui_stack_info, Measuring);
+    }
+    builder
+}
+
+/// Runs `add` and gives what the widgets in the [`AskScope`] it draws in
+/// asked for.
+pub(crate) fn collect_asks<R>(ctx: &egui::Context, add: impl FnOnce() -> R) -> (R, Asks) {
+    let outer = ctx.data_mut(|d| {
+        let outer = d.get_temp::<Asks>(asks_id());
+        d.insert_temp(asks_id(), Asks::default());
+        outer
+    });
+    let inner = add();
+    let asks = ctx.data_mut(|d| {
+        let asks = d.remove_temp::<Asks>(asks_id());
+        if let Some(outer) = outer {
+            d.insert_temp(asks_id(), outer);
+        }
+        asks
+    });
+    (inner, asks.unwrap_or_default())
+}
+
+/// Whether a table's cell is being drawn.
+fn in_asking_cell(ui: &Ui) -> bool {
+    ui.data(|d| d.get_temp::<Asks>(asks_id())).is_some()
+}
+
+/// Notes a widget of `width` in `ui` that would be `wanted` wide in
+/// unbounded room, whether it `fills` its room, and whether it is a
+/// `container`.
+fn note_ask(ui: &Ui, width: f32, wanted: f32, fills: bool, container: bool) {
+    if !(wanted - width).is_finite() || !in_asking_cell(ui) {
+        return;
+    }
+    // A widget wider than its room takes no more than that of its parent
+    // ([`allocate_overflowing`]).
+    let difference = if in_row(ui) {
+        wanted - width
+    } else {
+        wanted - width.min(room_width(ui).max(0.0))
+    };
+    let mut stacked = false;
+    let mut scoped = false;
+    for frame in ui.stack().iter() {
+        if context::on_frame::<AskScope>(frame).is_some() {
+            scoped = true;
+            break;
+        }
+        stacked |= !frame.layout_direction.is_horizontal();
+    }
+    // A popup's `Ui` is not in the cell that opens it.
+    if !scoped {
+        return;
+    }
+    ui.data_mut(|d| {
+        let asks = d.get_temp_mut_or_default::<Asks>(asks_id());
+        if stacked {
+            asks.stacked = Some(asks.stacked.map_or(difference, |s| s.max(difference)));
+        } else {
+            asks.beside += difference;
+        }
+        asks.fills |= fills;
+        asks.loose |= fills && (stacked || container);
+    });
+}
+
+/// Notes the `content` of the crate row `ui` without free space, and what
+/// the row took from its shrinking items.
+fn note_row_content(ui: &Ui, content: f32, shrunk: f32) {
+    if context::on_frame::<AskScope>(ui.stack()).is_some() && in_asking_cell(ui) {
+        ui.data_mut(|d| {
+            d.get_temp_mut_or_default::<Asks>(asks_id()).content = Some((content, shrunk));
+        });
+    }
 }
 
 /// [`capped_width`] for a floating overlay (dialog, popover): `requested`
@@ -1635,8 +1798,9 @@ pub(crate) fn end_aligned<R>(
 ) -> egui::InnerResponse<R> {
     let room = ui.available_rect_before_wrap();
     let stored = end_aligned_width(ui, id);
+    let bounded = room.right().is_finite() && room_width(ui).is_finite();
     let x = stored
-        .filter(|_| room.right().is_finite())
+        .filter(|_| bounded)
         .map_or(room.left(), |w| (room.right() - w).max(room.left()));
     let inner = ui.scope_builder(
         egui::UiBuilder::new()
@@ -1648,10 +1812,7 @@ pub(crate) fn end_aligned<R>(
         add,
     );
     let width = inner.response.rect.width();
-    if room.right().is_finite()
-        && may_store(ui, stored.is_some())
-        && stored.is_none_or(|w| !same_width(w, width))
-    {
+    if bounded && may_store(ui, stored.is_some()) && stored.is_none_or(|w| !same_width(w, width)) {
         ui.data_mut(|d| d.insert_temp(id, width));
         ui.ctx().request_discard(why);
     }
@@ -1684,7 +1845,7 @@ pub(crate) fn reverse_column<R>(
     let height = stored.unwrap_or(0.0);
     // Unbounded: the widest widget's width, kept as a fitting stack's.
     let fit_id = id.with("shadcn_egui::layout::reverse_column::fit");
-    let unbounded = !room.width().is_finite();
+    let unbounded = !room_width(ui).is_finite();
     let fit = unbounded.then(|| ui.data(|d| d.get_temp::<Intrinsic>(fit_id)));
     let store_fit = may_store(ui, fit.flatten().is_some());
     let mut known = fit.flatten().unwrap_or_default();

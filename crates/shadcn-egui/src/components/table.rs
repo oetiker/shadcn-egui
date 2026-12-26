@@ -13,6 +13,7 @@
 //! lines land on the same pixels.
 
 mod columns;
+mod content;
 mod row;
 
 pub use columns::Column;
@@ -25,6 +26,7 @@ use crate::layout;
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick_len, Prop, Recipe, State, Style};
 use crate::Theme;
+use content::Content;
 use egui::layers::ShapeIdx;
 use egui::{
     Align, Id, IdMap, IdSalt, InnerResponse, Layout, Rect, Sense, Shape, TextWrapMode, Ui,
@@ -221,9 +223,12 @@ impl Table {
             ))
             .layout(Layout::top_down(Align::Min));
         if measuring {
-            builder = builder.sizing_pass().invisible();
+            builder = builder.sizing_pass();
         }
         let mut frame = ui.new_child(builder);
+        if measuring {
+            hide(&mut frame);
+        }
         // The node the rows' nodes go in, made before them.
         ui.ctx().accesskit_node_builder(id, |_| {});
         let back = RecipeBox::reserve(&frame);
@@ -305,6 +310,13 @@ impl Table {
     }
 }
 
+/// Shows nothing of a measuring pass of `ui`. egui's `invisible` would also
+/// disable its widgets, and a field would fade in from its disabled look in
+/// the passes after.
+fn hide(ui: &mut Ui) {
+    ui.set_opacity(0.0); // behaviour-ok: not painted, not a design token
+}
+
 /// Where each column of `widths` begins, from the table's left edge.
 fn left_edges(widths: &[f32]) -> Vec<f32> {
     let edge = |left: &mut f32, width: &f32| {
@@ -348,16 +360,6 @@ struct RowMemory {
     /// The content of each [`TableRowUi::cell`], by the column it starts
     /// in; text is measured before it is placed and needs no entry.
     cells: Vec<Option<Content>>,
-}
-
-/// What a cell's widgets measured.
-#[derive(Clone, Copy, Debug)]
-struct Content {
-    /// The size they need; what fills its room counts with its smallest
-    /// width.
-    size: Vec2,
-    /// They fill the room they get (upstream's `w-full`).
-    fills: bool,
 }
 
 /// What a table keeps from one pass to the next, under its id.

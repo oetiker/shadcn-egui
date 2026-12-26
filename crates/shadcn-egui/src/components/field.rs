@@ -522,7 +522,7 @@ fn grower_width(ui: &Ui, p: &Parent, natural: f32) -> Option<f32> {
     if !first {
         return None;
     }
-    let room = ui.available_width();
+    let room = layout::room_width(ui);
     if !room.is_finite() {
         return Some(natural);
     }
@@ -543,7 +543,7 @@ fn text_share(ui: &Ui, p: &Parent, natural: f32) -> Option<f32> {
         return Some(w);
     }
     let w = grower_width(ui, p, natural)?;
-    let w = if ui.available_width().is_finite() {
+    let w = if layout::room_width(ui).is_finite() {
         w / learned(ui, p.id).texts.max(1) as f32
     } else {
         w
@@ -1118,8 +1118,7 @@ impl Field {
         );
         let look = TextLook::resolve(ui, &root, st);
 
-        let bounded = ui.available_width().is_finite();
-        let outer_w = layout::capped_width(ui, f32::INFINITY, pad_l + pad_r);
+        let (bounded, outer_w) = layout::block_width(ui, pad_l + pad_r);
         let (origin, mut frame) = layout::begin_block(ui, outer_w);
         let column = Rect::from_min_max(
             egui::pos2(origin.x + pad_l, origin.y + pad_t),
@@ -1445,7 +1444,7 @@ impl Widget for FieldLabel {
                 .size()
                 .x;
             let grow = p.and_then(|p| grower_width(ui, &p, natural).map(|w| (p, w)));
-            let room = ui.available_width();
+            let room = layout::room_width(ui);
             let width = match grow {
                 Some((p, left)) if room.is_finite() => {
                     let longest = longest_word(ui, &look, &text);
@@ -1811,8 +1810,7 @@ fn column_container<R>(
     gap: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, Response, Children) {
-    let bounded = ui.available_width().is_finite();
-    let outer_w = layout::capped_width(ui, f32::INFINITY, 0.0);
+    let (bounded, outer_w) = layout::block_width(ui, 0.0);
     let (origin, mut frame) = layout::begin_block(ui, outer_w);
     let column = Rect::from_min_max(
         origin,
@@ -2082,8 +2080,7 @@ impl FieldChoiceCard {
         let card = CardCx { id, state: had };
         ui.data_mut(|d| d.remove_temp::<CardName>(id.with(CARD_NAME)));
         let inner = as_child(ui, false, |ui, _| {
-            let bounded = ui.available_width().is_finite();
-            let outer_w = layout::capped_width(ui, f32::INFINITY, border * 2.0);
+            let (bounded, outer_w) = layout::block_width(ui, border * 2.0);
             let (origin, mut frame) = layout::begin_block(ui, outer_w);
             let back = RecipeBox::reserve(&frame);
             let column = Rect::from_min_max(
