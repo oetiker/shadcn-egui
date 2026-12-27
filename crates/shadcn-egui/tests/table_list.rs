@@ -73,6 +73,8 @@ struct App {
     focus: Option<usize>,
     /// The table is in a page that scrolls.
     page: bool,
+    /// The table's `Ui` only finds out its size.
+    sizing: bool,
     passes: usize,
     page_offset: f32,
     out: Option<egui::FullOutput>,
@@ -99,6 +101,7 @@ impl App {
             go: None,
             focus: None,
             page: false,
+            sizing: false,
             passes: 0,
             page_offset: 0.0,
             out: None,
@@ -175,11 +178,15 @@ impl App {
                 focused: None,
             });
         };
-        let page = self.page;
+        let (page, sizing) = (self.page, self.sizing);
         let mut page_offset = 0.0;
         let out = ctx.run_ui(raw, |ui| {
-            let mut ui = ui
-                .new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room)));
+            let mut builder =
+                egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room));
+            if sizing {
+                builder = builder.sizing_pass();
+            }
+            let mut ui = ui.new_child(builder);
             if page {
                 let out = ScrollArea::vertical().show(&mut ui, |ui| {
                     ui.allocate_space(vec2(100.0, 50.0));
@@ -1300,6 +1307,537 @@ fn the_sideways_bar_has_room_below() {
         below.reverse();
         assert!((below[0] - below[1] - 10.0).abs() < 0.1, "{below:?}");
     }
+}
+
+/// An app with a list that changes above the view: rows by key.
+struct Log {
+    app: App,
+    ids: Vec<u64>,
+    /// The id of the next new entry.
+    new: u64,
+    /// A button in each row.
+    buttons: bool,
+    /// Request the focus for the button of this entry.
+    focus: Option<u64>,
+    /// Each frame has a pass that egui discards.
+    discard: bool,
+    /// How often the last frame asked for a key.
+    calls: usize,
+}
+
+impl Log {
+    fn new(count: u64) -> Self {
+        let mut log = Self {
+            app: App::new(0),
+            ids: (0..count).collect(),
+            new: 10_000_000,
+            buttons: false,
+            focus: None,
+            discard: false,
+            calls: 0,
+        };
+        log.frame(vec![]);
+        log.frame(vec![]);
+        log
+    }
+
+    /// Scrolled to `row`, and 20 points of it out of view.
+    fn at(count: u64, row: usize) -> Self {
+        let mut log = Self::new(count);
+        log.app.go = Some((row, Some(Align::Min)));
+        log.frame(vec![]);
+        log.frame(wheel(MID, vec2(0.0, -20.0)));
+        log.rest();
+        log
+    }
+
+    fn insert(&mut self, at: usize, count: u64) {
+        self.ids.splice(at..at, self.new..self.new + count);
+        self.new += count;
+    }
+
+    /// One frame. The rows are noted by entry, not by index.
+    fn frame(&mut self, events: Vec<Event>) -> Seen {
+        let Self { app, ids, .. } = self;
+        app.count = ids.len();
+        let (buttons, discard) = (self.buttons, self.discard);
+        let ctx = app.ctx.clone();
+        let (mut focused, mut calls) = (None, 0);
+        let focus = self.focus.take();
+        let mut seen = app.frame(events, |t, count, rows| {
+            if discard && ctx.current_pass_index() == 0 {
+                ctx.request_discard("a test");
+            }
+            let key = |i: usize| {
+                calls += 1;
+                ids[i]
+            };
+            t.rows_by_key(count, key, |row, i| {
+                let entry = ids[i];
+                let row = row.show(|r| {
+                    r.text(format!("Entry {entry}"));
+                    if !buttons {
+                        r.text("Text");
+                        return;
+                    }
+                    let button = Button::new("Go").size(ButtonSize::Xs);
+                    let button = r.cell(|ui| ui.add(button)).expect("a cell").inner;
+                    if focus == Some(entry) {
+                        button.request_focus();
+                    }
+                    if button.has_focus() {
+                        focused = Some(entry as usize);
+                    }
+                });
+                rows.push((entry as usize, row.response.rect));
+            });
+        });
+        self.calls = calls;
+        seen.focused = focused;
+        seen
+    }
+
+    fn rest(&mut self) -> Seen {
+        for _ in 0..60 {
+            self.frame(vec![]);
+        }
+        self.frame(vec![])
+    }
+
+    /// The points of the list above the view.
+    fn above(&self, seen: &Seen) -> f32 {
+        let (entry, out) = seen.first();
+        let index = self.ids.iter().position(|id| *id == entry as u64);
+        index.expect("an entry") as f32 * LINE + out
+    }
+
+    /// Changes the list and checks that the entries in view stay, in the
+    /// frame of the change and after it.
+    fn stays(&mut self, change: impl Fn(&mut Self)) {
+        let before = self.frame(vec![]);
+        for _ in 0..3 {
+            change(self);
+            for _ in 0..4 {
+                let seen = self.frame(vec![]);
+                let (first, out) = before.first();
+                assert_eq!(seen.first().0, first);
+                assert!((seen.first().1 - out).abs() < 0.05, "{seen:?}");
+                let place = |s: &Seen| s.row(first).top();
+                assert!((place(&seen) - place(&before)).abs() < 0.05);
+            }
+        }
+    }
+}
+
+#[test]
+fn inserts_above_do_not_move_the_view() {
+    for ppp in [1.0, 1.5] {
+        for discard in [false, true] {
+            // Shorter than the stretch the area scrolls over, and longer.
+            for (count, row) in [(200, 50), (100_000, 50_000), (100_000, 2)] {
+                let mut log = Log::at(count, row);
+                log.app.ppp = ppp;
+                log.rest();
+                log.discard = discard;
+                log.stays(|log| log.insert(0, 3));
+                log.stays(|log| log.insert(1, 1500));
+            }
+        }
+    }
+}
+
+#[test]
+fn deletes_above_do_not_move_the_view() {
+    for discard in [false, true] {
+        for (count, row) in [(200, 50), (100_000, 50_000)] {
+            let mut log = Log::at(count, row);
+            log.discard = discard;
+            log.stays(|log| drop(log.ids.drain(3..9)));
+        }
+    }
+    // The first row in view goes: the next one keeps its place.
+    let mut log = Log::at(100_000, 50_000);
+    let next = log.frame(vec![]).row(50_001);
+    log.ids.remove(50_000);
+    log.insert(0, 5);
+    let seen = log.frame(vec![]);
+    assert!((seen.row(50_001).top() - next.top()).abs() < 0.05);
+}
+
+#[test]
+fn changes_below_do_not_move_the_view() {
+    let mut log = Log::at(1000, 50);
+    log.stays(|log| log.insert(55, 4));
+    log.stays(|log| drop(log.ids.drain(70..90)));
+    // At the top too.
+    let mut log = Log::new(1000);
+    log.stays(|log| log.insert(1, 4));
+    // A list with no entry of the old one stays at its index.
+    let mut log = Log::at(20_000, 50);
+    log.ids = (1_000_000..1_020_000).collect();
+    assert_eq!(log.frame(vec![]).first().0, 1_000_050);
+}
+
+/// A pass that only finds out a size moves the view and remembers it.
+#[test]
+fn a_change_seen_first_in_a_sizing_pass_counts_once() {
+    let sized = |log: &mut Log| {
+        log.app.sizing = true;
+        log.frame(vec![]);
+        log.app.sizing = false;
+    };
+    let mut log = Log::at(100_000, 500);
+    log.stays(|log| {
+        log.insert(0, 3);
+        sized(log);
+    });
+    let mut log = Log::new(1000);
+    log.insert(0, 3);
+    sized(&mut log);
+    let seen = log.frame(vec![]);
+    let at = log.above(&seen);
+    assert!(at < 3.0 * LINE && at > 2.0 * LINE, "{at}");
+    let seen = log.rest();
+    assert_eq!(log.above(&seen), 0.0);
+}
+
+/// Rows that come above the view in every frame do not keep a cell in view
+/// from being measured again.
+#[test]
+fn a_cell_grows_while_rows_come_above() {
+    let run = |inserts: u64| {
+        let mut app = App::at(1000, 500);
+        let mut ids: Vec<u64> = (0..1000).collect();
+        let mut right = 0.0;
+        for frame in 0..30 {
+            ids.splice(0..0, (0..inserts).map(|i| 10_000 + frame * 10 + i));
+            app.count = ids.len();
+            let title = ["Up", "Up and running again"][usize::from(frame > 10)];
+            app.set = Box::new(|table| table.row_height(61.0));
+            app.frame(vec![], |t, count, rows| {
+                t.rows_by_key(
+                    count,
+                    |i| ids[i],
+                    |row, i| {
+                        let row = row.show(|r| {
+                            r.cell(|ui| Alert::new().show(ui, |ui| ui.add(AlertTitle::new(title))));
+                            right = r.text("Text").map_or(0.0, |r| r.rect.left());
+                        });
+                        rows.push((i, row.response.rect));
+                    },
+                );
+            });
+        }
+        right
+    };
+    let still = run(0);
+    assert!(still > 150.0, "{still}");
+    assert_eq!(run(1), still);
+}
+
+/// An unchanged list is asked for the rows it draws and for one more key.
+#[test]
+fn a_list_at_rest_asks_for_few_keys() {
+    let mut log = Log::at(100_000, 500);
+    let seen = log.frame(vec![]);
+    assert_eq!(log.calls, seen.rows.len() + 1);
+    assert_eq!(log.app.passes, 1);
+}
+
+#[test]
+fn focus_stays_with_its_entry() {
+    for (discard, row) in [(false, 0), (true, 0), (false, 500), (false, 50_000)] {
+        let mut log = Log::new(100_000);
+        log.app.set = Box::new(|table| table.row_height(HIGH));
+        log.buttons = true;
+        log.frame(vec![]);
+        log.focus = Some(4);
+        log.frame(vec![]);
+        // In view, beside it in the stretch, and far away.
+        log.app.go = Some((row, Some(Align::Min)));
+        log.frame(vec![]);
+        assert_eq!(log.frame(vec![]).focused, Some(4));
+        log.discard = discard;
+        for (at, count) in [(0, 1), (2, 40), (0, 700)] {
+            log.insert(at, count);
+            for _ in 0..3 {
+                let seen = log.frame(vec![]);
+                assert_eq!(seen.focused, Some(4), "{at} {count}");
+                assert_eq!(seen.first().0, row);
+            }
+        }
+        // Rows between the view and the entry: only its index changes.
+        let entry = log.ids.iter().position(|id| *id == 4).expect("there");
+        log.insert(entry, 30);
+        log.frame(vec![]);
+        assert_eq!(log.frame(vec![]).focused, Some(4));
+        // The first row in view goes, not this one.
+        if row > 4 {
+            let first = log.frame(vec![]).first().0 as u64;
+            log.ids.retain(|id| *id != first);
+            log.frame(vec![]);
+            assert_eq!(log.frame(vec![]).focused, Some(4), "{row}");
+        }
+        // Its entry goes, and the focus with it.
+        log.ids.retain(|id| *id != 4);
+        log.frame(vec![]);
+        assert_eq!(log.frame(vec![]).focused, None);
+    }
+}
+
+/// The way to the top in each frame after `count` new entries, until the
+/// app rests.
+fn glide(log: &mut Log, count: u64) -> Vec<f32> {
+    log.insert(0, count);
+    let mut way = vec![];
+    for _ in 0..100 {
+        let seen = log.frame(vec![]);
+        way.push(log.above(&seen));
+        if log.app.delay > Duration::ZERO {
+            return way;
+        }
+    }
+    panic!("no rest: {way:?}");
+}
+
+fn falls(way: &[f32]) -> bool {
+    way.windows(2).all(|w| w[1] <= w[0] + 0.05)
+}
+
+#[test]
+fn glide_at_the_top() {
+    let mut log = Log::new(1000);
+    let way = glide(&mut log, 3);
+    // The rows first keep their place.
+    assert!((way[0] - 3.0 * LINE).abs() < 0.05, "{way:?}");
+    assert!(falls(&way), "{way:?}");
+    // Fast at first, then slower.
+    assert!(way[15] < 0.3 * way[0] && way[15] > 0.0, "{way:?}");
+    assert!(way.len() > 25, "{way:?}");
+    // 0.5 s are 30 frames; then all is still.
+    assert!(way[31..].iter().all(|at| *at == 0.0), "{way:?}");
+    assert!(way.len() <= 35, "{way:?}");
+    for _ in 0..5 {
+        log.frame(vec![]);
+        assert_eq!(log.app.delay, Duration::MAX);
+    }
+    // At most one screen of many new rows.
+    let way = glide(&mut log, 2000);
+    assert!((way[0] - 440.0).abs() < 0.05, "{way:?}");
+    assert!(falls(&way) && way.last() == Some(&0.0), "{way:?}");
+}
+
+/// Passes that egui discards neither lose nor double a step.
+#[test]
+fn glide_with_discarded_passes() {
+    let way = glide(&mut Log::new(1000), 5);
+    let mut log = Log::new(1000);
+    log.discard = true;
+    let twice = glide(&mut log, 5);
+    for (a, b) in way.iter().zip(&twice) {
+        assert!((a - b).abs() < 0.05, "{way:?}\n{twice:?}");
+    }
+    assert_eq!(twice.last(), Some(&0.0));
+}
+
+#[test]
+fn rows_that_arrive_join_the_glide() {
+    let mut log = Log::new(1000);
+    log.insert(0, 3);
+    let mut last = 0.0;
+    for frame in 0..80 {
+        let seen = log.frame(vec![]);
+        let at = log.above(&seen);
+        if frame > 0 {
+            // The rows go on down, at the pace of a glide.
+            let step = last - at;
+            assert!((0.0..=30.0).contains(&step), "frame {frame}: {step}");
+        }
+        last = at;
+        if frame < 40 && frame % 8 == 7 {
+            log.insert(0, 1);
+            last += LINE;
+        }
+    }
+    assert_eq!(last, 0.0);
+    // Rows that come all the time do not hold it up.
+    for frame in 0..200 {
+        log.insert(0, frame % 2);
+        let seen = log.frame(vec![]);
+        let at = log.above(&seen);
+        assert!(at < 300.0, "frame {frame}: {at}");
+    }
+    let seen = log.rest();
+    assert_eq!(log.above(&seen), 0.0);
+}
+
+#[test]
+fn glide_in_a_list_that_just_overflows() {
+    for count in [3, 11, 12] {
+        let mut log = Log::new(count);
+        let way = glide(&mut log, 5);
+        assert!(falls(&way) && way.last() == Some(&0.0), "{count}: {way:?}");
+    }
+    // It moves from the start, however short the way is.
+    let way = glide(&mut Log::new(3), 10);
+    assert!((way[0] - 41.0).abs() < 0.05, "{way:?}");
+    assert!(way[1] < way[0] - 1.0 && falls(&way), "{way:?}");
+}
+
+/// Starts a glide, sends `events` during it and returns the way at each end
+/// of the time after.
+fn interrupted(discard: bool, events: Vec<Event>) -> [f32; 2] {
+    let mut log = Log::new(1000);
+    log.discard = discard;
+    log.insert(0, 8);
+    for _ in 0..5 {
+        log.frame(vec![]);
+    }
+    log.frame(events);
+    // The wheel moves the view a little longer.
+    for _ in 0..20 {
+        log.frame(vec![]);
+    }
+    let seen = log.frame(vec![]);
+    let start = log.above(&seen);
+    let seen = log.rest();
+    [start, log.above(&seen)]
+}
+
+#[test]
+fn glide_ends_on_wheel() {
+    for discard in [false, true] {
+        let [start, end] = interrupted(discard, wheel(MID, vec2(0.0, -30.0)));
+        assert!(start > 100.0 && start == end, "{start} {end}");
+    }
+}
+
+/// A row must not go away under a click.
+#[test]
+fn glide_ends_on_a_press_in_the_rows() {
+    let press = |pos| {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        vec![Event::PointerMoved(pos), button(true), button(false)]
+    };
+    let [start, end] = interrupted(false, press(MID));
+    assert!(start > 100.0 && start == end, "{start} {end}");
+    // Elsewhere it does not matter.
+    let [start, end] = interrupted(false, press(pos2(150.0, 650.0)));
+    assert!(start < 20.0 && end == 0.0, "{start} {end}");
+}
+
+#[test]
+fn glide_ends_on_scroll_to_row() {
+    let mut log = Log::new(1000);
+    log.insert(0, 8);
+    for _ in 0..5 {
+        log.frame(vec![]);
+    }
+    log.app.go = Some((100, Some(Align::Min)));
+    log.frame(vec![]);
+    let seen = log.rest();
+    assert_eq!(log.above(&seen), 100.0 * LINE);
+    // Asked for in the frame that brings the rows, none begins.
+    let mut log = Log::new(1000);
+    log.insert(0, 8);
+    log.app.go = Some((100, Some(Align::Min)));
+    log.frame(vec![]);
+    let seen = log.rest();
+    assert_eq!(log.above(&seen), 100.0 * LINE);
+}
+
+#[test]
+fn no_glide_with_focus_in_a_row() {
+    let mut log = Log::new(1000);
+    log.app.set = Box::new(|table| table.row_height(HIGH));
+    log.buttons = true;
+    log.focus = Some(2);
+    log.frame(vec![]);
+    log.frame(vec![]);
+    log.insert(0, 3);
+    for _ in 0..40 {
+        let seen = log.frame(vec![]);
+        assert_eq!((seen.first().0, seen.focused), (0, Some(2)));
+    }
+    // The focus that comes during a glide ends it.
+    let mut log = Log::new(1000);
+    log.app.set = Box::new(|table| table.row_height(HIGH));
+    log.buttons = true;
+    log.frame(vec![]);
+    log.insert(0, 8);
+    for _ in 0..5 {
+        log.frame(vec![]);
+    }
+    log.focus = Some(2);
+    log.frame(vec![]);
+    let start = log.frame(vec![]).first();
+    assert_eq!(log.rest().first(), start);
+    assert_ne!(start.0 as u64, log.ids[0]);
+}
+
+#[test]
+fn reduced_motion() {
+    let mut log = Log::new(100_000);
+    log.app
+        .ctx
+        .all_styles_mut(|style| style.animation_time = 0.0);
+    for count in [3, 4000] {
+        log.insert(0, count);
+        let seen = log.frame(vec![]);
+        assert_eq!(log.above(&seen), 0.0);
+        log.frame(vec![]);
+        assert_eq!(log.app.delay, Duration::MAX);
+    }
+}
+
+#[test]
+fn duplicate_keys_do_not_panic() {
+    let mut log = Log::new(1000);
+    log.app.set = Box::new(|table| table.row_height(HIGH));
+    log.buttons = true;
+    log.ids[3] = 2;
+    log.ids[4] = 2;
+    log.focus = Some(2);
+    log.frame(vec![]);
+    let seen = log.frame(vec![]);
+    let entries: Vec<_> = seen.indices()[..6].to_vec();
+    assert_eq!(entries, [0, 1, 2, 2, 2, 5]);
+    // Each button is a widget of its own.
+    let out = log.app.out.as_ref().expect("a frame");
+    let tree = out.platform_output.accesskit_update.as_ref();
+    let nodes = &tree.expect("accesskit").nodes;
+    let buttons = nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::Button);
+    assert_eq!(buttons.count(), seen.rows.len());
+    for at in [0, 3, 4] {
+        log.insert(at, 2);
+        log.frame(vec![]);
+        log.frame(vec![]);
+    }
+    log.app.go = Some((500, Some(Align::Min)));
+    log.frame(vec![]);
+    log.insert(0, 1);
+    log.rest();
+}
+
+/// Keys of rows scrolled past are not kept.
+#[test]
+fn keys_scrolled_past_leave_no_memory() {
+    let mut log = Log::new(100_000);
+    let before = log.app.ctx.data(|d| d.len());
+    for row in (0..5000).step_by(50) {
+        log.app.go = Some((row, Some(Align::Min)));
+        log.insert(0, 1);
+        log.frame(vec![]);
+    }
+    let after = log.app.ctx.data(|d| d.len());
+    assert!(after <= before + 50, "{before} entries, then {after}");
 }
 
 /// The middle of a long list, with its bar.
