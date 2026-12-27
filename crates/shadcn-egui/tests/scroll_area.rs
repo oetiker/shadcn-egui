@@ -1028,6 +1028,65 @@ fn a_focused_widget_that_covers_the_view_scrolls_the_other_axis_only() {
     }
 }
 
+/// A focused widget in an area that is itself partly out of a page: the page
+/// scrolls to a small widget, and for one that covers the inner area's view,
+/// to that view. An inner area in full view leaves the page where it is.
+#[test]
+fn a_page_scrolls_to_a_focused_widget_in_an_area_it_cuts() {
+    // Along the axis: where the inner area of 100 points begins, the
+    // widget's length, and the offsets of the page of 200 points and of the
+    // inner area.
+    for (at, length, want, want_inner) in [
+        // The inner area first centres a small widget in the strip that
+        // shows, here of 10 points: 40 / 2 - 10 / 2. Then the page centres
+        // it: 190 + 40 / 2 - 15 - 200 / 2.
+        (190.0, 40.0, 95.0, 15.0),
+        (170.0, 40.0, 85.0, 5.0),
+        // The inner area centred: 190 + 100 / 2 - 200 / 2.
+        (190.0, 150.0, 140.0, 0.0),
+        (190.0, 1000.0, 140.0, 0.0),
+        (400.0, 1000.0, 350.0, 0.0),
+        (50.0, 40.0, 0.0, 0.0),
+        (50.0, 1000.0, 0.0, 0.0),
+    ] {
+        for d in 0..2 {
+            let along = |main: f32, cross: f32| {
+                let mut v = Vec2::splat(cross);
+                v[d] = main;
+                v
+            };
+            let mut sim = Sim::vega();
+            let mut area = |ui: &mut Ui| {
+                let mut inner = Vec2::ZERO;
+                let page = place(ui, ScrollArea::both(), |ui| {
+                    let min = ui.allocate_space(vec2(1000.0, 1000.0)).1.min;
+                    let room = Rect::from_min_size(min + along(at, 0.0), Vec2::splat(100.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                        let area = [ScrollArea::horizontal(), ScrollArea::vertical()][d].clone();
+                        let out = area.auto_shrink(false).show(ui, |ui| {
+                            let min = ui.allocate_space(along(1000.0, 50.0)).1.min;
+                            let rect = Rect::from_min_size(min, along(length, 50.0));
+                            ui.interact(rect, egui::Id::unique("widget"), egui::Sense::click());
+                        });
+                        inner = out.state.clamped_offset();
+                    });
+                });
+                (page, inner)
+            };
+            sim.pass(vec![], &mut area);
+            sim.pass(tab(), &mut area);
+            for _ in 0..8 {
+                sim.pass(vec![], &mut area);
+            }
+            let ((page, inner), _) = sim.pass(vec![], &mut area);
+            let what = format!("axis {d}, area at {at}, widget of {length}");
+            assert!((page - along(want, 0.0)).length() < 0.1, "{what}: {page:?}");
+            let off = (inner - along(want_inner, 0.0)).length();
+            assert!(off < 0.1, "{what}: inner {inner:?}");
+        }
+    }
+}
+
 /// A widget that is already in full view when it takes focus stays put.
 #[test]
 fn a_visible_focused_widget_does_not_scroll() {

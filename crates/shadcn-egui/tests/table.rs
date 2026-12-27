@@ -1852,6 +1852,40 @@ fn tab_to_a_wide_row_does_not_scroll_sideways() {
     }
 }
 
+/// Tab to a row of a table that the page cuts sideways brings the table into
+/// view, not the row's middle.
+#[test]
+fn tab_to_a_wide_row_shows_a_table_the_page_cuts() {
+    let ctx = context(Style::vega());
+    let show = |events| {
+        let (shown, ..) = pass(&ctx, events, |ui| {
+            ui.set_max_size(Vec2::new(200.0, 300.0));
+            let page = ScrollArea::both().show(ui, |ui| {
+                let min = ui.allocate_space(Vec2::new(600.0, 250.0)).1.min;
+                let room =
+                    Rect::from_min_size(min + Vec2::new(180.0, 0.0), Vec2::new(150.0, 250.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(room), wide_rows)
+                    .inner
+            });
+            (page.inner_rect, page.inner)
+        });
+        shown
+    };
+    show(Vec::new());
+    let (view, rows) = show(Vec::new());
+    assert_eq!(rows[0].left(), view.left() + 180.0);
+    show(common::key(egui::Key::Tab));
+    for _ in 0..8 {
+        show(Vec::new());
+    }
+    // The table's 150 points centred in 200.
+    let (view, rows) = show(Vec::new());
+    assert!(
+        (rows[0].left() - view.left() - 25.0).abs() < 0.1,
+        "{rows:?}"
+    );
+}
+
 /// `rows` body rows under a header: the rects of the header row and of
 /// the body rows.
 fn header_and_rows(ui: &mut egui::Ui, rows: usize) -> (Rect, Vec<Rect>) {

@@ -161,6 +161,8 @@ struct Scan {
     kinetic: egui::style::KineticScrollStyle,
     /// The axes the area scrolls.
     direction: Vec2b,
+    /// The start corner of the area's view.
+    origin: egui::Pos2,
 }
 
 impl Scan {
@@ -242,17 +244,27 @@ impl Scan {
         };
         // A widget that covers the view along an axis, as a table's row that
         // is wider than the table's view, is as much in view there as it can
-        // be: that axis stays where it is.
-        let clip = ui.clip_rect();
-        let covered = self.covered_axes(ui.ctx(), id, rect, clip);
-        let mut target = rect;
+        // be: this area leaves the axis alone, and the areas around it look
+        // at its view in the widget's place. The view is the whole one, also
+        // where a page around the area cuts it.
+        let (ctx, clip, view) = (ui.ctx(), ui.clip_rect(), self.view(ui));
+        let mut target = handed_target(ctx, id).unwrap_or(rect);
+        let mut covered = [false; 2];
         for d in 0..2 {
-            if covered[d] {
-                (target.min[d], target.max[d]) = (clip.min[d], clip.max[d]);
+            let covers = target.min[d] <= view.min[d] + COVER_SLACK
+                && target.max[d] >= view.max[d] - COVER_SLACK;
+            if self.direction[d] && covers {
+                covered[d] = true;
+                (target.min[d], target.max[d]) = (view.min[d], view.max[d]);
             }
         }
+        if covered != [false; 2] {
+            hand_target(ctx, id, target);
+        }
+        let in_view =
+            |d: usize| covered[d] || (clip.min[d] <= target.min[d] && target.max[d] <= clip.max[d]);
         if self.focused == self.before
-            || clip.contains_rect(target)
+            || (in_view(0) && in_view(1))
             || focused_without_scroll(ui.ctx(), id)
             || pressed_in_pass(ui.ctx(), id)
         {
@@ -275,6 +287,13 @@ impl Scan {
             return;
         }
         ui.ctx().data_mut(|d| d.insert_temp(key, pass));
+        for d in 0..2 {
+            if covered[d] {
+                // Where egui's centring moves nothing: it measures with the
+                // size of the clip, from the start of the view.
+                target.max[d] = view.min[d] + clip.size()[d];
+            }
+        }
         ui.scroll_to_rect_animation(
             target,
             Some(egui::Align::Center),
@@ -282,30 +301,34 @@ impl Scan {
         );
     }
 
-    /// The axes along which the focused widget `id` at `rect` covers the
-    /// `clip` of this area, or of an area inside it that scrolls the axis:
-    /// there the widget runs past this area's edge too, but only the inner
-    /// area could show more of it.
-    fn covered_axes(&self, ctx: &egui::Context, id: Id, rect: Rect, clip: Rect) -> [bool; 2] {
-        // The area's offset puts the edges on 1/32 point.
-        let outer = rect.expand(COVER_SLACK);
-        let covers = |d: usize| {
-            let seen = clip.min[d] < clip.max[d];
-            seen && outer.min[d] <= clip.min[d] && clip.max[d] <= outer.max[d]
-        };
-        let key = Id::NULL.with(("shadcn_egui::scroll_area::covered", ctx.viewport_id()));
-        let now = (ctx.cumulative_pass_nr(), id);
-        ctx.data_mut(|d| {
-            let note = d.get_temp_mut_or_insert_with(key, || (now, [false; 2]));
-            if note.0 != now {
-                *note = (now, [false; 2]);
-            }
-            for axis in 0..2 {
-                note.1[axis] |= self.direction[axis] && covers(axis);
-            }
-            note.1
-        })
+    /// The area's view: its clip without what the areas around it cut off.
+    /// Only the axes the area scrolls count.
+    fn view(&self, ui: &Ui) -> Rect {
+        // egui makes its content `Ui` as large as the view.
+        let content = |s: &&egui::UiStack| s.kind() == Some(egui::UiKind::ScrollArea);
+        let size = ui.stack().iter().find(content).map(|s| s.max_rect.size());
+        Rect::from_min_size(self.origin, size.unwrap_or_default())
     }
+}
+
+/// Where a [`ScrollArea`] notes what the areas around it have to show of the
+/// focused widget, per viewport.
+fn target_key(ctx: &egui::Context) -> Id {
+    Id::NULL.with(("shadcn_egui::scroll_area::target", ctx.viewport_id()))
+}
+
+/// Tells the areas around that `target` stands for the widget `id`.
+fn hand_target(ctx: &egui::Context, id: Id, target: Rect) {
+    let note = (ctx.cumulative_pass_nr(), id, target);
+    let key = target_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, note));
+}
+
+/// What an area inside told in this pass with [`hand_target`].
+fn handed_target(ctx: &egui::Context, id: Id) -> Option<Rect> {
+    let key = target_key(ctx);
+    let (pass, of, target) = ctx.data(|d| d.get_temp::<(u64, Id, Rect)>(key))?;
+    (pass == ctx.cumulative_pass_nr() && of == id).then_some(target)
 }
 
 /// Gives the widget of `response` the focus and leaves every
@@ -612,6 +635,7 @@ impl ScrollArea {
             fade: ui.spacing().scroll.fade,
             kinetic: ui.spacing().scroll.kinetic,
             direction: self.direction,
+            origin: ui.available_rect_before_wrap().min,
             ..Scan::default()
         };
         // egui extras upstream lacks: fades over a scrolled edge, and a
