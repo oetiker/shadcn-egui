@@ -16,10 +16,17 @@ mod columns;
 mod content;
 mod list;
 mod row;
+mod store;
 
 pub use columns::Column;
 pub(crate) use row::RowInfo;
 pub use row::{TableRow, TableRowUi};
+pub use store::{
+    ListId, RemoteRows, RequestId, RequestKind, RowAnchor, RowChange, RowFailure, RowRequest,
+    RowWindow,
+};
+#[doc(hidden)]
+pub use store::{RowsFrame, RowsShown};
 
 use crate::components::scroll_area::ScrollArea;
 use crate::components::shared::{on_pixels, part_painter, part_ui, RecipeBox};
