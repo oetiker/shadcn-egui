@@ -80,6 +80,8 @@ const LINE_STEP: f32 = 40.0; // behaviour-ok: Chrome's arrow-key scroll step
 const PAGE_SHARE: f32 = 0.875; // behaviour-ok: Chrome's page step, 87.5 % of the visible length
 /// The longest pass a fling step counts, in seconds.
 const PAN_MAX_DT: f32 = 0.1; // behaviour-ok: egui ScrollArea kinetic `dt.at_most(0.1)`
+/// How far a widget may end from the view's edge and still cover it.
+const COVER_SLACK: f32 = 0.05; // behaviour-ok: float tolerance, not a design token
 
 /// A scroll area with shadcn's bars: `ScrollArea::vertical().show(ui, |ui|
 /// ..)`, as egui's [`egui::ScrollArea`], whose name and setters it keeps.
@@ -238,8 +240,19 @@ impl Scan {
         let (Some(id), Some(rect)) = (self.focused, focused_rect) else {
             return;
         };
+        // A widget that covers the view along an axis, as a table's row that
+        // is wider than the table's view, is as much in view there as it can
+        // be: that axis stays where it is.
+        let clip = ui.clip_rect();
+        let covered = self.covered_axes(ui.ctx(), id, rect, clip);
+        let mut target = rect;
+        for d in 0..2 {
+            if covered[d] {
+                (target.min[d], target.max[d]) = (clip.min[d], clip.max[d]);
+            }
+        }
         if self.focused == self.before
-            || ui.clip_rect().contains_rect(rect)
+            || clip.contains_rect(target)
             || focused_without_scroll(ui.ctx(), id)
             || pressed_in_pass(ui.ctx(), id)
         {
@@ -263,10 +276,35 @@ impl Scan {
         }
         ui.ctx().data_mut(|d| d.insert_temp(key, pass));
         ui.scroll_to_rect_animation(
-            rect,
+            target,
             Some(egui::Align::Center),
             egui::style::ScrollAnimation::none(),
         );
+    }
+
+    /// The axes along which the focused widget `id` at `rect` covers the
+    /// `clip` of this area, or of an area inside it that scrolls the axis:
+    /// there the widget runs past this area's edge too, but only the inner
+    /// area could show more of it.
+    fn covered_axes(&self, ctx: &egui::Context, id: Id, rect: Rect, clip: Rect) -> [bool; 2] {
+        // The area's offset puts the edges on 1/32 point.
+        let outer = rect.expand(COVER_SLACK);
+        let covers = |d: usize| {
+            let seen = clip.min[d] < clip.max[d];
+            seen && outer.min[d] <= clip.min[d] && clip.max[d] <= outer.max[d]
+        };
+        let key = Id::NULL.with(("shadcn_egui::scroll_area::covered", ctx.viewport_id()));
+        let now = (ctx.cumulative_pass_nr(), id);
+        ctx.data_mut(|d| {
+            let note = d.get_temp_mut_or_insert_with(key, || (now, [false; 2]));
+            if note.0 != now {
+                *note = (now, [false; 2]);
+            }
+            for axis in 0..2 {
+                note.1[axis] |= self.direction[axis] && covers(axis);
+            }
+            note.1
+        })
     }
 }
 

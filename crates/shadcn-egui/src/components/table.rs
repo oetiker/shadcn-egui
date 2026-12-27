@@ -261,7 +261,9 @@ impl Table {
         // Rows follow each other without a gap; cells get the caller's
         // spacing back.
         frame.spacing_mut().item_spacing.y = 0.0;
+        let scrolls = |natural: f32| natural > room + TOLERANCE;
         let run = |ui: &mut Ui, state: &mut TableState| {
+            let mut natural = natural;
             let slot = RecipeBox::reserve(ui);
             let min = ui.cursor().min;
             let inner = add(&mut TableUi { ui, table: state });
@@ -272,16 +274,19 @@ impl Table {
             state.settle();
             if let Some(text) = caption {
                 // The first pass knows the table's width only now.
-                let width = if measuring {
-                    let natural = natural_width(&state.columns, &state.next.content);
-                    state.width.max(natural)
-                } else {
-                    state.width
-                };
+                let mut width = state.width;
+                if measuring {
+                    natural = natural_width(&state.columns, &state.next.content);
+                    width = width.max(natural);
+                }
                 let name = looks.caption(ui, id, text, width).accesskit_id();
                 // The caption is in the table's own node, as upstream's.
                 ui.ctx()
                     .accesskit_node_builder(ui.unique_id(), |node| node.push_labelled_by(name));
+                if scrolls(natural) {
+                    // The scroll bar lies over the table's lower edge.
+                    ui.add_space(looks.scroll_bar(ui));
+                }
             }
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::Table);
@@ -291,7 +296,7 @@ impl Table {
             });
             (inner, ui.cursor().top() - min.y)
         };
-        let (inner, height) = if !measuring && natural > room + TOLERANCE {
+        let (inner, height) = if !measuring && scrolls(natural) {
             // The table's height is its own, whatever its `Ui` has left.
             frame.set_max_height(f32::INFINITY);
             ScrollArea::horizontal()
@@ -620,6 +625,16 @@ impl Looks {
             let stroke = Stroke::new(width, self.theme.paint(color));
             painter.rect_stroke(rect, CornerRadius::ZERO, stroke, StrokeKind::Inside);
         }
+    }
+
+    /// The height of the bar of a table that scrolls sideways.
+    fn scroll_bar(&self, ui: &Ui) -> f32 {
+        let st = self.theme.state(ui.ctx(), State::HORIZONTAL);
+        pick_len(
+            &[&self.theme.style.scroll_area_scrollbar],
+            |r| &r.height,
+            st,
+        )
     }
 
     /// Draws the caption below a table `width` wide: it wraps, and is

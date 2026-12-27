@@ -981,6 +981,37 @@ fn a_focused_widget_is_scrolled_into_view() {
     );
 }
 
+/// A widget that covers the view along an axis is as much in view there as
+/// it can be: taking focus scrolls the other axis only.
+#[test]
+fn a_focused_widget_that_covers_the_view_scrolls_the_other_axis_only() {
+    for (at, size, want) in [
+        // Centred: 300 + 50 / 2 - 200 / 2.
+        (vec2(0.0, 300.0), vec2(1000.0, 50.0), vec2(0.0, 225.0)),
+        (vec2(300.0, 0.0), vec2(50.0, 1000.0), vec2(225.0, 0.0)),
+        (vec2(0.0, 20.0), vec2(1000.0, 50.0), Vec2::ZERO),
+        (Vec2::ZERO, vec2(1000.0, 1000.0), Vec2::ZERO),
+    ] {
+        let mut sim = Sim::vega();
+        let mut area = |ui: &mut Ui| {
+            place(ui, ScrollArea::both(), |ui| {
+                let min = ui.allocate_space(vec2(1000.0, 1000.0)).1.min;
+                let rect = Rect::from_min_size(min + at, size);
+                ui.interact(rect, egui::Id::unique("widget"), egui::Sense::click());
+            })
+        };
+        sim.pass(vec![], &mut area);
+        sim.pass(tab(), &mut area);
+        for _ in 0..3 {
+            sim.pass(vec![], &mut area);
+        }
+        let (offset, _) = sim.pass(vec![], &mut area);
+        let focused = sim.ctx.memory(|m| m.focused());
+        assert_eq!(focused, Some(egui::Id::unique("widget")));
+        assert!((offset - want).length() < 0.1, "{offset:?}, not {want:?}");
+    }
+}
+
 /// A widget that is already in full view when it takes focus stays put.
 #[test]
 fn a_visible_focused_widget_does_not_scroll() {

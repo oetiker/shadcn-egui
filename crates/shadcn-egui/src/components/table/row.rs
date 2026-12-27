@@ -86,10 +86,18 @@ impl TableRow<'_> {
     /// ```
     ///
     /// A widget in a cell takes its clicks for itself. The text of the
-    /// cells gives them to the row, so it cannot be selected.
+    /// cells gives them to the row, so it cannot be selected. Assistive
+    /// technology names the row by its [`TableRowUi::text`] cells: a row of
+    /// [`TableRowUi::cell`]s only has no name.
     #[inline]
     pub fn sense(mut self, sense: Sense) -> Self {
-        self.sense = sense;
+        self.sense = if sense.senses_click() {
+            sense
+        } else {
+            // egui makes a widget that senses drags a Tab stop too, but no
+            // key drags a row.
+            sense - Sense::FOCUSABLE
+        };
         self
     }
 
@@ -151,11 +159,12 @@ impl TableRow<'_> {
         // takes the pointer.
         let mut response = ui.interact(rect, key, sense);
         pressable(&mut response, ActivationKeys::Enter);
-        // CSS's `:hover` holds over the row's widgets too. egui keeps the
-        // last place of a pointer that left the window.
-        let present = ctx.input(|i| i.pointer.has_pointer());
-        let hovered = present && ui.rect_contains_pointer(rect);
-        let st = interaction_state(&looks.theme, &response, st.with(State::HOVER, hovered));
+        let hovered = response.enabled() && is_under_pointer(ui, rect);
+        // Not egui's `hovered`: it reaches a few points past the edge of a
+        // clickable row, and ends over a widget in it.
+        let st = interaction_state(&looks.theme, &response, st)
+            .without(State::HOVER)
+            .with(State::HOVER, hovered);
         widget_info_with_role(&response, Role::Row, || WidgetInfo::new(Role::Row));
         ui.ctx().accesskit_node_builder(key, |node| {
             node.set_row_index(row_index);
@@ -236,6 +245,20 @@ impl TableRow<'_> {
         ui.advance_cursor_after_rect(rect);
         InnerResponse::new(inner, response)
     }
+}
+
+/// Whether CSS's `:hover` matches the row `rect`: the pointer is on it or on
+/// a widget in it. On the edge between two rows it is on the lower one.
+fn is_under_pointer(ui: &Ui, rect: Rect) -> bool {
+    // egui keeps the last place of a pointer that left the window.
+    let place = |i: &egui::InputState| i.pointer.interact_pos().filter(|_| i.pointer.has_pointer());
+    let Some(mut pos) = ui.input(place) else {
+        return false;
+    };
+    if let Some(from_global) = ui.ctx().layer_transform_from_global(ui.layer_id()) {
+        pos = from_global * pos;
+    }
+    pos.y < rect.bottom() && ui.rect_contains_pointer(rect)
 }
 
 /// The cells of a row, one call per column from the first to the last.

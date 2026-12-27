@@ -14,6 +14,8 @@ are recorded here. The format is based on
 
 ### Fixed
 
+- In a ScrollArea, Tab to a control wider or higher than the visible part moved the view to the middle of that control, so its beginning went out of sight. The view now stays where it is along that direction.
+
 ## 0.12.0 - 2026-12-25
 
 ### New

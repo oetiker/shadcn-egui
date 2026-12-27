@@ -12,12 +12,13 @@ use shadcn_egui::components::checkbox::Checkbox;
 use shadcn_egui::components::field::{Field, FieldLabel};
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::progress::Progress;
+use shadcn_egui::components::scroll_area::ScrollArea;
 use shadcn_egui::components::select::Select;
 use shadcn_egui::components::slider::Slider;
 use shadcn_egui::components::table::{Column, Table, TableRow, TableUi};
 use shadcn_egui::components::text::TextLook;
 use shadcn_egui::components::textarea::Textarea;
-use shadcn_egui::style::{State, Style};
+use shadcn_egui::style::{Prop, State, Style};
 use shadcn_egui::{layout, Palette, Theme};
 use std::time::Duration;
 
@@ -1780,22 +1781,75 @@ fn enter_acts_on_focused_row() {
     assert_eq!((focus, ring), ([true, false], false), "after a press");
 }
 
+/// A row without a click sense is no Tab stop, also one that senses drags.
 #[test]
 fn plain_row_is_no_tab_stop() {
+    for sense in [egui::Sense::hover(), egui::Sense::drag()] {
+        let ctx = context(Style::vega());
+        let show = |events| {
+            let mut focus = [false; 2];
+            pass(&ctx, events, |ui| {
+                two_columns().show(ui, |t| {
+                    let [row, button, _] = text_and_button(t, "INV001", |row| row.sense(sense));
+                    assert_eq!(row.sense.senses_drag(), sense.senses_drag());
+                    focus = [row.has_focus(), button.has_focus()];
+                });
+            });
+            focus
+        };
+        show(Vec::new());
+        show(common::key(egui::Key::Tab));
+        assert_eq!(show(Vec::new()), [false, true], "{sense:?}");
+    }
+}
+
+/// Five clickable rows, wider than a room of 200 points: their rects.
+fn wide_rows(ui: &mut egui::Ui) -> Vec<Rect> {
+    let shown = Table::new()
+        .columns([Column::exact(300.0), Column::exact(300.0)])
+        .show(ui, |t| {
+            let mut rects = Vec::new();
+            for [invoice, status, _] in &INVOICES[..5] {
+                let row = t.row().sense(egui::Sense::click()).show(|r| {
+                    r.text(*invoice);
+                    r.text(*status);
+                });
+                rects.push(row.response.rect);
+            }
+            rects
+        });
+    shown.inner
+}
+
+/// Tab to a row wider than the view leaves the first columns in view, and a
+/// page around the table scrolls only to a row that is out of its view.
+#[test]
+fn tab_to_a_wide_row_does_not_scroll_sideways() {
     let ctx = context(Style::vega());
     let show = |events| {
-        let mut focus = [false; 2];
-        pass(&ctx, events, |ui| {
-            two_columns().show(ui, |t| {
-                let [row, button, _] = text_and_button(t, "INV001", |row| row);
-                focus = [row.has_focus(), button.has_focus()];
-            });
+        let ((view, rows), ..) = pass(&ctx, events, |ui| {
+            ui.set_max_size(Vec2::new(200.0, 100.0));
+            let page = ScrollArea::vertical().show(ui, wide_rows);
+            (page.inner_rect, page.inner)
         });
-        focus
+        (view, rows)
     };
     show(Vec::new());
-    show(common::key(egui::Key::Tab));
-    assert_eq!(show(Vec::new()), [false, true]);
+    let (_, before) = show(Vec::new());
+    for (i, first) in before.iter().enumerate() {
+        show(common::key(egui::Key::Tab));
+        for _ in 0..4 {
+            show(Vec::new());
+        }
+        let (view, rows) = show(Vec::new());
+        assert_eq!(rows[i].left(), first.left(), "row {i} sideways");
+        if i < 2 {
+            assert_eq!(rows[i], *first, "row {i} was in view");
+        } else {
+            let y = rows[i].y_range();
+            assert!(view.y_range().contains(y.min) && view.y_range().contains(y.max));
+        }
+    }
 }
 
 /// `rows` body rows under a header: the rects of the header row and of
@@ -1907,6 +1961,73 @@ fn hover_fades() {
     assert_eq!(show(5.0, Vec::new(), true).0, 0, "covered");
 }
 
+/// Of the header and the rows, exactly the one under the pointer is filled:
+/// on the edge between two the lower one, and none beside the table.
+#[test]
+fn one_row_is_hovered() {
+    // Without lines, which would count as fills here.
+    let mut style = Style::vega();
+    style.table_row.border_bottom_width = Prop::fixed(0.0);
+    let ctx = context(style);
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    for sense in [egui::Sense::hover(), egui::Sense::click()] {
+        let show = |y: f32| {
+            let pointer = vec![egui::Event::PointerMoved(egui::pos2(5.0, y))];
+            let (rects, out) = frame(&ctx, 0.0, pointer, |ui| {
+                let table = Table::new().columns([Column::auto()]);
+                let shown = table.show(ui, |t| {
+                    let mut rects = vec![t.header(|r| r.head("Invoice")).response.rect];
+                    for _ in 0..3 {
+                        let row = t.row().sense(sense).show(|r| r.text("INV001"));
+                        rects.push(row.response.rect);
+                    }
+                    rects
+                });
+                shown.inner
+            });
+            let filled: Vec<bool> = rects.iter().map(|r| row_fill(&out, *r).a() > 0).collect();
+            (rects, filled)
+        };
+        let (rects, _) = show(0.0);
+        let end = rects[3].bottom() + 10.0;
+        for y in (0..).map(|step| step as f32 * 0.5).take_while(|y| *y < end) {
+            let (rects, filled) = show(y);
+            let under = |r: &Rect| r.top() <= y && y < r.bottom();
+            let want: Vec<bool> = rects.iter().map(under).collect();
+            assert_eq!(filled, want, "{sense:?}, pointer at {y}");
+        }
+    }
+}
+
+/// A caption of a table that scrolls sideways has room for the scroll bar
+/// below it; a table that fits is as high as its parts.
+#[test]
+fn a_scrolled_caption_has_room_for_the_bar() {
+    let ctx = context(Style::vega());
+    let bar = Style::vega()
+        .scroll_area_scrollbar
+        .height
+        .get(State::HORIZONTAL);
+    let heights = [150.0, 640.0].map(|room| {
+        let show = |caption: bool| {
+            let mut height = 0.0;
+            pass(&ctx, Vec::new(), |ui| {
+                ui.set_max_width(room);
+                let table = Table::new().columns([Column::exact(200.0)]);
+                let table = table.id_salt((caption, room as i32));
+                let table = if caption { table.caption("Few") } else { table };
+                let shown = table.show(ui, |t| t.row().show(|r| r.text("INV001")).inner);
+                height = shown.response.rect.height();
+            });
+            height
+        };
+        [show(true), show(false)]
+    });
+    let [[wide, wide_bare], [fits, fits_bare]] = heights;
+    assert_eq!(wide - fits, bar.expect("a height"));
+    assert_eq!(wide_bare, fits_bare);
+}
+
 /// A table that appears under the pointer shows the row there filled at
 /// once: its measuring pass, where the rows have other heights, starts no
 /// fade.
@@ -2002,7 +2123,8 @@ fn table_snapshots() {
     common::snapshot_all("table", Vec2::new(480.0, 330.0), invoices);
 }
 
-/// A plain, a selected, an expanded and a hovered row, with checkboxes.
+/// A plain, a selected, an expanded, a hovered and a focused row, with
+/// checkboxes.
 #[test]
 fn table_states_snapshots() {
     let show = |ui: &mut egui::Ui| {
@@ -2018,12 +2140,18 @@ fn table_states_snapshots() {
                     r.head("State");
                     r.head("Amount");
                 });
-                for (state, [.., amount]) in ["Plain", "Selected", "Expanded", "Hovered", "Last"]
-                    .into_iter()
-                    .zip(INVOICES)
-                {
+                let states = [
+                    "Plain", "Selected", "Expanded", "Hovered", "Focused", "Last",
+                ];
+                for (state, [.., amount]) in states.into_iter().zip(INVOICES) {
                     let mut selected = state == "Selected";
                     let row = t.row().selected(selected).expanded(state == "Expanded");
+                    let focused = state == "Focused";
+                    let row = row.sense(if focused {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    });
                     row.show(|r| {
                         r.cell(|ui| ui.add(Checkbox::new(&mut selected)));
                         r.text(state);
@@ -2032,7 +2160,10 @@ fn table_states_snapshots() {
                 }
             });
     };
-    common::snapshot_all_with("table_states", Vec2::new(400.0, 320.0), show, |h| {
+    common::snapshot_all_with("table_states", Vec2::new(400.0, 360.0), show, |h| {
+        h.get_by_role_and_label(egui::accesskit::Role::Row, "Focused $550.00")
+            .focus();
+        h.run();
         h.get_by_label("Hovered").hover();
         h.run();
     });
