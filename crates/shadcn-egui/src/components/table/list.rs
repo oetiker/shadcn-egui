@@ -353,6 +353,11 @@ impl TableUi<'_> {
     /// such body, without a [`TableUi::row`] beside it unless `count` is 0;
     /// both fail a `debug_assert!`.
     ///
+    /// Rows scrolled past leave nothing in memory, but for the state egui
+    /// itself keeps of each text field
+    /// ([`Input`](crate::components::input::Input)) for as long as the app
+    /// runs.
+    ///
     /// Rows that overflow are a Tab stop, for the arrow keys, Page Up, Page
     /// Down, Home and End. The row that has the focus keeps it when it is
     /// scrolled away.

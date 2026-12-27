@@ -168,7 +168,8 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
   fails a `debug_assert!`. Reason: upstream's cells do not wrap, so equal rows are
   the normal case, and the total height is then exact without measuring.
 - The closure returns any `R`, so it may end in `row.show(..)`.
-- The body takes the height the `Ui` has, or `Table::height`, and shrinks to its rows
+- The table takes the height the `Ui` has, or `Table::height`: that of the whole table,
+  with header, footer and caption. The body gets what they leave, and shrinks to its rows
   when they fit. In a `Ui` without a finite height (inside a vertical scroll
   area) `Table::height` is required: a `debug_assert!` says so, and a release build
   takes the window's height.

@@ -31,6 +31,9 @@ struct Seen {
     notes: CellNotes,
     /// What it painted when it was last in view.
     painted: Option<Painted>,
+    /// It painted something else while it was cut off at other places: the
+    /// scroll did that, or a change of the content.
+    doubt: bool,
 }
 
 /// What a cell's widgets measured.
@@ -79,6 +82,17 @@ impl Content {
         self.changed == Some(frame)
     }
 
+    /// Whether the content is still to be measured: its size is that of a
+    /// width it may not keep.
+    pub(super) fn is_pending(&self) -> bool {
+        self.changed.is_some()
+    }
+
+    /// Whether the next pass is to look at it again.
+    pub(super) fn is_doubtful(&self) -> bool {
+        self.seen.is_some_and(|seen| seen.doubt)
+    }
+
     /// The content that took `size` in the measuring `room`.
     pub(super) fn measured(size: Vec2, room: f32, notes: CellNotes) -> Self {
         // An egui widget that takes all the room does not tell its least
@@ -101,14 +115,16 @@ impl Content {
 
     /// [`Content::unknown`] after its first pass, shown in `frame`, where it
     /// took `size` and was `offered` a width. What fills that or got less
-    /// than it asked for hides its need; where its column `grows`, it is to
-    /// be measured.
+    /// than it asked for hides its need, and so does text that wraps to more
+    /// than its row has room for (`too_high`); where its column `grows`, it
+    /// is to be measured.
     pub(super) fn first_shown(
         size: Vec2,
         offered: f32,
         notes: CellNotes,
         painted: Option<Painted>,
         grows: bool,
+        too_high: bool,
         frame: u64,
     ) -> Self {
         let fills = notes.fills || (size.x - offered).abs() <= EDGE;
@@ -122,19 +138,21 @@ impl Content {
                 width: size.x,
                 notes,
                 painted,
+                doubt: false,
             }),
-            changed: (grows && (fills || notes.capped)).then_some(frame),
+            changed: (grows && (fills || notes.capped || too_high)).then_some(frame),
         }
     }
 
     /// The content after a shown pass of `frame`, where it took `size` and
-    /// was `offered` a width.
+    /// was `offered` a width in a column that `grows` or not.
     pub(super) fn shown(
         self,
         size: Vec2,
         offered: f32,
         notes: CellNotes,
         painted: Option<Painted>,
+        grows: bool,
         frame: u64,
     ) -> Self {
         let near = |a: f32, b: f32| (a - b).abs() <= EDGE;
@@ -145,9 +163,16 @@ impl Content {
         let unseen = painted.is_some()
             && self.seen.is_some_and(|seen| seen.painted.is_none())
             && (notes.fills || notes.capped);
-        let repainted = before.zip(painted).is_some_and(|(old, new)| {
-            old.hash != new.hash && (0..2).all(|side| near(old.cut[side], new.cut[side]))
-        });
+        let both = before.zip(painted);
+        let other = both.is_some_and(|(old, new)| old.hash != new.hash);
+        let stands =
+            both.is_some_and(|(old, new)| (0..2).all(|side| near(old.cut[side], new.cut[side])));
+        // A sideways scroll brings text in and out, so a change of the
+        // content in the same pass does not show. Where its width does not
+        // tell it either, it is measured when the scroll stands.
+        let hides = notes.fills || notes.capped || near(size.x, offered);
+        let doubt = self.is_doubtful() || (grows && hides && other && !stands);
+        let repainted = stands && (other || doubt);
         let painted = painted.or(before);
         let changed =
             last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes) || repainted || unseen;
@@ -167,6 +192,7 @@ impl Content {
                 width: size.x,
                 notes,
                 painted,
+                doubt: doubt && !repainted,
             }),
             changed: self.changed.or((changed && !known).then_some(frame)),
         }

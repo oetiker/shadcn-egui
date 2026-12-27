@@ -479,11 +479,14 @@ impl TableRowUi<'_> {
         });
         // A line box is never lower than the line height.
         size.y = size.y.max(line);
+        let grows = |c: usize| !self.table.columns[c].is_exact();
+        let grows = slot.columns.clone().any(grows);
         let content = match prev {
             None if at_once => {
-                let grows = |c: usize| !self.table.columns[c].is_exact();
-                let grows = slot.columns.clone().any(grows);
-                let content = Content::first_shown(size, offered, notes, painted, grows, frame);
+                let pixel = 1.0 / ctx.pixels_per_point(); // behaviour-ok: one device pixel of rounding
+                let too_high = size.y > slot.inner.height() + pixel;
+                let content =
+                    Content::first_shown(size, offered, notes, painted, grows, too_high, frame);
                 let changed = content.changed_in(frame);
                 self.table.repaint |= changed;
                 self.unsure |= changed;
@@ -493,6 +496,7 @@ impl TableRowUi<'_> {
                 let by = Vec2::new(left, -up).round_to_pixels(ctx.pixels_per_point());
                 // Its place depends on its size: the widgets stand there from
                 // the next pass on, their picture does at once.
+                self.table.repaint |= by != Vec2::ZERO;
                 ctx.graphics_mut(|g| {
                     let list = g.entry(layer);
                     for shape in first..list.next_idx().0 {
@@ -507,8 +511,11 @@ impl TableRowUi<'_> {
                 Content::measured(size, offered, notes)
             }
             Some(prev) => {
-                let content = prev.shown(size, offered, notes, painted, frame);
+                let content = prev.shown(size, offered, notes, painted, grows, frame);
                 self.table.repaint |= content.changed_in(frame);
+                // Out of view there is nothing to look at: it waits.
+                self.table.repaint |= painted.is_some() && content.is_doubtful();
+                self.unsure |= content.is_pending();
                 let room = slot.inner.width();
                 let moved = (content.width_in(room) - prev.width_in(room)).abs();
                 self.table.redo |= (size.y - prev.size.y).abs() > TOLERANCE

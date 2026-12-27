@@ -11,7 +11,8 @@ use shadcn_egui::components::progress::Progress;
 use shadcn_egui::components::scroll_area::ScrollArea;
 use shadcn_egui::components::table::{Column, Table, TableRow, TableUi};
 use shadcn_egui::style::Style;
-use shadcn_egui::{Palette, Theme};
+use shadcn_egui::{layout, Palette, Theme};
+use std::time::Duration;
 
 const M: usize = 1_000_000;
 /// The room of the table: 440 points for its rows between a header of 41
@@ -75,6 +76,8 @@ struct App {
     passes: usize,
     page_offset: f32,
     out: Option<egui::FullOutput>,
+    /// How long the last frame lets the app wait for the next one.
+    delay: Duration,
 }
 
 type Cells<'a> = dyn FnMut(TableRow<'_>, usize) -> egui::Response + 'a;
@@ -99,6 +102,7 @@ impl App {
             passes: 0,
             page_offset: 0.0,
             out: None,
+            delay: Duration::MAX,
         }
     }
 
@@ -189,6 +193,7 @@ impl App {
         });
         self.page_offset = page_offset;
         self.passes = out.platform_output.num_completed_passes;
+        self.delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         self.out = Some(common::no_textures(out));
         seen.expect("the table ran")
     }
@@ -590,6 +595,8 @@ fn tall(app: &mut App) {
 fn taller_cell_panics_in_debug() {
     let mut app = App::new(100);
     app.text(vec![]);
+    // The cell's column is measured for it in the second frame.
+    tall(&mut app);
     tall(&mut app);
 }
 
@@ -996,6 +1003,265 @@ fn a_jump_shows_widgets_at_once_and_in_place() {
             assert!(by.length() <= 1.0, "{name} moved by {by:?}");
         }
     }
+}
+
+/// The widgets of a row that a jump brought into view take the pointer where
+/// they are painted: the app is asked for the frame that moves them there,
+/// also when nothing else happens.
+#[test]
+fn a_tap_after_a_jump_hits_the_widget_that_is_painted_there() {
+    for align in [Align::Min, Align::Center, Align::Max] {
+        let mut app = App::new(M);
+        app.set = Box::new(|table| table.row_height(61.0));
+        app.columns = vec![Column::exact(100.0), Column::exact(300.0).align(align)];
+        let mut clicked = vec![];
+        let mut show = |app: &mut App, events| {
+            app.cells(events, &mut |row, i| {
+                let row = row.show(|r| {
+                    r.text("Text");
+                    let button = r.cell(|ui| ui.add(Button::new(format!("B{i}"))));
+                    if button.expect("a cell").inner.clicked() {
+                        clicked.push(i);
+                    }
+                });
+                row.response
+            });
+        };
+        for _ in 0..40 {
+            show(&mut app, vec![]);
+        }
+        assert!(
+            app.delay > Duration::from_secs(1),
+            "at rest: {:?}",
+            app.delay
+        );
+        app.go = Some((5000, Some(Align::Min)));
+        show(&mut app, vec![]);
+        assert_eq!(app.delay, Duration::ZERO, "{align:?}");
+        let texts = common::text_shapes(app.out.as_ref().expect("a frame"));
+        let text = texts.iter().find(|t| t.galley.text() == "B5003");
+        let at = text.expect("a button").visual_bounding_rect().center();
+        show(&mut app, vec![]);
+        show(&mut app, common::click(at));
+        show(&mut app, vec![]);
+        assert_eq!(clicked, [5003], "{align:?}");
+    }
+}
+
+/// Rows with an egui label that wraps: short texts, then longer ones.
+fn wrapped(app: &mut App, events: Vec<Event>) -> (Seen, f32) {
+    let mut width = 0.0;
+    let seen = app.cells(events, &mut |row, i| {
+        let text = ["Short", "A long text of several words in a cell"][usize::from(i >= 25)];
+        let row = row.show(|r| {
+            let cell = r.cell(|ui| ui.add(egui::Label::new(text).wrap()));
+            width = cell.expect("a cell").response.rect.width();
+            r.text("Text");
+        });
+        row.response
+    });
+    (seen, width)
+}
+
+/// Text that wraps only until its column has its width is not too high,
+/// however fast the row came; it ends on one line.
+#[test]
+fn a_wrapped_text_is_checked_at_its_settled_width() {
+    let columns = vec![Column::auto(), Column::remainder()];
+    let mut slow = App::new(100);
+    slow.columns.clone_from(&columns);
+    for _ in 0..80 {
+        wrapped(&mut slow, wheel(MID, vec2(0.0, -15.0)));
+    }
+    let mut wide = 0.0;
+    for _ in 0..40 {
+        let (seen, width) = wrapped(&mut slow, vec![]);
+        assert!(seen.first().0 >= 25, "{:?}", seen.first());
+        wide = width;
+    }
+    assert!(wide > 200.0, "{wide}");
+    // The rows after the jump are all long, or only those in view are.
+    for (count, to) in [(100, 30), (38, 37)] {
+        for step in [0.0, -300.0] {
+            let mut app = App::new(count);
+            app.columns.clone_from(&columns);
+            for _ in 0..3 {
+                wrapped(&mut app, vec![]);
+            }
+            if step == 0.0 {
+                app.go = Some((to, Some(Align::Min)));
+                wrapped(&mut app, vec![]);
+            } else {
+                for _ in 0..10 {
+                    wrapped(&mut app, wheel(MID, vec2(0.0, step)));
+                }
+            }
+            let last = (0..60).map(|_| wrapped(&mut app, vec![]).1).last();
+            let last = last.expect("frames");
+            assert!((last - wide).abs() < 0.1, "{count} {step}: {last} {wide}");
+            assert_eq!(app.passes, 1);
+        }
+    }
+}
+
+/// The content of a row changes during a sideways scroll, and then the row is
+/// only partly in view: that does not keep the app busy.
+#[test]
+fn a_table_scrolled_both_ways_comes_to_rest() {
+    let show = |app: &mut App, events, closed: bool| {
+        app.cells(events, &mut |row, i| {
+            let row = row.show(|r| {
+                r.text("Text");
+                if i == 1 {
+                    r.text("The bank is closed on Monday and on Tuesday");
+                    return;
+                }
+                // Fills its cell, and needs no second pass for a new text.
+                r.cell(|ui| {
+                    let text = ["Open", "Closed"][usize::from(closed)];
+                    let room = vec2(ui.available_width(), 20.0);
+                    ui.add(egui::Button::new(text).min_size(room));
+                });
+            });
+            row.response
+        })
+    };
+    for change in 0..6 {
+        let mut app = App::new(M);
+        app.set = Box::new(|table| table.row_height(61.0));
+        app.columns = vec![Column::exact(500.0), Column::auto()];
+        for _ in 0..5 {
+            show(&mut app, vec![], false);
+        }
+        for frame in 0..=change {
+            show(&mut app, wheel(MID, vec2(-9.0, 0.0)), frame == change);
+        }
+        show(&mut app, wheel(MID, vec2(0.0, -8.0)), true);
+        let mut frames = 0;
+        while {
+            show(&mut app, vec![], true);
+            app.delay < Duration::from_secs(1)
+        } {
+            frames += 1;
+            assert!(
+                frames < 100,
+                "change {change}: a frame is asked for again and again"
+            );
+        }
+    }
+}
+
+/// Nothing is measured under a held pointer: the check waits with it.
+#[test]
+fn a_wrapped_text_is_not_checked_under_a_held_pointer() {
+    let mut app = App::new(100);
+    app.columns = vec![Column::auto(), Column::remainder()];
+    for _ in 0..3 {
+        wrapped(&mut app, vec![]);
+    }
+    let (_, short) = wrapped(&mut app, common::pointer_down(MID));
+    app.go = Some((30, Some(Align::Min)));
+    for _ in 0..5 {
+        // egui rounds the size of the content to 1/32 point.
+        assert!((wrapped(&mut app, vec![]).1 - short).abs() < 1.0);
+    }
+    wrapped(&mut app, common::pointer_up(MID));
+    let wide = (0..5).map(|_| wrapped(&mut app, vec![]).1).last();
+    assert!(wide.expect("frames") > short + 100.0, "{short} {wide:?}");
+}
+
+/// Content that is too high at any width fails also after a jump.
+#[test]
+#[should_panic(expected = "give `Table::row_height` the height of the tallest")]
+fn taller_cell_panics_after_a_jump_in_debug() {
+    let mut app = App::new(M);
+    for go in [None, Some((5000, Some(Align::Min))), None, None, None, None] {
+        app.go = go;
+        app.cells(vec![], &mut |row, i| {
+            let height = if i < 1000 { 10.0 } else { 60.0 };
+            let row = row.show(|r| {
+                r.cell(|ui| ui.allocate_response(vec2(20.0, height), Sense::hover()));
+                r.text("Text");
+            });
+            row.response
+        });
+    }
+}
+
+/// A row that comes beside the view and wants a second pass gets it in the
+/// next frame: that one is asked for.
+#[test]
+fn a_new_alert_beside_the_view_asks_for_the_next_frame() {
+    let mut app = App::new(M);
+    app.set = Box::new(|table| table.row_height(61.0));
+    app.columns = vec![Column::exact(300.0), Column::exact(100.0)];
+    let show = |app: &mut App| {
+        // Rows the first frames do not draw have an Alert.
+        app.cells(vec![], &mut |row, i| {
+            let row = row.show(|r| {
+                r.cell(|ui| {
+                    if i > 9 {
+                        Alert::new().show(ui, |ui| ui.add(AlertTitle::new("Heads up")));
+                    }
+                });
+                r.text("Text");
+            });
+            row.response
+        })
+    };
+    for _ in 0..40 {
+        show(&mut app);
+    }
+    let last = *show(&mut app).indices().last().expect("rows");
+    assert!(last <= 9, "{last}");
+    assert!(
+        app.delay > Duration::from_secs(1),
+        "at rest: {:?}",
+        app.delay
+    );
+    app.go = Some((10 - last, Some(Align::Min)));
+    let seen = show(&mut app);
+    assert_eq!(
+        seen.indices().last(),
+        Some(&10),
+        "one new row, beside the view"
+    );
+    assert_eq!((app.passes, app.delay), (1, Duration::ZERO));
+}
+
+/// Rows that are gone leave nothing in egui's memory, whatever the crate's
+/// widgets in their cells keep there.
+#[test]
+fn rows_scrolled_past_leave_no_memory() {
+    let mut app = App::new(M);
+    app.set = Box::new(|table| table.row_height(61.0));
+    app.columns = vec![Column::auto(); 3];
+    let show = |app: &mut App| {
+        app.cells(vec![], &mut |row, i| {
+            let row = row.show(|r| {
+                r.text(format!("Row {i}"));
+                r.cell(|ui| {
+                    layout::row(ui, 4.0, |ui| {
+                        ui.add(Button::new("A"));
+                        ui.add(Button::new("B"));
+                    })
+                });
+                r.cell(|ui| Alert::new().show(ui, |ui| ui.add(AlertTitle::new("Heads up"))));
+            });
+            row.response
+        });
+        app.ctx.data(|d| d.len())
+    };
+    let mut before = 0;
+    for _ in 0..5 {
+        before = show(&mut app);
+    }
+    for row in (0..5000).step_by(50) {
+        app.go = Some((row, Some(Align::Min)));
+        show(&mut app);
+    }
+    let after = show(&mut app);
+    assert!(after <= before + 50, "{before} entries, then {after}");
 }
 
 /// The rows take what is left, also when that is less than one row.

@@ -1404,6 +1404,73 @@ fn a_filling_row_is_measured_once_when_it_comes_into_view() {
     assert_eq!(end, 0.0);
 }
 
+/// A cell that is partly out of view sideways gets its new width also when
+/// its content changes in a frame that scrolls: the width is not lost, only
+/// found when the table stands still.
+#[test]
+fn content_that_changes_during_a_sideways_scroll_gets_its_width() {
+    let long = "The bank is closed on Monday and on Tuesday and on Friday";
+    // The last column's width; the first cell's alert fills it.
+    let show = |ctx: &egui::Context, events, text: &str| {
+        pass(ctx, events, |ui| {
+            let table = Table::new().columns([Column::exact(500.0), Column::auto()]);
+            let table = table.show(ui, |t| {
+                let mut width = 0.0;
+                for text in [text, "The bank is closed on Monday"] {
+                    t.row().show(|r| {
+                        r.text("Rest");
+                        let cell = r.cell(|ui| alert(ui, text));
+                        width = cell.expect("a cell").response.rect.width();
+                    });
+                }
+                width
+            });
+            table.inner
+        })
+    };
+    let settled = |text: &str| {
+        let ctx = context(Style::nova());
+        for _ in 0..4 {
+            show(&ctx, Vec::new(), text);
+        }
+        let width = show(&ctx, Vec::new(), text).0;
+        (ctx, width)
+    };
+    let (_, new) = settled(long);
+    let sideways = || {
+        vec![
+            egui::Event::PointerMoved(egui::pos2(50.0, 20.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(-10.0, 0.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    for at in 0..8 {
+        let (ctx, before) = settled("Closed");
+        assert!(new > before + 20.0, "{new} for {before}");
+        for frame in 0..8 {
+            let text = if frame < at { "Closed" } else { long };
+            let (_, passes, _) = show(&ctx, sideways(), text);
+            assert!(passes == 1 || frame >= at, "{passes} passes");
+        }
+        // As an app that paints on demand: until no frame is asked for.
+        let mut frames = 0;
+        while show(&ctx, Vec::new(), long).2 < Duration::from_secs(1) {
+            frames += 1;
+            assert!(frames < 100, "the table does not come to rest");
+        }
+        let after = show(&ctx, Vec::new(), long).0;
+        assert!(
+            (after - new).abs() < 0.1,
+            "changed at {at}: {after}, not {new}"
+        );
+    }
+}
+
 /// The cell's content is painted in every frame, also where a field takes a
 /// badge's place, and where a field's width follows an animation; the
 /// column ends as wide as in a new table. No width is that of a room: such
