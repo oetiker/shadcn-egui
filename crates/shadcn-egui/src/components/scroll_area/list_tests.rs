@@ -1,8 +1,9 @@
 //! [`ScrollArea::show_list`]: a stretch of a long list that moves along
 //! between passes.
 
+use super::list::{target_pending, text_shows_target};
 use super::*;
-use egui::{pos2, vec2, Event, Pos2};
+use egui::{pos2, vec2, Align, Event, Pos2};
 
 const M: u64 = 1_000_000;
 /// More rows than a `u32` counts.
