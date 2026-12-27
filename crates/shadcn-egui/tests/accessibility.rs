@@ -11,6 +11,7 @@ use shadcn_egui::components::input::Input;
 use shadcn_egui::components::select::Select;
 use shadcn_egui::components::shared::widget_info_with_role;
 use shadcn_egui::components::switch::Switch;
+use shadcn_egui::components::table::{Column, Table};
 use shadcn_egui::components::textarea::Textarea;
 use shadcn_egui::Theme;
 
@@ -524,5 +525,90 @@ fn a_disabled_ui_disables_no_part_without_a_disabled_state() {
                 }
             }
         }
+    }
+}
+
+/// A table reports its rows and cells with their places, counted from 0 over
+/// the header, the body and the footer, as the browser reports upstream's
+/// `<table>`; also where it scrolls sideways.
+#[test]
+fn roles_and_indexes() {
+    for width in [400.0, 80.0] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, 400.0))
+            .build_ui(|ui| {
+                Theme::vega().apply(ui.ctx());
+                Table::new()
+                    .columns([Column::auto(), Column::auto(), Column::auto()])
+                    .caption("Recent invoices")
+                    .show(ui, |t| {
+                        t.header(|r| {
+                            r.head("Invoice");
+                            r.head("Status");
+                            r.head("Amount");
+                        });
+                        t.row().show(|r| {
+                            r.text("INV001");
+                            r.text("Paid");
+                            r.text("$250.00");
+                        });
+                        let click = egui::Sense::click();
+                        t.row().selected(true).sense(click).show(|r| {
+                            r.text("INV002");
+                            r.cell(|ui| ui.add(Button::new("Open")));
+                            r.text("$150.00");
+                        });
+                        t.row().selected(false).show(|r| {
+                            r.text("INV003");
+                            r.text("Unpaid");
+                            r.text("$350.00");
+                        });
+                        t.footer(|r| {
+                            r.cell_span(2, |ui| ui.label("Total"));
+                            r.text("$750.00");
+                        });
+                    });
+            });
+        harness.run();
+        let table = harness.get_by_role_and_label(Role::Table, "Recent invoices");
+        let data = |node: &egui_kittest::Node<'_>| node.accesskit_node().data().clone();
+        assert_eq!(data(&table).row_count(), Some(5));
+        assert_eq!(data(&table).column_count(), Some(3));
+
+        let rows: Vec<_> = table.get_all_by_role(Role::Row).collect();
+        let indexes: Vec<_> = rows.iter().map(|row| data(row).row_index()).collect();
+        assert_eq!(indexes, [0, 1, 2, 3, 4].map(Some));
+        let selected: Vec<_> = rows.iter().map(|row| data(row).is_selected()).collect();
+        assert_eq!(selected, [None, None, Some(true), Some(false), None]);
+        // The row that takes the focus has a name.
+        assert_eq!(
+            rows[2].accesskit_node().label().as_deref(),
+            Some("INV002 $150.00")
+        );
+
+        for (at, name) in ["Invoice", "Status", "Amount"].into_iter().enumerate() {
+            let head = rows[0].get_by_role_and_label(Role::ColumnHeader, name);
+            assert_eq!(data(&head).column_index(), Some(at), "{name}");
+        }
+        for (row, want) in [(1, vec![0, 1, 2]), (2, vec![0, 1, 2]), (4, vec![0, 2])] {
+            let cells: Vec<_> = rows[row].get_all_by_role(Role::Cell).collect();
+            let columns: Vec<_> = cells
+                .iter()
+                .map(|cell| data(cell).column_index().expect("an index"))
+                .collect();
+            assert_eq!(columns, want, "row {row}");
+            for cell in &cells {
+                assert_eq!(data(cell).row_index(), Some(row));
+                let (outer, inner) = (rows[row].rect(), cell.rect());
+                // A row's edges are rounded to 1/32 point.
+                assert!(
+                    outer.expand(0.05).contains_rect(inner),
+                    "{inner} not in {outer}, row {row}"
+                );
+            }
+        }
+        let total = rows[4].get_all_by_role(Role::Cell).next();
+        assert_eq!(data(&total.expect("a cell")).column_span(), Some(2));
+        rows[2].get_by_role_and_label(Role::Button, "Open");
     }
 }

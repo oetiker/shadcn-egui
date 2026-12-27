@@ -25,6 +25,7 @@ use crate::components::separator::{separator, Separator};
 use crate::components::slider::Slider;
 use crate::components::spinner::Spinner;
 use crate::components::switch::toggle;
+use crate::components::table::{Column, Table};
 use crate::components::tabs::Tabs;
 use crate::components::text::TextLook;
 use crate::components::textarea::Textarea;
@@ -672,6 +673,7 @@ fn gallery_components(ui: &mut egui::Ui, state: &mut GalleryState) {
                 tabs_group(ui, state);
                 spinner_group(ui);
                 item_group(ui);
+                table_group(ui);
             });
         });
     });
@@ -942,6 +944,61 @@ fn item_group(ui: &mut egui::Ui) {
                 }
             });
         });
+    });
+}
+
+/// shadcn-svelte's table demo with its first four invoices, the status in a
+/// badge, and rows to select by a click.
+fn table_group(ui: &mut egui::Ui) {
+    group(ui, "Table", "A click selects a row.", |ui| {
+        // The selection lives in egui's memory: the gallery keeps no app
+        // state for it.
+        let key = egui::Id::unique("shadcn_egui::reference::table_selected");
+        let mut selected = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(1);
+        Table::new()
+            .columns([
+                Column::exact(100.0),
+                Column::auto(),
+                Column::auto(),
+                Column::auto().align(egui::Align::Max),
+            ])
+            .caption("A list of your recent invoices.")
+            .show(ui, |t| {
+                t.header(|r| {
+                    for name in ["Invoice", "Status", "Method", "Amount"] {
+                        r.head(name);
+                    }
+                });
+                for (i, [invoice, status, method, amount]) in [
+                    ["INV001", "Paid", "Credit Card", "$250.00"],
+                    ["INV002", "Pending", "PayPal", "$150.00"],
+                    ["INV003", "Unpaid", "Bank Transfer", "$350.00"],
+                    ["INV004", "Paid", "Credit Card", "$450.00"],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let row = t.row().selected(i == selected).sense(egui::Sense::click());
+                    let row = row.show(|r| {
+                        r.text(invoice);
+                        r.cell(|ui| ui.add(Badge::new(status).variant(BadgeVariant::Outline)));
+                        r.text(method);
+                        r.text(amount);
+                    });
+                    if row.response.clicked() {
+                        selected = i;
+                    }
+                }
+                t.footer(|r| {
+                    r.cell_span(3, |ui| {
+                        // `ui.label` would not take the footer's weight.
+                        let look = TextLook::resolve(ui, &[], State::NONE);
+                        look.label(ui, "Total", egui::TextWrapMode::Extend)
+                    });
+                    r.text("$1,200.00");
+                });
+            });
+        ui.data_mut(|d| d.insert_temp(key, selected));
     });
 }
 

@@ -1,15 +1,19 @@
 //! A table's rows and cells.
 
 use super::content::Content;
-use super::{hide, Part, RowMemory, TableState, TOLERANCE};
-use crate::components::shared::{content_ui, on_pixels, part_painter, part_ui, RecipeBox};
+use super::{hide, node_bounds, Part, RowMemory, TableState, TOLERANCE};
+use crate::components::shared::{
+    content_ui, interaction_state, on_pixels, part_painter, part_ui, pressable,
+    widget_info_with_role, ActivationKeys, RecipeBox,
+};
 use crate::components::text::{content_scope, TextLook};
 use crate::layout;
 use crate::style::{pick, pick_len, Recipe, State, TextAlign};
+use egui::accesskit::{self, Role};
 use egui::emath::GuiRounding as _;
 use egui::{
     Align, Id, InnerResponse, Layout, Rect, Response, Sense, TextWrapMode, Ui, UiBuilder, Vec2,
-    WidgetText,
+    WidgetInfo, WidgetText,
 };
 use std::ops::{Deref, DerefMut, Range};
 
@@ -22,6 +26,14 @@ pub(super) enum Kind {
     Cell,
 }
 
+/// The place of a row among the rows of its [`Part`], also among those that
+/// are not drawn.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowInfo {
+    pub(crate) index: u64,
+    pub(crate) count: u64,
+}
+
 /// A row of a [`Table`](super::Table)'s body, from
 /// [`TableUi::row`](super::TableUi::row): `t.row().show(|r| ..)`.
 #[must_use = "Call .show(|r| ..)"]
@@ -29,9 +41,58 @@ pub struct TableRow<'a> {
     pub(super) ui: &'a mut Ui,
     pub(super) table: &'a mut TableState,
     pub(super) part: Part,
+    pub(super) info: RowInfo,
+    pub(super) selected: Option<bool>,
+    pub(super) expanded: bool,
+    pub(super) sense: Sense,
 }
 
 impl TableRow<'_> {
+    /// Whether the app has selected the row (`data-state="selected"`): it
+    /// is filled, and assistive technology hears that it is selected. A row
+    /// that never gets this call counts as not selectable.
+    #[inline]
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
+
+    /// Whether the row's details are open, by a button in it or below it
+    /// (upstream's `has-aria-expanded:`): it is filled as under the pointer.
+    #[inline]
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = expanded;
+        self
+    }
+
+    /// What the row reacts to; without this call, to nothing.
+    ///
+    /// A row that senses clicks is a Tab stop, with a focus ring inside its
+    /// edge, and Enter clicks it:
+    ///
+    /// ```
+    /// # egui::__run_test_ui(|ui| {
+    /// use shadcn_egui::components::table::{Column, Table};
+    /// let mut open = None;
+    /// Table::new().columns([Column::auto()]).show(ui, |t| {
+    ///     for id in ["INV001", "INV002"] {
+    ///         let row = t.row().sense(egui::Sense::click()).show(|r| r.text(id));
+    ///         if row.response.clicked() {
+    ///             open = Some(id);
+    ///         }
+    ///     }
+    /// });
+    /// # });
+    /// ```
+    ///
+    /// A widget in a cell takes its clicks for itself. The text of the
+    /// cells gives them to the row, so it cannot be selected.
+    #[inline]
+    pub fn sense(mut self, sense: Sense) -> Self {
+        self.sense = sense;
+        self
+    }
+
     /// Shows the row: `add` draws its cells, from the first column to the
     /// last. The response is the row's, over the table's whole width.
     ///
@@ -39,30 +100,39 @@ impl TableRow<'_> {
     /// `debug_assert!`; a release build leaves missing cells empty and does
     /// not draw extra ones.
     pub fn show<R>(self, add: impl FnOnce(&mut TableRowUi<'_>) -> R) -> InnerResponse<R> {
-        let Self { ui, table, part } = self;
+        let Self {
+            ui,
+            table,
+            part,
+            info,
+            selected,
+            expanded,
+            sense,
+        } = self;
         table.enter(ui, part);
-        let index = table.next.counts[part as usize];
         table.next.counts[part as usize] += 1;
-        let key = table.id.with((part, index));
+        let key = table.id.with((part, info.index));
+        let row_index = table.row_index(part, info);
 
         let looks = table.looks.clone();
-        // The last row is known from the previous pass. Header rows keep
-        // their line, as upstream's `[&_tr]:border-b` gives it to each.
-        let last = part != Part::Header
-            && (table.measuring || index + 1 == table.prev.counts[part as usize]);
+        // Header rows keep their line, as upstream's `[&_tr]:border-b` gives
+        // it to each.
+        let last = part != Part::Header && info.index + 1 == info.count;
         let row = [looks.row()];
-        let row_state = |last| looks.state(ui, State::NONE.with(State::LAST, last));
-        let row_box = |st| RecipeBox::resolve(ui.ctx(), &looks.theme, &row, st);
-        if table.measuring && last && index > 0 {
+        let context = State::NONE
+            .with(State::SELECTED, selected == Some(true))
+            .with(State::EXPANDED, expanded);
+        let row_state = |last| looks.state(ui, context.with(State::LAST, last));
+        let ctx = ui.ctx().clone();
+        let row_box = |st| RecipeBox::resolve(&ctx, &looks.theme, &row, st);
+        let st = row_state(last);
+        let [line_top, _, line_bottom, _] = row_box(st).border_widths();
+        if table.measuring && last && info.index > 0 {
             // The first pass takes each row for the last one: the row
             // before this one was not, and has a line.
             let [_, _, line, _] = row_box(row_state(false)).border_widths();
-            let [_, _, last_line, _] = row_box(row_state(true)).border_widths();
-            ui.add_space(line - last_line);
+            ui.add_space(line - line_bottom);
         }
-        let st = looks.state(ui, State::NONE.with(State::LAST, last));
-        let row_box = RecipeBox::resolve(ui.ctx(), &looks.theme, &row, st);
-        let [line_top, _, line_bottom, _] = row_box.border_widths();
 
         // The row is as high as its cells were in the previous pass, so
         // its rectangle is known before they run; a new row starts with
@@ -77,16 +147,36 @@ impl TableRow<'_> {
             Rect::from_min_size(origin, size).round_ui()
         };
         let mut rect = rect_of(height);
-        let mut response = ui.interact(rect, key, Sense::hover());
+        // Before the cells: a widget in one of them lies above the row and
+        // takes the pointer.
+        let mut response = ui.interact(rect, key, sense);
+        pressable(&mut response, ActivationKeys::Enter);
+        // CSS's `:hover` holds over the row's widgets too. egui keeps the
+        // last place of a pointer that left the window.
+        let present = ctx.input(|i| i.pointer.has_pointer());
+        let hovered = present && ui.rect_contains_pointer(rect);
+        let st = interaction_state(&looks.theme, &response, st.with(State::HOVER, hovered));
+        widget_info_with_role(&response, Role::Row, || WidgetInfo::new(Role::Row));
+        ui.ctx().accesskit_node_builder(key, |node| {
+            node.set_row_index(row_index);
+            if let Some(selected) = selected {
+                node.set_selected(selected);
+            }
+        });
+        let mut row_box = row_box(st);
+        if !table.measuring {
+            // The measuring pass has the rows in other places: what the
+            // pointer is over there starts no fade.
+            row_box = row_box.transitioned(ui.ctx(), key, &row, st);
+        }
         let chain: [&[&Recipe]; 3] = [&row, &[looks.part(part)], &[looks.table()]];
-        row_box.paint(
-            &part_painter(ui, key, &chain, st),
-            on_pixels(ui.ctx(), rect),
-        );
+        let painter = part_painter(ui, key, &chain, st);
+        row_box.paint(&painter, on_pixels(ui.ctx(), rect));
 
         let mut row_ui = ui.new_child(
             UiBuilder::new()
                 .scope_id(key.with("ui"))
+                .accessibility_parent(key)
                 .max_rect(rect)
                 .layout(Layout::top_down(Align::Min)),
         );
@@ -94,11 +184,16 @@ impl TableRow<'_> {
         row_ui.spacing_mut().item_spacing = table.spacing;
         // `whitespace-nowrap` of the head and the cell.
         row_ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+        if sense.interactive() {
+            // Selectable text would take the row's clicks.
+            row_ui.style_mut().interaction.selectable_labels = false;
+        }
         let columns = table.columns.len();
         let mut row = TableRowUi {
             ui: &mut row_ui,
             key,
             part,
+            row_index,
             state: st,
             cells: Rect::from_min_max(
                 rect.min + Vec2::new(0.0, line_top),
@@ -110,14 +205,23 @@ impl TableRow<'_> {
                 height: 0.0,
                 cells: vec![None; columns],
             },
+            names: Vec::new(),
             table,
         };
         let inner = add(&mut row);
-        let (filled, next) = (row.column, row.next);
+        let (filled, next, names) = (row.column, row.next, row.names);
         debug_assert!(
             filled == columns,
             "a table row fills its {columns} columns, this one filled {filled}"
         );
+        if sense.senses_click() {
+            // What the focus lands on has a name: the row's texts.
+            ui.ctx()
+                .accesskit_node_builder(key, |node| node.set_labelled_by(names));
+        }
+        if st.contains(State::FOCUS_VISIBLE) {
+            looks.focus_ring(&painter, on_pixels(ui.ctx(), rect), st);
+        }
 
         let measured = next.height;
         if table.measuring {
@@ -143,6 +247,8 @@ pub struct TableRowUi<'a> {
     table: &'a mut TableState,
     key: Id,
     part: Part,
+    /// The row's place in the table, from 0.
+    row_index: usize,
     state: State,
     /// The row without its lines: the cells' height.
     cells: Rect,
@@ -152,6 +258,8 @@ pub struct TableRowUi<'a> {
     /// the cell starts in, and what this pass measures.
     prev: Vec<Option<Content>>,
     next: RowMemory,
+    /// The accessibility nodes of the row's texts.
+    names: Vec<accesskit::NodeId>,
 }
 
 impl Deref for TableRowUi<'_> {
@@ -303,6 +411,11 @@ impl TableRowUi<'_> {
         let response = part_ui(&mut cell, slot.id, &chain, self.state, |ui| {
             look.label(ui, text, TextWrapMode::Extend)
         });
+        let name = response.id.accesskit_id();
+        self.ui
+            .ctx()
+            .accesskit_node_builder(slot.id, |node| node.push_labelled_by(name));
+        self.names.push(name);
         self.measured(&slot, size);
         Some(response)
     }
@@ -364,8 +477,13 @@ impl TableRowUi<'_> {
     /// the browser's max-content.
     fn cell_ui(&mut self, slot: &Slot, content: Option<Content>, line: f32) -> Ui {
         let inner = slot.inner;
+        let role = match slot.kind {
+            Kind::Head => Role::ColumnHeader,
+            Kind::Cell => Role::Cell,
+        };
         let mut builder = UiBuilder::new()
             .scope_id(slot.id)
+            .accessibility_role(role)
             .layout(Layout::left_to_right(Align::Center));
         let (left, right, top) = if let Some(content) = content {
             let width = content.width_in(inner.width());
@@ -391,6 +509,14 @@ impl TableRowUi<'_> {
         if content.is_none() {
             hide(&mut cell);
         }
+        cell.ctx().accesskit_node_builder(slot.id, |node| {
+            node.set_row_index(self.row_index);
+            node.set_column_index(slot.columns.start);
+            if slot.columns.len() > 1 {
+                node.set_column_span(slot.columns.len());
+            }
+            node.set_bounds(node_bounds(slot.rect));
+        });
         cell
     }
 

@@ -17,6 +17,7 @@ mod content;
 mod row;
 
 pub use columns::Column;
+pub(crate) use row::RowInfo;
 pub use row::{TableRow, TableRowUi};
 
 use crate::components::scroll_area::ScrollArea;
@@ -24,13 +25,14 @@ use crate::components::shared::{on_pixels, part_painter, part_ui, RecipeBox};
 use crate::components::text::TextLook;
 use crate::layout;
 use crate::style::app::{default_variant, Resolved};
-use crate::style::{pick_len, Prop, Recipe, State, Style};
+use crate::style::{pick, pick_len, Prop, Recipe, State, Style};
 use crate::Theme;
 use content::Content;
+use egui::accesskit::{self, Role};
 use egui::layers::ShapeIdx;
 use egui::{
-    Align, Id, IdMap, IdSalt, InnerResponse, Layout, Rect, Sense, Shape, TextWrapMode, Ui,
-    UiBuilder, Vec2, WidgetText,
+    Align, CornerRadius, Id, IdMap, IdSalt, InnerResponse, Layout, Painter, Rect, Sense, Shape,
+    Stroke, StrokeKind, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
 };
 use row::Kind;
 use std::fmt::Debug;
@@ -229,8 +231,6 @@ impl Table {
         if measuring {
             hide(&mut frame);
         }
-        // The node the rows' nodes go in, made before them.
-        ui.ctx().accesskit_node_builder(id, |_| {});
         let back = RecipeBox::reserve(&frame);
 
         let mut state = TableState {
@@ -254,6 +254,7 @@ impl Table {
             prev,
             spans: Vec::new(),
             open: None,
+            rows: [0; 3],
             redo: false,
             repaint: false,
         };
@@ -277,8 +278,17 @@ impl Table {
                 } else {
                     state.width
                 };
-                looks.caption(ui, id, text, width);
+                let name = looks.caption(ui, id, text, width).accesskit_id();
+                // The caption is in the table's own node, as upstream's.
+                ui.ctx()
+                    .accesskit_node_builder(ui.unique_id(), |node| node.push_labelled_by(name));
             }
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(Role::Table);
+                node.set_row_count(state.rows.iter().sum::<u64>() as usize);
+                node.set_column_count(state.columns.len());
+                node.set_bounds(node_bounds(Rect::from_min_max(min, max)));
+            });
             (inner, ui.cursor().top() - min.y)
         };
         let (inner, height) = if !measuring && natural > room + TOLERANCE {
@@ -324,6 +334,17 @@ impl Table {
 /// the passes after.
 fn hide(ui: &mut Ui) {
     ui.set_opacity(0.0); // behaviour-ok: not painted, not a design token
+}
+
+/// `rect` as an accessibility node's bounds. egui gives them to widgets
+/// only, and a cell's node is its `Ui`'s.
+fn node_bounds(rect: Rect) -> accesskit::Rect {
+    accesskit::Rect {
+        x0: rect.min.x.into(),
+        y0: rect.min.y.into(),
+        x1: rect.max.x.into(),
+        y1: rect.max.y.into(),
+    }
 }
 
 /// Where each column of `widths` begins, from the table's left edge.
@@ -411,6 +432,9 @@ pub(crate) struct TableState {
     /// The cells over several columns, and the width each needs.
     spans: Vec<(Range<usize>, f32)>,
     open: Option<OpenPart>,
+    /// The number of rows of each [`Part`] drawn so far, those of it that
+    /// are not drawn included.
+    rows: [u64; 3],
     /// This pass used a measure that turned out to be wrong.
     redo: bool,
     /// A cell's content changed: the next frame measures it.
@@ -426,6 +450,13 @@ impl TableState {
         } else {
             self.spans.push((columns, width));
         }
+    }
+
+    /// Notes a row of `part`: its place among the rows of all parts, from 0.
+    fn row_index(&mut self, part: Part, info: RowInfo) -> usize {
+        self.rows[part as usize] = info.count;
+        let before: u64 = self.rows[..part as usize].iter().sum();
+        (before + info.index) as usize
     }
 
     /// Starts `part` unless it is the one being drawn.
@@ -579,9 +610,22 @@ impl Looks {
         painter.set(slot, Shape::Vec(shapes));
     }
 
+    /// Paints the focus ring inside the edge of the row `rect`: rows have no
+    /// gap for one outside. Upstream's rows take no focus; the ring is that
+    /// of its other focusable area, the scroll area's viewport.
+    fn focus_ring(&self, painter: &Painter, rect: Rect, st: State) {
+        let ring = [&*self.theme.style.scroll_area_viewport];
+        let width = pick_len(&ring, |r| &r.ring_width, st);
+        if let Some(color) = pick(&ring, |r| &r.ring_color, st) {
+            let stroke = Stroke::new(width, self.theme.paint(color));
+            painter.rect_stroke(rect, CornerRadius::ZERO, stroke, StrokeKind::Inside);
+        }
+    }
+
     /// Draws the caption below a table `width` wide: it wraps, and is
-    /// centred, the browser's default for a `<caption>`.
-    fn caption(&self, ui: &mut Ui, id: Id, text: WidgetText, width: f32) {
+    /// centred, the browser's default for a `<caption>`. Returns the id of
+    /// its text.
+    fn caption(&self, ui: &mut Ui, id: Id, text: WidgetText, width: f32) -> Id {
         let layers = [
             self.table(),
             self.get(|_, s| &s.table_caption, |r| &r.table_caption),
@@ -595,17 +639,19 @@ impl Looks {
         let mut caption = ui.new_child(
             UiBuilder::new()
                 .scope_id(id)
+                .accessibility_role(Role::Caption)
                 .max_rect(Rect::from_min_size(
                     origin,
                     Vec2::new(width, look.line_height()),
                 ))
                 .layout(Layout::top_down(Align::Center)),
         );
-        part_ui(&mut caption, id, &[own, &layers[..1]], st, |ui| {
+        let text = part_ui(&mut caption, id, &[own, &layers[..1]], st, |ui| {
             look.label(ui, text, TextWrapMode::Wrap)
         });
         ui.advance_cursor_after_rect(caption.min_rect());
         ui.add_space(pick_len(own, |r| &r.margin_bottom, st));
+        text.id
     }
 }
 
@@ -647,10 +693,22 @@ impl TableUi<'_> {
     }
 
     fn row_of(&mut self, part: Part) -> TableRow<'_> {
+        // The number of rows is known from the previous pass; a row past it
+        // is the last one until the next pass.
+        let index = self.table.next.counts[part as usize];
+        let count = self.table.prev.counts[part as usize].max(index + 1);
+        let info = RowInfo {
+            index: index as u64,
+            count: count as u64,
+        };
         TableRow {
             ui: self.ui,
             table: self.table,
             part,
+            info,
+            selected: None,
+            expanded: false,
+            sense: Sense::hover(),
         }
     }
 }

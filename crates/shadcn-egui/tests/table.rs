@@ -3,18 +3,21 @@
 mod common;
 
 use egui::{Align, Rect, Vec2, Widget as _};
+use egui_kittest::kittest::Queryable as _;
 use shadcn_egui::components::alert::{Alert, AlertTitle};
 use shadcn_egui::components::badge::Badge;
 use shadcn_egui::components::button::Button;
 use shadcn_egui::components::card::Card;
+use shadcn_egui::components::checkbox::Checkbox;
 use shadcn_egui::components::field::{Field, FieldLabel};
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::progress::Progress;
 use shadcn_egui::components::select::Select;
 use shadcn_egui::components::slider::Slider;
-use shadcn_egui::components::table::{Column, Table, TableUi};
+use shadcn_egui::components::table::{Column, Table, TableRow, TableUi};
+use shadcn_egui::components::text::TextLook;
 use shadcn_egui::components::textarea::Textarea;
-use shadcn_egui::style::Style;
+use shadcn_egui::style::{State, Style};
 use shadcn_egui::{layout, Palette, Theme};
 use std::time::Duration;
 
@@ -1591,4 +1594,463 @@ fn changes_settle_in_the_frame_they_happen() {
     }
     let (_, passes, _) = pass(&ctx, Vec::new(), show(&["A", "A much longer badge"]));
     assert_eq!(passes, 1);
+}
+
+/// One frame at `time` seconds, as [`pass`], and what it painted.
+fn frame<R>(
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+    mut add: impl FnMut(&mut egui::Ui) -> R,
+) -> (R, common::Output) {
+    let mut result = None;
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(800.0, 900.0),
+        )),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let out = common::Output(ctx.run_ui(input, |ui| {
+        ui.scope(|ui| {
+            ui.set_max_width(640.0);
+            result = Some(add(ui));
+        });
+    }));
+    (result.expect("the closure ran"), out)
+}
+
+/// The fill painted over the whole of the row `rect`.
+fn row_fill(out: &egui::FullOutput, rect: Rect) -> egui::Color32 {
+    common::box_fills(out)
+        .into_iter()
+        .rfind(|(at, colour)| {
+            let same = (at.width() - rect.width()).abs() < 2.0
+                && (at.top() - rect.top()).abs() < 1.5
+                && (at.bottom() - rect.bottom()).abs() < 2.5;
+            same && colour.a() > 0
+        })
+        .map_or(egui::Color32::TRANSPARENT, |(_, colour)| colour)
+}
+
+/// Whether a line one point high is painted along the lower edge of the row
+/// `rect`, which has no fill.
+fn has_line(out: &egui::FullOutput, rect: Rect) -> bool {
+    let painted: Vec<egui::Pos2> = common::mesh_shapes(out)
+        .iter()
+        .flat_map(|mesh| &mesh.vertices)
+        .filter(|vertex| vertex.color.a() > 0)
+        .map(|vertex| vertex.pos)
+        .collect();
+    let at = |x: f32, y: f32| {
+        painted
+            .iter()
+            .any(|p| (*p - egui::pos2(x, y)).length() < 1.0)
+    };
+    at(rect.left(), rect.bottom() - 1.0) && at(rect.right(), rect.bottom() - 1.0)
+}
+
+/// A row of a text and a button, `set` applied: its response, the button's
+/// response and the text's.
+fn text_and_button(
+    t: &mut TableUi<'_>,
+    text: &str,
+    set: impl FnOnce(TableRow<'_>) -> TableRow<'_>,
+) -> [egui::Response; 3] {
+    let shown = set(t.row()).show(|r| {
+        let text = r.text(text).expect("a cell");
+        let button = r.cell(|ui| ui.add(Button::new("Open"))).expect("a cell");
+        (button.inner, text)
+    });
+    [shown.response, shown.inner.0, shown.inner.1]
+}
+
+fn two_columns() -> Table {
+    Table::new().columns([Column::auto(), Column::auto()])
+}
+
+/// A click anywhere on a row with a click sense is the row's, also on the
+/// text of a cell; a click on a widget in it is the widget's alone.
+#[test]
+fn click_on_row_and_on_widget_in_it() {
+    let ctx = context(Style::vega());
+    let mut clicks = [0, 0];
+    let mut show = |events| {
+        let mut rects = [Rect::NOTHING; 3];
+        pass(&ctx, events, |ui| {
+            two_columns().show(ui, |t| {
+                let all = text_and_button(t, "INV001", |row| row.sense(egui::Sense::click()));
+                clicks[0] += i32::from(all[0].clicked());
+                clicks[1] += i32::from(all[1].clicked());
+                rects = all.map(|r| r.rect);
+            });
+        });
+        (rects, clicks)
+    };
+    show(Vec::new());
+    let ([row, button, text], _) = show(Vec::new());
+    for (at, want) in [
+        (row.left_top() + Vec2::splat(2.0), [1, 0]),
+        (text.center(), [2, 0]),
+        (button.center(), [2, 1]),
+    ] {
+        show(vec![egui::Event::PointerMoved(at)]);
+        show(common::pointer_down(at));
+        show(common::pointer_up(at));
+        assert_eq!(show(Vec::new()).1, want, "at {at}");
+    }
+}
+
+/// A click or a key that changes the content of the table, so that the
+/// frame takes a second pass, still counts once.
+#[test]
+fn row_input_counts_once_in_a_frame_of_two_passes() {
+    let ctx = context(Style::vega());
+    let mut clicks = 0_usize;
+    let mut show = |events| {
+        let mut rect = Rect::NOTHING;
+        let (_, passes, _) = pass(&ctx, events, |ui| {
+            two_columns().show(ui, |t| {
+                let text = "wide ".repeat(clicks + 1);
+                let [row, ..] = text_and_button(t, &text, |row| row.sense(egui::Sense::click()));
+                rect = row.rect;
+                if row.clicked() {
+                    clicks += 1;
+                }
+                // After the click: this pass draws another text already.
+                let _ = text_and_button(t, &"wide ".repeat(clicks + 1), |row| row);
+            });
+        });
+        (rect, passes, clicks)
+    };
+    show(Vec::new());
+    let (row, ..) = show(Vec::new());
+    let at = row.left_top() + Vec2::splat(2.0);
+    show(common::pointer_down(at));
+    assert_eq!(show(common::pointer_up(at)).1, 2);
+    assert_eq!(show(Vec::new()).2, 1);
+    // The press gave the row the focus.
+    assert_eq!(show(common::key(egui::Key::Enter)).1, 2);
+    assert_eq!(show(Vec::new()).2, 2);
+}
+
+/// Tab reaches a row with a click sense before the widgets in it. Enter
+/// clicks it, Space does not. The focus ring lies inside the row and shows
+/// for the keyboard only.
+#[test]
+fn enter_acts_on_focused_row() {
+    let ctx = context(Style::vega());
+    let mut clicks = 0;
+    let mut show = |events| {
+        let ((rect, focus), out) = frame(&ctx, 0.0, events, |ui| {
+            let shown = two_columns().show(ui, |t| {
+                let [row, button, _] =
+                    text_and_button(t, "INV001", |row| row.sense(egui::Sense::click()));
+                clicks += i32::from(row.clicked());
+                (row.rect, [row.has_focus(), button.has_focus()])
+            });
+            shown.inner
+        });
+        let ring = common::rect_shapes(&out).into_iter().any(|shape| {
+            shape.stroke.width > 1.0
+                && shape.stroke_kind == egui::StrokeKind::Inside
+                && rect.expand(0.5).contains_rect(shape.rect)
+                && (shape.rect.width() - rect.width()).abs() < 1.0
+        });
+        (rect, focus, ring, clicks)
+    };
+    show(Vec::new());
+    show(Vec::new());
+    show(common::key(egui::Key::Tab));
+    let (rect, focus, ring, _) = show(Vec::new());
+    assert_eq!((focus, ring), ([true, false], true));
+    show(common::key(egui::Key::Space));
+    assert_eq!(show(Vec::new()).3, 0, "Space");
+    show(common::key(egui::Key::Enter));
+    assert_eq!(show(Vec::new()).3, 1, "Enter");
+    show(common::key(egui::Key::Tab));
+    let (_, focus, ring, _) = show(Vec::new());
+    assert_eq!((focus, ring), ([false, true], false));
+    let at = rect.left_top() + Vec2::splat(2.0);
+    show(common::pointer_down(at));
+    show(common::pointer_up(at));
+    let (_, focus, ring, _) = show(Vec::new());
+    assert_eq!((focus, ring), ([true, false], false), "after a press");
+}
+
+#[test]
+fn plain_row_is_no_tab_stop() {
+    let ctx = context(Style::vega());
+    let show = |events| {
+        let mut focus = [false; 2];
+        pass(&ctx, events, |ui| {
+            two_columns().show(ui, |t| {
+                let [row, button, _] = text_and_button(t, "INV001", |row| row);
+                focus = [row.has_focus(), button.has_focus()];
+            });
+        });
+        focus
+    };
+    show(Vec::new());
+    show(common::key(egui::Key::Tab));
+    assert_eq!(show(Vec::new()), [false, true]);
+}
+
+/// `rows` body rows under a header: the rects of the header row and of
+/// the body rows.
+fn header_and_rows(ui: &mut egui::Ui, rows: usize) -> (Rect, Vec<Rect>) {
+    let shown = Table::new().columns([Column::auto()]).show(ui, |t| {
+        let header = t.header(|r| r.head("Invoice")).response.rect;
+        let rows = (0..rows).map(|_| t.row().show(|r| r.text("INV001")).response.rect);
+        (header, rows.collect())
+    });
+    shown.inner
+}
+
+/// The last body row has no line below it, also in the frame that adds or
+/// removes a row.
+#[test]
+fn last_row_has_no_line() {
+    let ctx = context(Style::vega());
+    for rows in [3, 3, 4, 2, 1] {
+        let ((_, rects), out) = frame(&ctx, 0.0, Vec::new(), |ui| header_and_rows(ui, rows));
+        let lines: Vec<bool> = rects.iter().map(|rect| has_line(&out, *rect)).collect();
+        let want: Vec<bool> = (1..=rows).map(|row| row < rows).collect();
+        assert_eq!(lines, want, "{rows} rows");
+    }
+}
+
+#[test]
+fn header_row_keeps_its_line() {
+    let ctx = context(Style::vega());
+    for rows in [2, 0] {
+        let ((header, _), out) = frame(&ctx, 0.0, Vec::new(), |ui| header_and_rows(ui, rows));
+        assert!(has_line(&out, header), "over {rows} rows");
+    }
+}
+
+/// A selected and an expanded row are filled as upstream's; one that is
+/// neither is not.
+#[test]
+fn selected_and_expanded_rows_are_filled() {
+    let ctx = context(Style::vega());
+    let theme = Theme::current(&ctx);
+    let palette = theme.palette();
+    let set: [fn(TableRow<'_>) -> TableRow<'_>; 5] = [
+        |row| row,
+        |row| row.selected(true),
+        |row| row.expanded(true),
+        |row| row.selected(true).expanded(true),
+        |row| row.selected(false).expanded(false),
+    ];
+    for (i, set) in set.into_iter().enumerate() {
+        // A table of its own: one row, without a line.
+        let (rect, out) = frame(&ctx, 0.0, Vec::new(), |ui| {
+            let shown = two_columns()
+                .id_salt(i)
+                .show(ui, |t| text_and_button(t, "INV001", set));
+            shown.inner[0].rect
+        });
+        let want = match i {
+            1 | 3 => palette.muted,
+            2 => palette.muted.gamma_multiply(0.5),
+            _ => egui::Color32::TRANSPARENT,
+        };
+        let fill = row_fill(&out, rect);
+        for (a, b) in fill.to_array().into_iter().zip(want.to_array()) {
+            assert!(a.abs_diff(b) <= 1, "row {i}: {fill:?}, not {want:?}");
+        }
+    }
+}
+
+/// The row under the pointer is filled, also under a widget in it, but not
+/// under a layer above it; the fill fades in and out.
+#[test]
+fn hover_fades() {
+    let ctx = context(Style::vega());
+    let show = |time: f64, events: Vec<egui::Event>, covered: bool| {
+        let ([row, button], out) = frame(&ctx, time, events, |ui| {
+            let shown = two_columns().show(ui, |t| text_and_button(t, "INV001", |row| row));
+            let [row, button, _] = shown.inner.map(|r| r.rect);
+            if covered {
+                egui::Area::new(egui::Id::unique("cover"))
+                    .fixed_pos(row.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.allocate_exact_size(row.size(), egui::Sense::hover())
+                    });
+            }
+            [row, button]
+        });
+        (row_fill(&out, row).a(), row, button)
+    };
+    show(0.0, Vec::new(), false);
+    let (rest, row, button) = show(0.5, Vec::new(), false);
+    assert_eq!(rest, 0);
+    let to = |pos| vec![egui::Event::PointerMoved(pos)];
+    show(1.0, to(row.left_center() + Vec2::new(2.0, 0.0)), false);
+    let (half, ..) = show(1.075, Vec::new(), false);
+    let (full, ..) = show(1.5, Vec::new(), false);
+    assert!(0 < half && half < full, "{half} on the way to {full}");
+    // Over the button the row stays hovered.
+    show(2.0, to(button.center()), false);
+    assert_eq!(show(2.5, Vec::new(), false).0, full);
+    show(3.0, vec![egui::Event::PointerGone], false);
+    let (half, ..) = show(3.075, Vec::new(), false);
+    assert!(0 < half && half < full, "{half} on the way from {full}");
+    assert_eq!(show(3.5, Vec::new(), false).0, 0);
+    // An egui area takes the pointer from its second frame on.
+    show(4.0, Vec::new(), true);
+    show(4.1, Vec::new(), true);
+    show(4.5, to(row.left_center() + Vec2::new(2.0, 0.0)), true);
+    assert_eq!(show(5.0, Vec::new(), true).0, 0, "covered");
+}
+
+/// A table that appears under the pointer shows the row there filled at
+/// once: its measuring pass, where the rows have other heights, starts no
+/// fade.
+#[test]
+fn a_new_table_is_hovered_at_once() {
+    let ctx = context(Style::vega());
+    // In the button's row, but below a row of one line of text.
+    let pointer = vec![egui::Event::PointerMoved(egui::pos2(5.0, 45.0))];
+    let show = |time, events| {
+        let (row, out) = frame(&ctx, time, events, |ui| {
+            let shown = two_columns().show(ui, |t| text_and_button(t, "INV001", |row| row));
+            shown.inner[0].rect
+        });
+        row_fill(&out, row).a()
+    };
+    let first = show(0.0, pointer);
+    assert!(first > 0);
+    assert_eq!(first, show(1.0, Vec::new()));
+}
+
+/// A disabled `Ui` disables the widgets of a row and the row itself, which
+/// the pointer does not fill either.
+#[test]
+fn disabled_ui() {
+    for disabled in [false, true] {
+        let ctx = context(Style::vega());
+        let mut clicks = [0, 0];
+        let mut show = |time, events| {
+            let (rects, out) = frame(&ctx, time, events, |ui| {
+                if disabled {
+                    ui.disable();
+                }
+                let shown = two_columns().show(ui, |t| {
+                    text_and_button(t, "INV001", |row| row.sense(egui::Sense::click()))
+                });
+                let all = shown.inner;
+                clicks[0] += i32::from(all[0].clicked());
+                clicks[1] += i32::from(all[1].clicked());
+                all.map(|r| r.rect)
+            });
+            (rects, row_fill(&out, rects[0]).a(), clicks)
+        };
+        show(0.0, Vec::new());
+        let ([row, button, _], ..) = show(0.5, Vec::new());
+        for at in [row.left_top() + Vec2::splat(2.0), button.center()] {
+            show(1.0, common::pointer_down(at));
+            show(1.1, common::pointer_up(at));
+        }
+        show(1.5, Vec::new());
+        let (_, fill, clicks) = show(2.0, Vec::new());
+        assert_eq!(clicks, if disabled { [0, 0] } else { [1, 1] });
+        assert_eq!(fill > 0, !disabled, "disabled {disabled}");
+    }
+}
+
+/// Upstream's table demo: its first rows, the footer and the caption.
+fn invoices(ui: &mut egui::Ui) {
+    Table::new()
+        .columns([
+            Column::exact(100.0),
+            Column::auto(),
+            Column::auto().align(Align::Max),
+        ])
+        .caption("A list of your recent invoices.")
+        .show(ui, |t| {
+            t.header(|r| {
+                r.head("Invoice");
+                r.head("Status");
+                r.head("Amount");
+            });
+            for [invoice, status, amount] in &INVOICES[..3] {
+                t.row().show(|r| {
+                    r.text(*invoice);
+                    r.cell(|ui| ui.add(Badge::new(*status)));
+                    r.text(*amount);
+                });
+            }
+            t.footer(|r| {
+                r.cell_span(2, |ui| {
+                    TextLook::resolve(ui, &[], State::NONE).label(
+                        ui,
+                        "Total",
+                        egui::TextWrapMode::Extend,
+                    )
+                });
+                r.text("$750.00");
+            });
+        });
+}
+
+#[test]
+fn table_snapshots() {
+    common::snapshot_all("table", Vec2::new(480.0, 330.0), invoices);
+}
+
+/// A plain, a selected, an expanded and a hovered row, with checkboxes.
+#[test]
+fn table_states_snapshots() {
+    let show = |ui: &mut egui::Ui| {
+        Table::new()
+            .columns([
+                Column::checkbox(),
+                Column::auto(),
+                Column::auto().align(Align::Max),
+            ])
+            .show(ui, |t| {
+                t.header(|r| {
+                    r.cell(|ui| ui.add(Checkbox::new(&mut false)));
+                    r.head("State");
+                    r.head("Amount");
+                });
+                for (state, [.., amount]) in ["Plain", "Selected", "Expanded", "Hovered", "Last"]
+                    .into_iter()
+                    .zip(INVOICES)
+                {
+                    let mut selected = state == "Selected";
+                    let row = t.row().selected(selected).expanded(state == "Expanded");
+                    row.show(|r| {
+                        r.cell(|ui| ui.add(Checkbox::new(&mut selected)));
+                        r.text(state);
+                        r.text(amount);
+                    });
+                }
+            });
+    };
+    common::snapshot_all_with("table_states", Vec2::new(400.0, 320.0), show, |h| {
+        h.get_by_label("Hovered").hover();
+        h.run();
+    });
+}
+
+/// A table wider than its room, scrolled to its end: header, rows and
+/// footer move together, and the bar shows.
+#[test]
+fn table_sideways_snapshots() {
+    common::snapshot_all_with("table_sideways", Vec2::new(220.0, 300.0), invoices, |h| {
+        h.get_by_label("INV002").hover();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(-500.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    });
 }
