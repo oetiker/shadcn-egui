@@ -126,10 +126,11 @@ pub(super) fn target_pending(state: &State) -> bool {
 /// `gap` points off at the ends: it is the row that such a place fits best,
 /// and it keeps the place.
 fn realigned(to: f64, down: bool, old: f64, new: f64, view: f64, gap: f64) -> f64 {
-    // Two can fit alike: a scroll down ends at the bottom.
-    let mut places = [Align::Center, Align::Min, Align::Max];
+    // Several can fit alike, as with whole rows in view: a scroll down ends
+    // at the bottom, one up at the top.
+    let mut places = [Align::Min, Align::Max, Align::Center];
     if down {
-        places.swap(1, 2);
+        places.swap(0, 1);
     }
     let row_at = |align: Align| {
         let share = f64::from(align.to_factor());
@@ -158,6 +159,8 @@ pub(super) struct ListMemory {
     /// The position from the list's top that a key or the thumb asked for;
     /// infinity is its end.
     pub(super) jump: Option<f64>,
+    /// This pass went to the end, as the view of the last pass has it.
+    to_end: bool,
     /// The row to go to, until a view of a known height showed it.
     pub(super) scroll_to: Option<(u64, Option<Align>)>,
     /// The smooth scrolls the area took over from egui, per axis: egui's
@@ -225,6 +228,7 @@ impl ListMemory {
             moved = true;
         }
 
+        self.to_end = self.jump == Some(f64::INFINITY);
         let now = base as f64 * h + at;
         // A place between the ends goes along with its rows.
         let with_rows = |to: f64| to * scale + list.shift as f64 * h;
@@ -233,6 +237,7 @@ impl ListMemory {
             .take()
             .map(|to| if to > 0.0 { with_rows(to) } else { to });
         if let Some((row, align)) = self.scroll_to.filter(|_| view > 0.0) {
+            self.to_end = false;
             let top = row.min(list.count - 1) as f64 * h;
             let room = view - h;
             jump = Some(match align {
@@ -354,6 +359,14 @@ impl ListMemory {
         let height = view.height();
         let known = self.view.is_some_and(|r| r.height() == height);
         self.view = Some(view);
+        if self.to_end && !known {
+            // The end is another place in this view: once more.
+            self.jump = Some(f64::INFINITY);
+            ctx.request_discard("the view of a list changed on the way to its end");
+            if !ctx.will_discard() {
+                ctx.request_repaint();
+            }
+        }
         if known && height > 0.0 {
             self.scroll_to = None;
         } else if self.scroll_to.is_some() && height > 0.0 {

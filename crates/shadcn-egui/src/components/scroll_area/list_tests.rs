@@ -1223,6 +1223,27 @@ fn end_goes_to_the_end_of_a_list_that_grows() {
     assert_eq!(a.pass(vec![]).pos, 0.0);
 }
 
+/// End is the end of the list also when the view grows with the list in the
+/// pass that acts on it; no frame shows another place.
+#[test]
+fn end_goes_to_the_end_of_a_view_that_grows() {
+    let mut a = App::new(4);
+    a.shrink = true;
+    a.view = 100.0;
+    a.pass(vec![]);
+    a.pass(vec![]);
+    a.pass(key(Key::Tab));
+    assert!(a.pass(vec![]).viewport_focus);
+    a.pass(key(Key::End));
+    a.view = VIEW;
+    a.count = 500;
+    let seen = a.pass(vec![]);
+    assert_eq!(seen.pos, 500.0 * 37.0 - 200.0);
+    assert!(a.passes.iter().any(|s| s.user), "{:?}", a.passes);
+    let next = a.pass(vec![]);
+    assert_eq!((next.pos, next.user, a.passes.len()), (seen.pos, false, 1));
+}
+
 /// More rows go than were above the view: it stands at the list's top, in
 /// the same pass.
 #[test]
@@ -1422,6 +1443,32 @@ fn a_smooth_target_arrives_at_a_new_row_height() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// With an odd number of whole rows in view and no item spacing a row at
+/// an end of the view also fits its centre: the scroll of a row into view
+/// ends at the end it went to.
+#[test]
+fn a_smooth_target_ends_at_the_end_it_goes_to() {
+    for last in [true, false] {
+        for h in [20.0, 50.0, 74.0] {
+            let mut a = App::new(M);
+            a.ctx.all_styles_mut(|s| s.spacing.item_spacing.y = 0.0);
+            // Five rows in the view of 200 points.
+            a.h = 40.0;
+            let mut a = a.gone_to(500_000);
+            a.pass(vec![]);
+            let key = if last { 500_005 } else { 499_999 };
+            a.target = Some((key, None));
+            for _ in 0..4 {
+                a.pass(vec![]);
+            }
+            a.h = h;
+            let y = a.settle().y(key);
+            let want = TOP + if last { VIEW - h } else { 0.0 };
+            assert!((y - want).abs() <= 1.0, "{last} {h}: {y}, not {want}");
         }
     }
 }
