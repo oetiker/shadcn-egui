@@ -8,9 +8,10 @@
 
 use crate::box_shadow::Layers;
 use crate::color::Tone;
+use crate::kept;
 use crate::style::{pick, Easing, Recipe, State, Transition};
 use crate::theme::theme_stamp;
-use egui::{Color32, Context, Id, IdMap};
+use egui::{Color32, Context, Id};
 
 /// Tailwind 4's `--default-transition-duration`, in seconds: the duration
 /// of a transition whose part sets no `duration-*`.
@@ -90,8 +91,7 @@ impl Tween for Layers {
     }
 }
 
-/// One running (or finished) transition, kept per id and viewport in the
-/// context's temporary data.
+/// One running (or finished) transition, [`kept`] per id and viewport.
 #[derive(Clone, Copy, Debug)]
 struct Run<T> {
     from: T,
@@ -104,10 +104,6 @@ struct Run<T> {
     /// only as long as the way already covered.
     reverse_to: T,
     shortening: f32,
-    /// The pass and time the widget last asked for this value: a change
-    /// found after skipped passes happened while the widget was not shown.
-    seen_pass: u64,
-    seen_time: f64,
     /// The theme and mode the value was seen under ([`theme_stamp`]).
     stamp: u64,
 }
@@ -122,8 +118,6 @@ impl<T: Tween> Run<T> {
             easing: Easing::Linear,
             reverse_to: value,
             shortening: 1.0, // behaviour-ok: CSS's initial shortening factor
-            seen_pass: 0,
-            seen_time: 0.0,
             stamp: 0,
         }
     }
@@ -136,39 +130,6 @@ impl<T: Tween> Run<T> {
         }
         let eased = self.easing.at(elapsed.max(0.0) / self.duration);
         (T::tween(self.from, self.to, eased), eased, true)
-    }
-}
-
-/// Runs not asked for in this many seconds are dropped.
-const KEEP: f64 = 10.0; // behaviour-ok: far longer than a transition, not a design token
-
-/// The transitions of one kind of value, by id. Widgets come and go, as the
-/// rows of a long list do: those that are gone leave nothing here. A run that
-/// old is over, so a widget that comes back looks the same without it.
-#[derive(Clone)]
-struct Runs<T> {
-    of: IdMap<Run<T>>,
-    /// The time of the last sweep.
-    swept: f64,
-}
-
-impl<T> Default for Runs<T> {
-    fn default() -> Self {
-        Self {
-            of: IdMap::default(),
-            swept: 0.0,
-        }
-    }
-}
-
-impl<T> Runs<T> {
-    /// Drops the old runs, now and then.
-    fn sweep(&mut self, now: f64) {
-        // Each viewport has its clock: one that is behind waits.
-        if now - self.swept > KEEP {
-            self.swept = now;
-            self.of.retain(|_, run| now - run.seen_time <= KEEP);
-        }
     }
 }
 
@@ -279,18 +240,13 @@ fn run<T: Tween>(
     let names = picked.or(duration.map(|_| Transition::ALL));
     let animates =
         names.is_some_and(|t| t.intersects(property)) && ctx.global_style().animation_time > 0.0;
-    let now = ctx.input(|i| i.time);
-    let pass = ctx.cumulative_pass_nr();
     let stamp = theme_stamp(ctx);
     // Updated in place: a settled value allocates nothing per pass. Kept
     // per viewport: egui counts passes per viewport, and the same widget
     // may show in two.
-    let key = id.with(("shadcn_egui::motion::transition", ctx.viewport_id()));
-    let (value, running) = ctx.data_mut(|d| {
-        let runs = d.get_temp_mut_or_default::<Runs<T>>(Id::unique("shadcn_egui::motion::runs"));
-        runs.sweep(now);
-        let slot = runs.of.entry(key).or_insert_with(|| Run::settled(target));
-        let mut run = match Some(*slot) {
+    let key = id.with("shadcn_egui::motion::transition");
+    let (value, running) = kept::with(ctx, key, |slot: &mut Option<Run<T>>, seen, now| {
+        let mut run = match *slot {
             // A theme, palette or mode change jumps, as the shadcn pages turn
             // transitions off for it (`disableTransitions`).
             Some(run) if animates && target.finite() && run.to.finite() && run.stamp == stamp => {
@@ -298,10 +254,10 @@ fn run<T: Tween>(
                 // or not. After passes without the widget (scrolled away, not
                 // shown) the change is dated to the last pass that showed it,
                 // so a change older than the duration shows its target at once.
-                let start = if run.seen_pass + 1 < pass {
-                    run.seen_time
+                let start = if seen.pass + 1 < now.pass {
+                    seen.time
                 } else {
-                    now
+                    now.time
                 };
                 let (current, progress, running) = run.at(start);
                 if target == run.to {
@@ -329,20 +285,18 @@ fn run<T: Tween>(
                         easing,
                         reverse_to,
                         shortening,
-                        seen_pass: 0,
-                        seen_time: 0.0,
                         stamp: 0,
                     }
                 }
             }
             _ => Run::settled(target),
         };
-        let (value, _, running) = run.at(now);
+        let (value, _, running) = run.at(now.time);
         if !running {
             run = Run::settled(target);
         }
-        (run.seen_pass, run.seen_time, run.stamp) = (pass, now, stamp);
-        *slot = run;
+        run.stamp = stamp;
+        *slot = Some(run);
         (value, running)
     });
     if running {
@@ -563,30 +517,5 @@ mod tests {
         }
         assert!(Easing::Out.at(0.5) > 0.5);
         assert!(Easing::In.at(0.5) < 0.5);
-    }
-
-    /// A list's rows come and go: their transitions do not pile up.
-    #[test]
-    fn widgets_that_are_gone_leave_no_transition() {
-        let ctx = Context::default();
-        let frame = |time, ids: std::ops::Range<u32>| {
-            let input = egui::RawInput {
-                time: Some(time),
-                ..Default::default()
-            };
-            ctx.run_ui(input, |ui| {
-                for id in ids.clone() {
-                    let id = Id::unique(id);
-                    transition(ui.ctx(), id, 1.0, &[], Transition::OTHER, State::NONE);
-                }
-            })
-            .drop_without_applying_deltas();
-        };
-        frame(1.0, 0..100);
-        frame(1.0 + KEEP / 2.0, 100..150);
-        frame(2.0 + KEEP, 150..151);
-        let runs = Id::unique("shadcn_egui::motion::runs");
-        let kept = ctx.data(|d| d.get_temp::<Runs<f32>>(runs)).expect("runs");
-        assert_eq!(kept.of.len(), 51);
     }
 }

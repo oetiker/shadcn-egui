@@ -1866,6 +1866,12 @@ impl<T> PerViewport<T> {
         self.states.get(&viewport).is_some_and(|(n, _)| *n == at)
     }
 
+    /// The state of `viewport` when it is at its number `at`.
+    pub(crate) fn current(&mut self, viewport: egui::ViewportId, at: u64) -> Option<&mut T> {
+        let (n, state) = self.states.get_mut(&viewport)?;
+        (*n == at).then_some(state)
+    }
+
     /// The state of `viewport`, as it is.
     pub(crate) fn get(&self, viewport: egui::ViewportId) -> Option<&T> {
         self.states.get(&viewport).map(|(_, state)| state)

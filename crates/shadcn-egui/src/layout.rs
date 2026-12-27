@@ -2,6 +2,7 @@
 //! `gap` maps to item_spacing; space-between right-aligns via a nested layout.
 
 use crate::components::context;
+use crate::kept;
 use egui::Ui;
 
 /// shadcn `orientation`, shared by every component that has one
@@ -149,7 +150,7 @@ pub(crate) fn row_aligned<R>(
 /// infinite place (a `Separator` in a [`vstack`] measuring its content)
 /// into a NaN rect.
 pub(crate) fn row_band(ui: &Ui, id: egui::Id) -> (Option<f32>, f32, egui::Align) {
-    let stored = ui.data(|d| d.get_temp::<f32>(id));
+    let stored = kept::get::<f32>(ui.ctx(), id);
     let align = if stored.is_some() {
         egui::Align::Center
     } else {
@@ -173,7 +174,7 @@ pub(crate) fn settle_row_band(
     if may_store(ui, stored.is_some())
         && stored.is_none_or(|h| (h - measured).abs() > ROW_HEIGHT_EPSILON)
     {
-        ui.data_mut(|d| d.insert_temp(id, measured));
+        kept::set(ui.ctx(), id, measured);
         if (band - measured).abs() > ROW_HEIGHT_EPSILON {
             ui.ctx().request_discard(why);
         }
@@ -244,7 +245,7 @@ impl RowItems {
         let before = ui
             .ctx()
             .viewport(|v| v.this_pass.widgets.get_layer(layer).count());
-        let stored = ui.data(|d| d.get_temp::<Vec<f32>>(stretch_id(row)));
+        let stored = kept::get::<Vec<f32>>(ui.ctx(), stretch_id(row));
         let pass = Stretch {
             heights: stored.clone().unwrap_or_default(),
             roots: vec![ui.unique_id()],
@@ -292,7 +293,7 @@ impl RowItems {
                     .any(|(a, b)| (a - b).abs() > ROW_HEIGHT_EPSILON)
         });
         if changed && may_store(ui, self.stored.is_some()) {
-            ui.data_mut(|d| d.insert_temp(stretch_id(self.row), heights));
+            kept::set(ui.ctx(), stretch_id(self.row), heights);
             if !pass.marks.is_empty() {
                 ui.ctx()
                     .request_discard("layout: a row's stretch height changed");
@@ -484,7 +485,7 @@ pub fn wrap_row<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     // egui's own starts every line `interact_size.y` high, which puts more
     // than `gap` between lines of smaller items (badges).
     let id = ui.next_auto_id().with("shadcn_egui::layout::wrap_row");
-    let stored = ui.data(|d| d.get_temp::<Vec<f32>>(id));
+    let stored = kept::get::<Vec<f32>>(ui.ctx(), id);
     let heights = stored.clone().unwrap_or_default();
     let band = heights.first().copied().unwrap_or(0.0);
     let layout = if ui.layout().prefer_right_to_left() {
@@ -528,7 +529,7 @@ pub fn wrap_row<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
                 .any(|(a, b)| (a - b).abs() > ROW_HEIGHT_EPSILON)
     });
     if changed && may_store(ui, stored.is_some()) {
-        ui.data_mut(|d| d.insert_temp(id, measured));
+        kept::set(ui.ctx(), id, measured);
         // egui grows the line to each item as it comes, so a line that
         // started lower than it ends places its items as one that started
         // at its height only when the first item is the tallest.
@@ -840,7 +841,7 @@ pub(crate) fn as_flex_item<R, F: FnOnce(&mut Ui) -> R>(
         };
         return Ok(flex_item(ui, row, id, flex_column(), add));
     }
-    let stored = ui.data(|d| d.get_temp::<f32>(id));
+    let stored = kept::get::<f32>(ui.ctx(), id);
     if let Some(w) = stored {
         wrap_line(ui, w);
     }
@@ -860,7 +861,7 @@ pub(crate) fn as_flex_item<R, F: FnOnce(&mut Ui) -> R>(
     // Only an unwrapped pass measures the stack's own width.
     let width = response.response.rect.width();
     if fits && may_store(ui, stored.is_some()) && stored.is_none_or(|w| !same_width(w, width)) {
-        ui.data_mut(|d| d.insert_temp(id, width));
+        kept::set(ui.ctx(), id, width);
         ui.ctx()
             .request_discard("layout::vstack width changed in a wrap_row");
     }
@@ -925,8 +926,7 @@ pub(crate) fn flex_leaf(ui: &Ui, basis: f32, min: impl FnOnce() -> f32) -> Optio
         d.get_temp::<Vec<FlexItem>>(flex_items_id(row))
             .map_or(0, |items| items.len())
     });
-    let target = ui
-        .data(|d| d.get_temp::<Vec<Option<f32>>>(flex_plan_id(row)))
+    let target = kept::get::<Vec<Option<f32>>>(ui.ctx(), flex_plan_id(row))
         .and_then(|plan| plan.get(index).copied().flatten())
         .map(|w| w.max(min));
     ui.data_mut(|d| {
@@ -1153,7 +1153,7 @@ pub(crate) fn shrink_stacks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> (R, f32
     // gives it a finite one, and the next pass measures the rest.
     let others = Some(content - stacks).filter(|w| w.is_finite());
     let plan = shrink(room - others.unwrap_or(0.0), &items);
-    let stored = ui.data(|d| d.get_temp::<Vec<Option<f32>>>(flex_plan_id(row)));
+    let stored = kept::get::<Vec<Option<f32>>>(ui.ctx(), flex_plan_id(row));
     let same = stored.as_ref().is_some_and(|old| {
         old.len() == plan.len()
             && old.iter().zip(&plan).all(|(a, b)| match (a, b) {
@@ -1162,7 +1162,7 @@ pub(crate) fn shrink_stacks<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> (R, f32
             })
     });
     if !same && may_store(ui, stored.is_some()) {
-        ui.data_mut(|d| d.insert_temp(flex_plan_id(row), plan));
+        kept::set(ui.ctx(), flex_plan_id(row), plan);
         if !items.is_empty() {
             ui.ctx()
                 .request_discard("layout: a vstack's width in a row changed");
@@ -1263,11 +1263,10 @@ fn flex_item<R>(
         items.push(FlexItem::default());
         items.len() - 1
     });
-    let stored = ui.data(|d| d.get_temp::<Intrinsic>(id));
+    let stored = kept::get::<Intrinsic>(ui.ctx(), id);
     let store = may_store(ui, stored.is_some());
     let mut known = stored.unwrap_or_default();
-    let target = ui
-        .data(|d| d.get_temp::<Vec<Option<f32>>>(flex_plan_id(row)))
+    let target = kept::get::<Vec<Option<f32>>>(ui.ctx(), flex_plan_id(row))
         .and_then(|plan| plan.get(index).copied().flatten())
         .filter(|_| !known.stale);
     if known.stale && store {
@@ -1338,10 +1337,10 @@ fn flex_item<R>(
         }
     }
     let width = response.response.rect.width();
+    if store {
+        kept::set(ui.ctx(), id, known);
+    }
     ui.data_mut(|d| {
-        if store {
-            d.insert_temp(id, known);
-        }
         if let Some(item) = d
             .get_temp_mut_or_default::<Vec<FlexItem>>(flex_items_id(row))
             .get_mut(index)
@@ -1711,7 +1710,7 @@ pub fn space_between(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce
 /// The width [`end_aligned`] took under `id` in the previous pass; `None`
 /// before its first pass.
 pub(crate) fn end_aligned_width(ui: &Ui, id: egui::Id) -> Option<f32> {
-    ui.data(|d| d.get_temp::<f32>(id))
+    kept::get::<f32>(ui.ctx(), id)
 }
 
 /// Lays `add` out left to right, in the order the code adds its widgets,
@@ -1746,7 +1745,7 @@ pub(crate) fn end_aligned<R>(
     );
     let width = inner.response.rect.width();
     if bounded && may_store(ui, stored.is_some()) && stored.is_none_or(|w| !same_width(w, width)) {
-        ui.data_mut(|d| d.insert_temp(id, width));
+        kept::set(ui.ctx(), id, width);
         ui.ctx().request_discard(why);
     }
     inner
@@ -1774,12 +1773,12 @@ pub(crate) fn reverse_column<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let room = ui.available_rect_before_wrap();
-    let stored = ui.data(|d| d.get_temp::<f32>(id));
+    let stored = kept::get::<f32>(ui.ctx(), id);
     let height = stored.unwrap_or(0.0);
     // Unbounded: the widest widget's width, kept as a fitting stack's.
     let fit_id = id.with("shadcn_egui::layout::reverse_column::fit");
     let unbounded = !room_width(ui).is_finite();
-    let fit = unbounded.then(|| ui.data(|d| d.get_temp::<Intrinsic>(fit_id)));
+    let fit = unbounded.then(|| kept::get::<Intrinsic>(ui.ctx(), fit_id));
     let store_fit = may_store(ui, fit.flatten().is_some());
     let mut known = fit.flatten().unwrap_or_default();
     if known.stale && store_fit {
@@ -1809,7 +1808,7 @@ pub(crate) fn reverse_column<R>(
     );
     let measured = inner.response.rect.height();
     if may_store(ui, stored.is_some()) && stored.is_none_or(|h| !same_width(h, measured)) {
-        ui.data_mut(|d| d.insert_temp(id, measured));
+        kept::set(ui.ctx(), id, measured);
         ui.ctx().request_discard(why);
     }
     if fit.is_some() && store_fit {
@@ -1827,7 +1826,7 @@ pub(crate) fn reverse_column<R>(
                 }
             }
         }
-        ui.data_mut(|d| d.insert_temp(fit_id, known));
+        kept::set(ui.ctx(), fit_id, known);
     }
     inner
 }

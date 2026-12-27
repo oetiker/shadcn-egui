@@ -35,6 +35,7 @@ use crate::components::shared::{
     content_ui, line_width, part_painter, part_ui, shift, widget_info_with_role, RecipeBox,
 };
 use crate::components::text::{content_scope, TextLook};
+use crate::kept;
 use crate::layout;
 use crate::style::app::{Resolved, Sealed};
 use crate::style::{pick, pick_len, AppEnum, AppVariant, Recipe, State, Style, VariantEnum};
@@ -378,7 +379,7 @@ impl Alert {
         let known_w = if bounded {
             Some(outer_w)
         } else {
-            ui.data(|d| d.get_temp::<f32>(width_key))
+            kept::get::<f32>(ui.ctx(), width_key)
         };
         let action = [variant.part(&t.style, |_, s| &s.alert_action, |r| &r.alert_action)];
         let parts = AlertContext {
@@ -475,7 +476,7 @@ impl Alert {
         } else {
             let w = (used.right() - origin.x).max(side) + end;
             if known_w.is_none_or(|k| (k - w).abs() > f32::EPSILON) {
-                ui.data_mut(|d| d.insert_temp(width_key, w));
+                kept::set(ui.ctx(), width_key, w);
                 ui.ctx()
                     .request_discard("alert::show unbounded width changed");
             }

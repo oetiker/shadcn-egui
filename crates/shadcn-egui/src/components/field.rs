@@ -39,6 +39,7 @@ use crate::components::shared::{
     widget_info_with_role, RecipeBox,
 };
 use crate::components::text::{content_scope, TextLook};
+use crate::kept;
 use crate::layout;
 use crate::style::app::{default_variant, Sealed};
 use crate::style::{pick, pick_len, AppEnum, AppVariant, Recipe, State, Style, VariantEnum};
@@ -376,8 +377,7 @@ fn learned_key(id: Id) -> Id {
 }
 
 fn learned(ui: &Ui, id: Id) -> Learned {
-    ui.data(|d| d.get_temp::<Learned>(learned_key(id)))
-        .unwrap_or_default()
+    kept::get::<Learned>(ui.ctx(), learned_key(id)).unwrap_or_default()
 }
 
 fn begin_children(ui: &Ui, id: Id) {
@@ -465,9 +465,9 @@ fn end_children(ui: &Ui, id: Id, trailing: f32) -> Children {
         form_control: c.form_control,
         presence: c.presence,
     };
-    let before = ui.data(|d| d.get_temp::<Learned>(learned_key(id)));
+    let before = kept::get::<Learned>(ui.ctx(), learned_key(id));
     if before != Some(now) && !ui.is_sizing_pass() {
-        ui.data_mut(|d| d.insert_temp(learned_key(id), now));
+        kept::set(ui.ctx(), learned_key(id), now);
         let differs = before.is_none_or(|b| {
             b.count != now.count
                 || (b.trailing - now.trailing).abs() > 0.01 // behaviour-ok: float tolerance
@@ -2052,7 +2052,7 @@ impl FieldChoiceCard {
         let l = [&*t.style.label, &fl];
         let had = learned(ui, id).presence;
         let rect_key = id.with("shadcn_egui::field::card_rect");
-        let before = ui.data(|d| d.get_temp::<Rect>(rect_key));
+        let before = kept::get::<Rect>(ui.ctx(), rect_key);
         let enabled = ui.is_enabled();
         let resp = ui.interact(before.unwrap_or(Rect::NOTHING), id, label_sense());
         if resp.clicked() {
@@ -2136,7 +2136,7 @@ impl FieldChoiceCard {
             drop(frame);
             let _ = ui.allocate_rect(outer, Sense::hover());
             if before != Some(outer) && !ui.is_sizing_pass() {
-                ui.data_mut(|d| d.insert_temp(rect_key, outer));
+                kept::set(ui.ctx(), rect_key, outer);
                 ui.ctx()
                     .request_discard("field: a choice card's box changed");
             }
