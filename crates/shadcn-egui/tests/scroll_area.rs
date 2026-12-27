@@ -1087,6 +1087,52 @@ fn a_page_scrolls_to_a_focused_widget_in_an_area_it_cuts() {
     }
 }
 
+/// A focused widget higher than the sideways scrolling area it is in, which
+/// cuts it off for good: the page scrolls to the part that area can show.
+#[test]
+fn a_page_scrolls_to_what_an_area_shows_of_a_higher_widget() {
+    // The inner area is 150..250 on the page of 200 points. Where the widget
+    // begins in it, where the page is, and where it goes.
+    for (at, from, want) in [
+        // The part shown, 170..250, centred.
+        (20.0, 0.0, 110.0),
+        // The widget covers the page, but shows only 50 points.
+        (0.0, 200.0, 100.0),
+        // The inner area is in full view.
+        (0.0, 80.0, 80.0),
+    ] {
+        let mut sim = Sim::vega();
+        let mut area = |ui: &mut Ui| {
+            place(ui, ScrollArea::vertical(), |ui| {
+                let min = ui.allocate_space(vec2(200.0, 1000.0)).1.min;
+                let room = Rect::from_min_size(min + vec2(0.0, 150.0), vec2(200.0, 100.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                    ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+                        let min = ui.allocate_space(vec2(1000.0, 50.0)).1.min;
+                        let rect = Rect::from_min_size(min + vec2(0.0, at), vec2(50.0, 455.0));
+                        ui.interact(rect, egui::Id::unique("widget"), egui::Sense::click());
+                    });
+                });
+            })
+        };
+        sim.pass(vec![], &mut area);
+        sim.pass(moved(INSIDE), &mut area);
+        sim.pass(vec![wheel(-from)], &mut area);
+        for _ in 0..60 {
+            sim.pass(vec![], &mut area);
+        }
+        let (start, _) = sim.pass(vec![], &mut area);
+        assert!((start.y - from).abs() < 0.5, "{start:?}, not {from}");
+        sim.pass(tab(), &mut area);
+        for _ in 0..8 {
+            sim.pass(vec![], &mut area);
+        }
+        let (offset, _) = sim.pass(vec![], &mut area);
+        let what = format!("widget at {at}, page from {from}");
+        assert!((offset.y - want).abs() < 0.6, "{what}: {offset:?}");
+    }
+}
+
 /// A widget that is already in full view when it takes focus stays put.
 #[test]
 fn a_visible_focused_widget_does_not_scroll() {

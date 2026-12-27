@@ -80,7 +80,8 @@ const LINE_STEP: f32 = 40.0; // behaviour-ok: Chrome's arrow-key scroll step
 const PAGE_SHARE: f32 = 0.875; // behaviour-ok: Chrome's page step, 87.5 % of the visible length
 /// The longest pass a fling step counts, in seconds.
 const PAN_MAX_DT: f32 = 0.1; // behaviour-ok: egui ScrollArea kinetic `dt.at_most(0.1)`
-/// How far a widget may end from the view's edge and still cover it.
+/// How far, beside a pixel, a widget may end from the view's edge and still
+/// cover it.
 const COVER_SLACK: f32 = 0.05; // behaviour-ok: float tolerance, not a design token
 
 /// A scroll area with shadcn's bars: `ScrollArea::vertical().show(ui, |ui|
@@ -248,17 +249,28 @@ impl Scan {
         // at its view in the widget's place. The view is the whole one, also
         // where a page around the area cuts it.
         let (ctx, clip, view) = (ui.ctx(), ui.clip_rect(), self.view(ui));
-        let mut target = handed_target(ctx, id).unwrap_or(rect);
+        let handed = handed_target(ctx, id).unwrap_or(rect);
+        let mut target = handed;
         let mut covered = [false; 2];
+        // egui puts the content on whole pixels: at the far end it can stop
+        // short of the view's edge.
+        let slack = COVER_SLACK + ctx.pixels_per_point().recip();
         for d in 0..2 {
-            let covers = target.min[d] <= view.min[d] + COVER_SLACK
-                && target.max[d] >= view.max[d] - COVER_SLACK;
-            if self.direction[d] && covers {
-                covered[d] = true;
-                (target.min[d], target.max[d]) = (view.min[d], view.max[d]);
+            if self.direction[d] {
+                covered[d] =
+                    target.min[d] <= view.min[d] + slack && target.max[d] >= view.max[d] - slack;
+                if covered[d] {
+                    (target.min[d], target.max[d]) = (view.min[d], view.max[d]);
+                }
+            } else if target.size()[d] > view.size()[d] {
+                // No area can show what this one cuts off for good.
+                let cut = target.intersect(view);
+                if cut.min[d] < cut.max[d] {
+                    (target.min[d], target.max[d]) = (cut.min[d], cut.max[d]);
+                }
             }
         }
-        if covered != [false; 2] {
+        if target != handed {
             hand_target(ctx, id, target);
         }
         let in_view =
@@ -302,7 +314,6 @@ impl Scan {
     }
 
     /// The area's view: its clip without what the areas around it cut off.
-    /// Only the axes the area scrolls count.
     fn view(&self, ui: &Ui) -> Rect {
         // egui makes its content `Ui` as large as the view.
         let content = |s: &&egui::UiStack| s.kind() == Some(egui::UiKind::ScrollArea);

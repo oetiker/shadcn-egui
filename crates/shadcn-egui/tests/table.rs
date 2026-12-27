@@ -1852,6 +1852,51 @@ fn tab_to_a_wide_row_does_not_scroll_sideways() {
     }
 }
 
+/// At the far end of a table egui's rounding to whole pixels can leave the
+/// rows a little short of the view's edge: Tab moves nothing there either.
+#[test]
+fn tab_to_a_wide_row_at_the_far_end_does_not_scroll() {
+    let mut jumps = Vec::new();
+    for scale in [1.0, 1.5, 2.0] {
+        let ctx = context(Style::vega());
+        ctx.set_pixels_per_point(scale);
+        for step in 0..15_u8 {
+            // Whole points and fractions of a pixel.
+            let width = 150.0 + 1.2 * f32::from(step);
+            let show = |events| {
+                let (row, ..) = pass(&ctx, events, |ui| {
+                    ui.set_max_width(width);
+                    ui.push_id(step, |ui| wide_rows(ui)[0]).inner
+                });
+                row
+            };
+            show(Vec::new());
+            let start = show(Vec::new());
+            let mut events = wheel(0.0);
+            events[0] = egui::Event::PointerMoved(start.left_center() + Vec2::new(50.0, 0.0));
+            if let egui::Event::MouseWheel { delta, .. } = &mut events[1] {
+                *delta = Vec2::new(-1000.0, 0.0);
+            }
+            show(events);
+            for _ in 0..60 {
+                show(Vec::new());
+            }
+            let end = show(Vec::new());
+            assert!((end.right() - start.left() - width).abs() < 1.0, "{end:?}");
+            show(common::key(egui::Key::Tab));
+            assert!(ctx.memory(|m| m.focused()).is_some());
+            for _ in 0..3 {
+                show(Vec::new());
+            }
+            if (show(Vec::new()).left() - end.left()).abs() > 0.01 {
+                jumps.push((scale, width));
+            }
+            ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
+        }
+    }
+    assert!(jumps.is_empty(), "{} jumps: {jumps:?}", jumps.len());
+}
+
 /// Tab to a row of a table that the page cuts sideways brings the table into
 /// view, not the row's middle.
 #[test]
