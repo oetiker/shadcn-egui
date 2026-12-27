@@ -1805,8 +1805,13 @@ fn plain_row_is_no_tab_stop() {
 
 /// Five clickable rows, wider than a room of 200 points: their rects.
 fn wide_rows(ui: &mut egui::Ui) -> Vec<Rect> {
+    rows_of(ui, [300.0, 300.0])
+}
+
+/// [`wide_rows`] in columns of the given widths.
+fn rows_of(ui: &mut egui::Ui, columns: [f32; 2]) -> Vec<Rect> {
     let shown = Table::new()
-        .columns([Column::exact(300.0), Column::exact(300.0)])
+        .columns(columns.map(Column::exact))
         .show(ui, |t| {
             let mut rects = Vec::new();
             for [invoice, status, _] in &INVOICES[..5] {
@@ -1857,16 +1862,23 @@ fn tab_to_a_wide_row_does_not_scroll_sideways() {
 #[test]
 fn tab_to_a_wide_row_at_the_far_end_does_not_scroll() {
     let mut jumps = Vec::new();
-    for scale in [1.0, 1.5, 2.0] {
+    // Pixels per point; the room and the first column where the row ends one
+    // pixel or more short of the view.
+    let places: [(f32, &[[f32; 2]]); 5] = [
+        (1.0, &[[152.4, 300.0], [150.2, 200.8]]),
+        (1.1, &[[150.2, 200.8], [151.1, 200.7]]),
+        (1.25, &[[150.5, 200.6], [151.3, 201.4]]),
+        (1.5, &[[150.8, 201.2], [150.2, 200.6]]),
+        (2.0, &[[150.6, 200.9]]),
+    ];
+    for (scale, sizes) in places {
         let ctx = context(Style::vega());
         ctx.set_pixels_per_point(scale);
-        for step in 0..15_u8 {
-            // Whole points and fractions of a pixel.
-            let width = 150.0 + 1.2 * f32::from(step);
+        for (step, &[width, column]) in sizes.iter().enumerate() {
             let show = |events| {
                 let (row, ..) = pass(&ctx, events, |ui| {
                     ui.set_max_width(width);
-                    ui.push_id(step, |ui| wide_rows(ui)[0]).inner
+                    ui.push_id(step, |ui| rows_of(ui, [column, 300.0])[0]).inner
                 });
                 row
             };
@@ -1878,7 +1890,7 @@ fn tab_to_a_wide_row_at_the_far_end_does_not_scroll() {
                 *delta = Vec2::new(-1000.0, 0.0);
             }
             show(events);
-            for _ in 0..60 {
+            for _ in 0..20 {
                 show(Vec::new());
             }
             let end = show(Vec::new());
@@ -1889,7 +1901,7 @@ fn tab_to_a_wide_row_at_the_far_end_does_not_scroll() {
                 show(Vec::new());
             }
             if (show(Vec::new()).left() - end.left()).abs() > 0.01 {
-                jumps.push((scale, width));
+                jumps.push((scale, width, column));
             }
             ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
         }

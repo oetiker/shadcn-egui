@@ -80,9 +80,14 @@ const LINE_STEP: f32 = 40.0; // behaviour-ok: Chrome's arrow-key scroll step
 const PAGE_SHARE: f32 = 0.875; // behaviour-ok: Chrome's page step, 87.5 % of the visible length
 /// The longest pass a fling step counts, in seconds.
 const PAN_MAX_DT: f32 = 0.1; // behaviour-ok: egui ScrollArea kinetic `dt.at_most(0.1)`
-/// How far, beside a pixel, a widget may end from the view's edge and still
-/// cover it.
+/// How far, beside [`COVER_ROUNDING`], a widget may end from the view's edge
+/// and still cover it.
 const COVER_SLACK: f32 = 0.05; // behaviour-ok: float tolerance, not a design token
+/// The physical pixels by which egui's rounding can leave content short of
+/// the view's edge: it puts the content on whole pixels (half a pixel), and
+/// rounds both edges of the content's `Ui`, whose size [`Scan::view`] takes
+/// (half a pixel each).
+const COVER_ROUNDING: f32 = 1.5; // behaviour-ok: egui's pixel rounding, not a design token
 
 /// A scroll area with shadcn's bars: `ScrollArea::vertical().show(ui, |ui|
 /// ..)`, as egui's [`egui::ScrollArea`], whose name and setters it keeps.
@@ -252,9 +257,8 @@ impl Scan {
         let handed = handed_target(ctx, id).unwrap_or(rect);
         let mut target = handed;
         let mut covered = [false; 2];
-        // egui puts the content on whole pixels: at the far end it can stop
-        // short of the view's edge.
-        let slack = COVER_SLACK + ctx.pixels_per_point().recip();
+        // At the far end the content can stop short of the view's edge.
+        let slack = COVER_SLACK + COVER_ROUNDING / ctx.pixels_per_point();
         for d in 0..2 {
             if self.direction[d] {
                 covered[d] =
