@@ -172,6 +172,22 @@ fn bar_hides_600ms_after_pointer_leaves() {
     assert!(thumbs(&sim, &out).is_empty(), "hidden at 0.7 s");
 }
 
+/// A pointer that leaves the window hides the bar as one that leaves the
+/// area does.
+#[test]
+fn bar_hides_600ms_after_pointer_leaves_the_window() {
+    let mut sim = Sim::vega();
+    sim.pass(moved(INSIDE), tall);
+    let left = sim.time;
+    sim.pass(vec![Event::PointerGone], tall);
+    sim.time = left + 0.5;
+    let (_, out) = sim.pass(vec![], tall);
+    assert_eq!(thumbs(&sim, &out).len(), 1, "still shown at 0.5 s");
+    sim.time = left + 0.7;
+    let (_, out) = sim.pass(vec![], tall);
+    assert!(thumbs(&sim, &out).is_empty(), "hidden at 0.7 s");
+}
+
 /// The delay before the next pass the root viewport asked for.
 fn repaint_delay(out: &egui::FullOutput) -> std::time::Duration {
     out.viewport_output[&egui::ViewportId::ROOT].repaint_delay

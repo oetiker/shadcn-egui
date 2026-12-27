@@ -250,7 +250,8 @@ impl TableRow<'_> {
 /// Whether CSS's `:hover` matches the row `rect`: the pointer is on it or on
 /// a widget in it. On the edge between two rows it is on the lower one.
 fn is_under_pointer(ui: &Ui, rect: Rect) -> bool {
-    // egui keeps the last place of a pointer that left the window.
+    // egui keeps the place of a pointer that left the window for one more
+    // pass.
     let place = |i: &egui::InputState| i.pointer.interact_pos().filter(|_| i.pointer.has_pointer());
     let Some(mut pos) = ui.input(place) else {
         return false;
