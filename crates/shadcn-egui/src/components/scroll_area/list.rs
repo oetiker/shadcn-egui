@@ -1,8 +1,9 @@
 //! A [`List`] of any length in a [`ScrollArea`]: egui's area scrolls over a
 //! stretch of it, which moves along between passes.
 
-use super::{ScrollArea, ScrollAreaOutput};
-use egui::{Align, Rect, Ui};
+use super::{coast, ScrollArea, ScrollAreaOutput, PAN_MAX_DT};
+use egui::scroll_area::State;
+use egui::{Align, Rect, Ui, Vec2};
 
 /// The length of a list's stretch in points: an `f32` offset in it is exact
 /// to 1/256, and the fastest fling does not cover it in one pass.
@@ -14,6 +15,8 @@ const STRETCH_EDGE: f64 = 0.25; // behaviour-ok: room to scroll in, not a design
 /// Positions in a list closer than this are the same: egui rounds the size
 /// of the content to 1/32 point.
 const SAME_PLACE: f64 = 0.0625; // behaviour-ok: float tolerance, not a design token
+/// A smooth scroll is there when fewer points are left.
+const ARRIVED: f32 = 1.0; // behaviour-ok: egui ScrollArea `scroll_target` arrival
 
 /// A list of equal rows for [`ScrollArea::show_list`], of any length: a
 /// position in it is a row and an offset, never one `f32` distance.
@@ -69,22 +72,78 @@ pub(crate) struct Stretch {
 /// Where the `Debug` text of egui's scroll state shows the scroll targets.
 const TARGET_FIELD: &str = "offset_target: [";
 
-/// Whether egui's area still scrolls to a target, an absolute offset in its
-/// content. egui 0.38 keeps it private; only `Debug` shows it.
-pub(super) fn target_pending(state: &egui::scroll_area::State) -> bool {
-    let text = format!("{state:?}");
-    debug_assert!(
-        text.contains(TARGET_FIELD),
-        "egui's scroll state changed: {text}"
-    );
-    text_shows_target(&text)
+/// A smooth scroll of egui's area along one axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Target {
+    /// The input times of its start and its end.
+    pub(super) span: (f64, f64),
+    /// The offset it goes to.
+    pub(super) to: f32,
 }
 
-/// Whether the text of a scroll state shows a target. A text without the
-/// field counts as one: the stretch then moves only at its end.
-pub(super) fn text_shows_target(text: &str) -> bool {
-    text.split_once(TARGET_FIELD)
-        .is_none_or(|(_, targets)| !targets.starts_with("None, None]"))
+/// The targets a state scrolls to, per axis; `None` when egui's text of it is
+/// not known. egui 0.38 keeps them private; only `Debug` shows them.
+fn targets(state: &State) -> Option<[Option<Target>; 2]> {
+    let text = format!("{state:?}");
+    let targets = targets_in(&text);
+    debug_assert!(targets.is_some(), "egui's scroll state changed: {text}");
+    targets
+}
+
+pub(super) fn targets_in(text: &str) -> Option<[Option<Target>; 2]> {
+    fn target(text: &str) -> Option<(Option<Target>, &str)> {
+        if let Some(rest) = text.strip_prefix("None") {
+            return Some((None, rest));
+        }
+        let rest = text.strip_prefix("Some(ScrollingToTarget { animation_time_span: (")?;
+        let (start, rest) = rest.split_once(", ")?;
+        let (end, rest) = rest.split_once("), target_offset: ")?;
+        let (to, rest) = rest.split_once(" })")?;
+        let span = (start.parse().ok()?, end.parse().ok()?);
+        let to = to.parse().ok()?;
+        Some((Some(Target { span, to }), rest))
+    }
+    let (_, rest) = text.split_once(TARGET_FIELD)?;
+    let (x, rest) = target(rest)?;
+    let (y, rest) = target(rest.strip_prefix(", ")?)?;
+    rest.starts_with(']').then_some([x, y])
+}
+
+/// Whether `targets` has one up or down. Unknown ones count as such: the
+/// stretch then moves only at its end.
+pub(super) fn goes_down(targets: Option<[Option<Target>; 2]>) -> bool {
+    targets.is_none_or(|t| t[1].is_some())
+}
+
+/// Whether egui's area still scrolls up or down to a target, an absolute
+/// offset in its content.
+pub(super) fn target_pending(state: &State) -> bool {
+    goes_down(targets(state))
+}
+
+/// The offset of the target `to` when rows of `old` points get `new` ones.
+/// egui aligned a row with the top, the centre or the bottom of the `view`,
+/// `gap` points off at the ends: it is the row that such a place fits best,
+/// and it keeps the place.
+fn realigned(to: f64, down: bool, old: f64, new: f64, view: f64, gap: f64) -> f64 {
+    // Two can fit alike: a scroll down ends at the bottom.
+    let mut places = [Align::Center, Align::Min, Align::Max];
+    if down {
+        places.swap(1, 2);
+    }
+    let row_at = |align: Align| {
+        let share = f64::from(align.to_factor());
+        let gap = gap * (2.0 * share - 1.0); // behaviour-ok: egui's sign of the gap
+        ((to - gap + (view - old) * share) / old, share, gap)
+    };
+    // By how much the row misses the place, less what egui rounds.
+    let miss = |row: f64| ((row - row.round()).abs() * old / SAME_PLACE).round();
+    let (row, share, gap) = places
+        .map(row_at)
+        .into_iter()
+        .min_by(|a, b| miss(a.0).total_cmp(&miss(b.0)))
+        .expect("three places");
+    row * new - (view - new) * share + gap
 }
 
 /// What the area keeps of its list between passes.
@@ -101,21 +160,28 @@ pub(super) struct ListMemory {
     pub(super) jump: Option<f64>,
     /// The row to go to, until a view of a known height showed it.
     pub(super) scroll_to: Option<(u64, Option<Align>)>,
-    /// The offset in the stretch a focus scroll under way goes to.
-    pub(super) focus_to: Option<f32>,
+    /// The smooth scrolls the area took over from egui, per axis: egui's
+    /// target stays where it is when the rows move in the content.
+    pub(super) carried: [Option<Target>; 2],
+    /// The speed of a sideways fling the area took over from egui.
+    pub(super) speed_x: f32,
     /// The user moved the view after the last pass read its offset.
     pub(super) user_moved: bool,
 }
 
 impl ListMemory {
     /// Lays the stretch of `list` for this pass and moves `offset` with it.
-    /// Returns the rows in it, and whether egui's state must go, with its
-    /// scroll target and its speed.
+    /// `pan_speed` is that of a fling in a disabled `Ui`, `gap` the item
+    /// spacing. Returns the rows in it, and whether egui's state must go, with
+    /// its scroll targets and its speed: what of them is to go on goes on in
+    /// [`ListMemory::go_on`].
     pub(super) fn lay_stretch(
         &mut self,
         list: &List,
-        state: Option<&egui::scroll_area::State>,
+        state: Option<&State>,
         offset: &mut f32,
+        pan_speed: &mut f32,
+        gap: f32,
     ) -> (u64, bool) {
         debug_assert!(list.row_height > 0.0, "a list's rows have a height");
         let h = f64::from(list.row_height);
@@ -146,8 +212,9 @@ impl ListMemory {
         let mut at = f64::from(*offset) * scale
             + (want - i128::from(base)) as f64 * h
             + f64::from(list.nudge);
+        let resized = list.row_height != old_height;
         // Whether an offset from before this pass now means another place.
-        let mut moved = scale != 1.0 || i128::from(base) != want; // behaviour-ok: no change of the height
+        let mut moved = resized || i128::from(base) != want;
         let ends = |base: u64| {
             let above = base as f64 * h;
             (-above, max - above)
@@ -159,7 +226,12 @@ impl ListMemory {
         }
 
         let now = base as f64 * h + at;
-        let mut jump = self.jump.take().map(|to| (to * scale).clamp(0.0, max));
+        // A place between the ends goes along with its rows.
+        let with_rows = |to: f64| to * scale + list.shift as f64 * h;
+        let mut jump = self
+            .jump
+            .take()
+            .map(|to| if to > 0.0 { with_rows(to) } else { to });
         if let Some((row, align)) = self.scroll_to.filter(|_| view > 0.0) {
             let top = row.min(list.count - 1) as f64 * h;
             let room = view - h;
@@ -169,23 +241,34 @@ impl ListMemory {
                 None => now.clamp(top - room.max(0.0), top - room.min(0.0)),
             });
         } else if let Some(to) = jump {
-            self.user_moved |= (to - now).abs() > SAME_PLACE;
+            self.user_moved |= (to.clamp(0.0, max) - now).abs() > SAME_PLACE;
         }
 
         let reset = if let Some(to) = jump {
             let to = to.clamp(0.0, max);
             base = (((to - len / 2.0) / h).round().max(0.0) as u64).min(last_base);
             at = to - base as f64 * h;
-            true
+            self.carried[1] = None;
+            *pan_speed = 0.0;
+            let targets = state.map_or(Some([None; 2]), targets);
+            let reset = goes_down(targets) || state.is_some_and(|s| s.velocity().y != 0.0);
+            if reset {
+                self.carry_sideways(state, targets);
+            }
+            reset
         } else {
             let (above, below) = (base > 0, base < last_base);
             let stretch_end = rows as f64 * h - view;
             let edge = len * STRETCH_EDGE;
             let off_centre = (above && at < edge) || (below && at > stretch_end - edge);
             let at_false_end = (above && at <= 0.0) || (below && at >= stretch_end);
+            let targets = match state.filter(|_| off_centre || moved) {
+                Some(state) => targets(state),
+                None => Some([None; 2]),
+            };
             // The target is an offset in the stretch as it was: the stretch
             // waits for it, unless the view has no way to go.
-            let pending = (off_centre || moved) && state.is_some_and(target_pending);
+            let pending = goes_down(targets);
             if off_centre && (!pending || at_false_end || moved) {
                 let by = ((at - len / 2.0) / h).round() as i64;
                 let new = base.saturating_add_signed(by).min(last_base);
@@ -193,17 +276,75 @@ impl ListMemory {
                 base = new;
                 moved = true;
             }
-            let dropped = pending && moved;
-            if let Some(to) = self.focus_to.filter(|_| dropped) {
-                // A focus scroll is not smooth: it arrives in this pass.
-                let (start, end) = ends(base);
-                at = (at + f64::from(to - *offset) * scale).clamp(start, end);
+            let reset = pending && moved;
+            if reset {
+                self.carry_sideways(state, targets);
+                self.carried[1] = targets.and_then(|t| t[1]);
             }
-            dropped
+            if let Some(target) = &mut self.carried[1] {
+                let mut to = f64::from(target.to);
+                if resized {
+                    let down = target.to > *offset;
+                    to = realigned(to, down, h / scale, h, view, f64::from(gap));
+                }
+                target.to = (to + (want - i128::from(base)) as f64 * h) as f32;
+            }
+            reset
         };
         self.base = Some(base);
         *offset = at as f32;
         (rows, reset)
+    }
+
+    /// Takes over what egui's area does sideways, before its state goes.
+    fn carry_sideways(&mut self, state: Option<&State>, targets: Option<[Option<Target>; 2]>) {
+        self.carried[0] = targets.and_then(|t| t[0]).or(self.carried[0]);
+        let speed = state.map_or(0.0, |s| s.velocity().x);
+        if speed != 0.0 {
+            self.speed_x = speed;
+        }
+    }
+
+    /// Goes on with the scrolls taken over from egui, at the end of a pass
+    /// as egui's area does: moves `offset` for the next one. `moved` tells
+    /// per axis whether egui's area moved the offset, and `held` whether a
+    /// finger holds the content.
+    pub(super) fn go_on(&mut self, ui: &Ui, moved: [bool; 2], held: bool, offset: &mut Vec2) {
+        if self.carried == [None; 2] && self.speed_x == 0.0 {
+            return;
+        }
+        // The user, or a target of egui's own, took over.
+        for d in 0..2 {
+            if held || moved[d] {
+                self.carried[d] = None;
+            }
+        }
+        if held || self.carried[0].is_some() {
+            self.speed_x = 0.0;
+        }
+        let (time, dt) = ui.input(|i| (i.time, i.stable_dt.min(PAN_MAX_DT)));
+        for d in 0..2 {
+            let Some(Target { span, to }) = self.carried[d] else {
+                continue;
+            };
+            // egui's step: it is there when less than a point is left.
+            let share =
+                egui::emath::interpolation_factor(span, time, dt, egui::emath::ease_in_ease_out);
+            let ended = share >= 1.0; // behaviour-ok: the whole way
+            if ended || (offset[d] - to).abs() < ARRIVED {
+                offset[d] = to;
+                self.carried[d] = None;
+            } else {
+                offset[d] += (to - offset[d]) * share;
+            }
+        }
+        coast(
+            &mut self.speed_x,
+            &mut offset.x,
+            dt,
+            ui.spacing().scroll.kinetic,
+        );
+        ui.ctx().request_repaint();
     }
 
     /// Notes the view of the pass that ends. Returns the points of the list

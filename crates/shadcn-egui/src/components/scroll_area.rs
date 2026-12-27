@@ -180,8 +180,6 @@ struct Scan {
     direction: Vec2b,
     /// The start corner of the area's view.
     origin: egui::Pos2,
-    /// Where the focus scroll of this pass goes, as an offset of the content.
-    focus_to: Option<f32>,
     /// Of a list: its stretch, at the offset egui's area shows.
     stretch: Stretch,
 }
@@ -325,7 +323,6 @@ impl Scan {
                 target.max[d] = view.min[d] + clip.size()[d];
             }
         }
-        self.focus_to = Some(target.center().y - ui.min_rect().top() - clip.height() / 2.0);
         ui.scroll_to_rect_animation(
             target,
             Some(egui::Align::Center),
@@ -428,6 +425,26 @@ fn pressed_in_pass(ctx: &egui::Context, id: Id) -> bool {
         && ctx
             .read_response(id)
             .is_some_and(|r| r.interact_pointer_pos().is_some())
+}
+
+/// One pass of a fling, as egui's kinetic scrolling: moves `offset` and slows
+/// `vel`. Returns whether it still ran.
+fn coast(
+    vel: &mut f32,
+    offset: &mut f32,
+    dt: f32,
+    kinetic: egui::style::KineticScrollStyle,
+) -> bool {
+    let decay = kinetic.decay_time;
+    let left = vel.abs() * decay;
+    if left < kinetic.stop_distance || !left.is_finite() {
+        *vel = 0.0;
+        return false;
+    }
+    let next = *vel * (-dt / decay).exp();
+    *offset += decay * (*vel - next);
+    *vel = next;
+    true
 }
 
 impl ScrollArea {
@@ -581,16 +598,8 @@ impl ScrollArea {
             }
             let dt = ctx.input(|i| i.stable_dt).min(PAN_MAX_DT);
             let kinetic = ui.spacing().scroll.kinetic;
-            let decay = kinetic.decay_time;
             for d in 0..2 {
-                let vel = &mut mem.pan_vel[d];
-                let left = vel.abs() * decay;
-                if left < kinetic.stop_distance || !left.is_finite() {
-                    *vel = 0.0;
-                } else {
-                    let next = *vel * (-dt / decay).exp();
-                    offset[d] += decay * (*vel - next);
-                    *vel = next;
+                if coast(&mut mem.pan_vel[d], &mut offset[d], dt, kinetic) {
                     ctx.request_repaint();
                 }
             }
@@ -651,17 +660,22 @@ impl ScrollArea {
         let mut reset = false;
         let mut list_stop = None;
         if let Some(list) = &self.list {
-            (stretch.rows, reset) = mem.list.lay_stretch(list, state.as_ref(), &mut start.y);
+            (stretch.rows, reset) = mem.list.lay_stretch(
+                list,
+                state.as_ref(),
+                &mut start.y,
+                &mut mem.pan_vel.y,
+                ui.spacing().item_spacing.y,
+            );
             stretch.base = mem.list.base.unwrap_or_default();
             stretch.offset = start.y;
             stretch.user_input = std::mem::take(&mut mem.list.user_moved);
             if reset {
-                // The speed that egui keeps for an enabled `Ui` goes too.
-                mem.pan_vel.y = 0.0;
                 egui::scroll_area::State::default().store(&ctx, id);
             }
             // A Tab stop before the rows, as the browser has the scroller
-            // before its content; so with the view of the last pass.
+            // before its content; so with the size of the last pass, where
+            // the area is in this one.
             let height = list.count as f64 * f64::from(list.row_height);
             let view = mem
                 .list
@@ -672,7 +686,17 @@ impl ScrollArea {
                     enabled_ui = Some(make_enabled_ui(ui));
                 }
                 let input = enabled_ui.as_ref().unwrap_or(ui);
-                list_stop = Some(input.interact(view, focus_id, Sense::FOCUSABLE));
+                let corner = ui.available_rect_before_wrap().min;
+                let view = Rect::from_min_size(corner, view.size());
+                let focused = ctx.memory(|m| m.has_focus(focus_id));
+                let resp = input.interact(view, focus_id, Sense::FOCUSABLE);
+                // egui takes the focus away on a click that hits something
+                // above the stop, as the content is here.
+                let taken = focused && !ctx.memory(|m| m.has_focus(focus_id));
+                if taken && input.rect_contains_pointer(view) {
+                    resp.request_focus();
+                }
+                list_stop = Some(resp);
             }
         }
         let mut area = self.area;
@@ -713,14 +737,6 @@ impl ScrollArea {
         ui.spacing_mut().scroll.kinetic = scan.kinetic;
         debug_assert_eq!(out.id, id, "the crate's area id is egui's");
         mem.focused = scan.focused;
-        if self.list.is_some() {
-            // egui takes two passes to get there.
-            let under_way = mem
-                .list
-                .focus_to
-                .filter(|_| list::target_pending(&out.state));
-            mem.list.focus_to = scan.focus_to.or(under_way);
-        }
 
         let t = Theme::current(&ctx);
         let v = t.resolve(self.variant);
@@ -769,8 +785,13 @@ impl ScrollArea {
             // counts from the pass after the one that took the target away.
             mem.list.user_moved = shown_offset.y != shown
                 && (reset || !state.as_ref().is_some_and(list::target_pending));
+            let first = start.clamp(Vec2::ZERO, max_scroll);
+            let moved = [shown_offset.x != first.x, shown_offset.y != first.y];
+            let held = ctx.is_being_dragged(id.with("area"));
+            mem.list.go_on(ui, moved, held, &mut offset);
             mem.list.end_pass(&ctx, &list, inner)
         });
+        let before_input = offset;
 
         // The next pass's touch pan, where egui's would be: the viewport
         // after auto-shrink, while the content is too large for it.
@@ -976,7 +997,14 @@ impl ScrollArea {
                         };
                         if go {
                             let share = f64::from((p[d] - track.min[d] - grab) / free);
-                            mem.list.jump = Some((share * max).clamp(0.0, max));
+                            // The end of the track is that of the list, also
+                            // of one that grows until the jump.
+                            let at_end = share >= 1.0; // behaviour-ok: the whole track
+                            mem.list.jump = Some(if at_end {
+                                f64::INFINITY
+                            } else {
+                                (share * max).max(0.0)
+                            });
                         }
                     } else if free > 0.0 {
                         offset[d] = (p[d] - track.min[d] - grab) / free * max_scroll[d];
@@ -1005,7 +1033,7 @@ impl ScrollArea {
         mem.moved = offset != shown_offset || panned;
         if offset != shown_offset {
             mem.offset = Some(offset);
-            mem.list.user_moved |= offset.y != shown_offset.y;
+            mem.list.user_moved |= offset.y != before_input.y;
             ctx.request_repaint();
         }
         if mem.list.jump.is_some() {

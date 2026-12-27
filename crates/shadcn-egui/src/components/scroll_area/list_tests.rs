@@ -1,7 +1,7 @@
 //! [`ScrollArea::show_list`]: a stretch of a long list that moves along
 //! between passes.
 
-use super::list::{target_pending, text_shows_target};
+use super::list::{goes_down, target_pending, targets_in};
 use super::*;
 use egui::{pos2, vec2, Align, Event, Pos2};
 
@@ -34,6 +34,8 @@ struct App {
     /// Discard the first pass of the next frame.
     discard: bool,
     nested: bool,
+    /// Show as much content without a list, and nothing to focus.
+    plain: bool,
     disabled: bool,
     shrink: bool,
     /// Scroll sideways too, over rows this wide.
@@ -48,6 +50,8 @@ struct Seen {
     /// The position shown, in points from the list's top.
     pos: f64,
     x: f32,
+    /// The screen x of the rows.
+    left: f32,
     base: u64,
     user: bool,
     /// Key and screen top of each drawn row.
@@ -93,6 +97,7 @@ impl App {
             focus: None,
             discard: false,
             nested: false,
+            plain: false,
             disabled: false,
             shrink: false,
             both: None,
@@ -131,6 +136,27 @@ impl App {
             nudge: std::mem::take(&mut self.nudge),
             bar_right: self.bar_right,
         };
+        if self.plain {
+            let out = ScrollArea::vertical()
+                .id_salt("list")
+                .max_height(self.view)
+                .auto_shrink(false)
+                .show(ui, |ui| ui.allocate_space(vec2(150.0, 40_000.0)));
+            let stop = out.id.with("shadcn_egui::scroll_area::viewport");
+            return Seen {
+                pos: f64::from(out.state.clamped_offset().y),
+                x: 0.0,
+                left: 0.0,
+                base: 0,
+                user: false,
+                focused: None,
+                rows: vec![],
+                outer: 0.0,
+                thumb: None,
+                state: out.state,
+                viewport_focus: ui.memory(|m| m.has_focus(stop)),
+            };
+        }
         let (h, first) = (self.h, self.first);
         let (target, focus) = (self.target.take(), self.focus.take());
         let area = match self.both {
@@ -138,6 +164,7 @@ impl App {
             None => ScrollArea::vertical(),
         };
         let width = self.both.unwrap_or(150.0);
+        let mut left = 0.0;
         let out = area
             .id_salt("list")
             .max_height(self.view)
@@ -148,6 +175,7 @@ impl App {
                 let hi = (((s.offset + s.height) / h).ceil() as i64 + 1)
                     .min((list.count - s.base) as i64);
                 let corner = ui.max_rect().min;
+                left = corner.x;
                 let mut rows = vec![];
                 for j in lo..hi {
                     let key = first + s.base as i64 + j;
@@ -169,6 +197,7 @@ impl App {
         Seen {
             pos: s.base as f64 * f64::from(h) + f64::from(s.offset),
             x: out.state.clamped_offset().x,
+            left,
             base: s.base,
             user: s.user_input,
             focused: rows
@@ -831,8 +860,16 @@ fn a_fling_survives_an_insert_above() {
 
 #[test]
 fn unknown_state_text_counts_as_pending() {
-    assert!(text_shows_target("State { offset: [0.0 0.0] }"));
-    assert!(text_shows_target(""));
+    for text in [
+        "",
+        "State { offset: [0.0 0.0] }",
+        "offset_target: [None, Some(Other { to: 1.0 })]",
+        "offset_target: [None, Some(ScrollingToTarget { animation_time_span: (0.0, 1.0), target_offset: x })]",
+        "offset_target: [None]",
+    ] {
+        assert!(goes_down(targets_in(text)), "{text}");
+    }
+    assert!(!goes_down(targets_in("offset_target: [None, None], vel")));
 }
 
 /// Fails when an egui update renames the field: the stretch would then move
@@ -1280,4 +1317,301 @@ fn targets_at_the_end_of_the_list() {
             assert!((y - want).abs() <= 1.0, "{h} {count}: {y}, not {want}");
         }
     }
+}
+
+/// A smooth scroll goes on and arrives as if no row had come or gone above,
+/// also in a list shorter than a stretch.
+#[test]
+fn a_smooth_target_arrives_while_rows_come_and_go_above() {
+    // The rows that come above in each pass of the scroll.
+    let single = |at: usize, k: i64| (0..60).map(|i| if i == at { k } else { 0 }).collect();
+    let mut cases: Vec<Vec<i64>> = [0, 1, 2, 5, 9].map(|at| single(at, 1)).to_vec();
+    cases.extend([single(3, -1), single(4, -60), single(4, 2000), vec![1; 60]]);
+    cases.push((0..60).map(|i| if i % 2 == 0 { 3 } else { -2 }).collect());
+    for (count, row) in [(500, 100), (1100, 100), (M, 500_000)] {
+        for align in [Some(Align::Center), None] {
+            for case in &cases {
+                let start = || {
+                    let mut a = App::at(count, row);
+                    let beside = a.pass(vec![]).last_key();
+                    a.target = Some((beside, align));
+                    a.pass(vec![]);
+                    (a, beside)
+                };
+                let ((mut a, beside), (mut still, _)) = (start(), start());
+                for (i, k) in case.iter().enumerate() {
+                    a.insert(*k);
+                    let (y, want) = (a.pass(vec![]), still.pass(vec![]));
+                    assert!(!y.user, "{count} {align:?} {case:?}");
+                    let (y, want) = (y.y(beside), want.y(beside));
+                    assert!(
+                        (y - want).abs() < 0.1,
+                        "{count} {align:?} {case:?}, pass {i}: {y}, not {want}"
+                    );
+                }
+                assert!(a.settle().y(beside) <= TOP + VIEW - 37.0);
+            }
+        }
+    }
+}
+
+/// The user and a new target end the scroll the area took over.
+#[test]
+fn a_smooth_target_over_an_insert_gives_way() {
+    let start = || {
+        let mut a = App::at(500, 100);
+        let beside = a.pass(vec![Event::PointerMoved(MID)]).last_key();
+        a.target = Some((beside, Some(Align::Center)));
+        a.pass(vec![]);
+        a.insert(1);
+        for _ in 0..3 {
+            a.pass(vec![]);
+        }
+        (a, beside)
+    };
+    let (mut a, beside) = start();
+    a.pass(vec![wheel(200.0)]);
+    let end = a.settle();
+    assert!(end.pos < 101.0 * 37.0, "{end:?}");
+    let (mut a, _) = start();
+    a.go = Some((10, Some(Align::Min)));
+    a.pass(vec![]);
+    assert_eq!(a.settle().pos, 370.0);
+    let (mut a, _) = start();
+    a.target = Some((beside - 3, Some(Align::Max)));
+    a.pass(vec![]);
+    let y = a.settle().y(beside - 3);
+    let gap = a.ctx.global_style().spacing.item_spacing.y;
+    assert!((y - (TOP + VIEW - 37.0 - gap)).abs() <= 1.0, "{y}");
+    let (mut a, _) = start();
+    let above = a.pass(vec![]).rows[0].0;
+    a.focus = Some(above);
+    a.pass(vec![]);
+    let y = a.settle().y(above);
+    assert!((y - 131.5).abs() <= 1.0, "focus: {y}");
+}
+
+#[test]
+fn a_smooth_target_arrives_at_a_new_row_height() {
+    for (count, row) in [(500, 100), (M, 500_000)] {
+        for h in [20.0, 50.0, 74.0] {
+            for k in [0, 1] {
+                // The row, its alignment, and the share of the free room
+                // above it at the end.
+                for (last, align, share) in [
+                    (true, Some(Align::Center), 0.5),
+                    (true, None, 1.0),
+                    (false, Some(Align::Center), 0.5),
+                    (false, None, 0.0),
+                ] {
+                    let mut a = App::at(count, row);
+                    let s = a.pass(vec![]);
+                    let key = if last { s.last_key() } else { s.rows[0].0 };
+                    a.target = Some((key, align));
+                    for _ in 0..4 {
+                        a.pass(vec![]);
+                    }
+                    a.h = h;
+                    a.insert(k);
+                    let y = a.settle().y(key);
+                    let want = TOP + (VIEW - h) * share;
+                    // egui keeps the item spacing beside the row.
+                    assert!(
+                        (y - want).abs() <= 8.0,
+                        "{count} {h} {k} {align:?}: {y}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The thumb at the end of its track means the end of the list, and else
+/// the rows it stands at.
+#[test]
+fn a_thumb_drag_holds_while_rows_come_above() {
+    for count in [500, M] {
+        let drag = |to: f32| {
+            let mut a = App::at(count, count / 2);
+            let s = a.pass(vec![Event::PointerMoved(pos2(BAR, 60.0))]);
+            let from = s.thumb.expect("bar").center();
+            a.pass(vec![Event::PointerMoved(from)]);
+            a.pass(pointer_down(from));
+            a.pass(vec![Event::PointerMoved(from + vec2(0.0, to))]);
+            a
+        };
+        let mut a = drag(1000.0);
+        a.insert(10);
+        let end = (count + 10) as f64 * 37.0 - 200.0;
+        assert_eq!(a.pass(vec![]).pos, end, "{count}");
+        assert_eq!(a.settle().pos, end);
+        let mut a = drag(-1000.0);
+        a.insert(10);
+        assert_eq!(a.pass(vec![]).pos, 0.0, "{count}");
+        let (mut a, mut still) = (drag(30.0), drag(30.0));
+        a.insert(10);
+        let way = a.pass(vec![]).pos - still.pass(vec![]).pos;
+        assert!((way - 370.0).abs() < 0.01, "{count}: {way}");
+    }
+}
+
+/// Tab into the list while the page still scrolls: the page ends where it does
+/// for an area without a list.
+#[test]
+fn tab_into_the_list_of_a_page_that_scrolls() {
+    let run = |plain: bool, step: f32, passes: usize| {
+        let mut a = App::new(M);
+        (a.nested, a.plain) = (true, plain);
+        a.pass(vec![]);
+        a.pass(vec![]);
+        // At its end, the area leaves the wheel to the page.
+        a.pass(key(Key::Tab));
+        a.pass(key(Key::End));
+        a.pass(vec![]);
+        a.ctx
+            .memory_mut(|m| m.surrender_focus(m.focused().expect("the viewport")));
+        a.pass(vec![Event::PointerMoved(pos2(150.0, 240.0))]);
+        a.pass(vec![wheel(-120.0)]);
+        for _ in 0..30 {
+            a.pass(vec![]);
+        }
+        let before = a.pass(vec![]).outer;
+        assert!((before - 120.0).abs() < 0.1, "{before}");
+        // A trackpad moves the page by all of it in one pass.
+        for (phase, dy) in [
+            (egui::TouchPhase::Start, 0.0),
+            (egui::TouchPhase::Move, step),
+        ] {
+            a.pass(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, dy),
+                phase,
+                source: egui::MouseWheelSource::Trackpad,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        for _ in 0..passes {
+            a.pass(vec![]);
+        }
+        a.pass(key(Key::Tab));
+        for _ in 0..30 {
+            a.pass(vec![]);
+        }
+        let s = a.pass(vec![]);
+        assert!(s.viewport_focus);
+        s.outer
+    };
+    for step in [2.0, 7.0, 20.0, -20.0] {
+        for passes in 0..3 {
+            let (list, plain) = (run(false, step, passes), run(true, step, passes));
+            assert_eq!((list, plain), (0.0, 0.0), "{step}, after {passes} passes");
+        }
+    }
+}
+
+/// A list 2000 points wide after a touch fling both ways.
+fn flung_both_ways() -> App {
+    let mut a = App::new(M);
+    a.both = Some(2000.0);
+    let mut a = a.gone_to(500_000);
+    let mut p = pos2(250.0, 200.0);
+    a.pass(vec![touch(p, egui::TouchPhase::Start)]);
+    a.pass(vec![Event::PointerMoved(p)]);
+    a.pass(pointer_down(p));
+    for _ in 0..5 {
+        p -= vec2(20.0, 20.0);
+        a.pass(vec![Event::PointerMoved(p)]);
+    }
+    a.pass(pointer_up(p));
+    for _ in 0..3 {
+        a.pass(vec![]);
+    }
+    a
+}
+
+#[test]
+fn a_jump_leaves_the_sideways_scroll_alone() {
+    // A fling, and a smooth scroll to the middle of a row.
+    let to_row = || {
+        let mut a = App::new(M);
+        a.both = Some(2000.0);
+        let mut a = a.gone_to(500_000);
+        let row = a.pass(vec![]).last_key();
+        a.target = Some((row, Some(Align::Center)));
+        for _ in 0..4 {
+            a.pass(vec![]);
+        }
+        a
+    };
+    for start in [&flung_both_ways as &dyn Fn() -> App, &to_row] {
+        let (mut a, mut still) = (start(), start());
+        a.go = Some((10, Some(Align::Min)));
+        let first = still.passes[0].left;
+        for i in 0..200 {
+            let (s, r) = (a.pass(vec![]), still.pass(vec![]));
+            assert!(
+                (s.left - r.left).abs() <= 1.0,
+                "pass {i}: {}, not {}",
+                s.left,
+                r.left
+            );
+            assert_eq!(s.pos, 370.0);
+        }
+        let way = first - still.pass(vec![]).left;
+        assert!(way > 100.0, "{way}");
+    }
+}
+
+/// A finger on the content stops the fling that went on over a jump.
+#[test]
+fn a_finger_stops_the_sideways_fling_after_a_jump() {
+    let mut a = flung_both_ways();
+    a.go = Some((10, Some(Align::Min)));
+    for _ in 0..3 {
+        a.pass(vec![]);
+    }
+    a.pass(vec![touch(MID, egui::TouchPhase::Start)]);
+    a.pass(pointer_down(MID));
+    let held = a.pass(vec![]).left;
+    for _ in 0..5 {
+        assert_eq!(a.pass(vec![]).left, held);
+    }
+    a.pass(pointer_up(MID));
+    assert_eq!(a.pass(vec![]).left, held);
+    assert_eq!(a.pass(vec![]).left, held);
+}
+
+/// A tap or a click on the content leaves the focus with the viewport, as in
+/// an area without a list; one beside the list takes it away.
+#[test]
+fn a_tap_on_the_content_keeps_the_focus() {
+    // On a row, and beside the rows.
+    for (x, touches) in [(150.0, true), (270.0, true), (150.0, false), (270.0, false)] {
+        let at = pos2(x, 150.0);
+        let mut a = App::at(M, 500_000);
+        let tap = |a: &mut App, at: Pos2| {
+            if touches {
+                a.pass(vec![touch(at, egui::TouchPhase::Start)]);
+            }
+            a.pass(vec![Event::PointerMoved(at)]);
+            a.pass(pointer_down(at));
+            a.pass(pointer_up(at));
+            a.pass(vec![])
+        };
+        tap(&mut a, at);
+        a.pass(key(Key::Tab));
+        assert!(a.pass(vec![]).viewport_focus);
+        assert!(tap(&mut a, at).viewport_focus, "{x} {touches}");
+        let before = a.settle().pos;
+        a.pass(key(Key::PageDown));
+        assert_eq!(a.settle().pos - before, 175.0);
+        assert!(!tap(&mut a, pos2(500.0, 350.0)).viewport_focus);
+    }
+    // A row that takes the focus on the click gets it.
+    let mut a = App::at(M, 500_000);
+    a.pass(key(Key::Tab));
+    a.pass(pointer_down(MID));
+    a.focus = Some(500_002);
+    a.pass(pointer_up(MID));
+    assert_eq!(a.pass(vec![]).focused, Some(500_002));
 }
