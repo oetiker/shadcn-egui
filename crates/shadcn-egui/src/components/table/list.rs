@@ -7,7 +7,7 @@ use crate::components::scroll_area::{List, ScrollArea};
 use crate::components::shared::RecipeBox;
 use crate::style::State;
 use crate::theme::theme_generation;
-use egui::emath::{easing, GuiRounding as _};
+use egui::emath::GuiRounding as _;
 use egui::{Align, Id, IdMap, Layout, Rect, Sense, Ui, UiBuilder, Vec2};
 use std::hash::Hash;
 use std::ops::Range;
@@ -16,6 +16,9 @@ use std::ops::Range;
 const GLIDE: f64 = 0.5; // behaviour-ok: time of a scroll, not a design token
 /// How many keys a pass looks at to find its rows in a list that changed.
 const SEARCH: usize = 10_000; // behaviour-ok: a limit for the time of a pass
+/// Those of them left to find the row that has the focus when the search for
+/// the view used up its own.
+const FOCUS_SEARCH: usize = 100; // behaviour-ok: more than a screen of rows
 
 pub(super) const MIXED: &str =
     "a table's body is `rows` or `row`s, not both; `row` may stand in for an empty list";
@@ -124,10 +127,15 @@ struct Glide {
 }
 
 impl Glide {
-    /// The points above the view at the time `now`.
-    fn above(&self, now: f64) -> f64 {
-        let share = ((now - self.start) / GLIDE).clamp(0.0, 1.0); // behaviour-ok: share of the time
-        self.from * f64::from(1.0 - easing::cubic_out(share as f32)) // behaviour-ok: the share left
+    fn ended(&self, now: f64) -> bool {
+        now - self.start >= GLIDE
+    }
+
+    /// The share of the way left at the time `now`: a cubic ease-out, above 0
+    /// until the glide ended. In `f64`, as a row that joins divides by it.
+    fn left(&self, now: f64) -> f64 {
+        let left = 1.0 - ((now - self.start) / GLIDE).clamp(0.0, 1.0); // behaviour-ok: share of the time
+        left * left * left
     }
 }
 
@@ -140,30 +148,43 @@ impl Stand {
         self.first == 0 && self.offset <= TOLERANCE
     }
 
-    /// Goes on with the glide, or begins it for the new rows of `body`: the
-    /// points to move the view by after its shift, as [`List::nudge`].
-    /// `screen` is the height of the view, and `jumps` takes the whole way
+    /// The points to move the view by after its shift, as [`List::nudge`]:
+    /// goes on with the glide, or begins it for the new rows of `body`.
+    /// `screen` is the height for the view, and `jumps` takes the whole way
     /// at once.
-    fn glide(&mut self, body: &Body, height: f64, screen: f64, now: f64, jumps: bool) -> f32 {
+    fn nudge(&mut self, body: &Body, height: f64, screen: f64, now: f64, jumps: bool) -> f32 {
         let shift = body.shift as f64 * height;
         let at = self.first as f64 * height + f64::from(self.offset) + shift;
-        if body.glide_rows > 0 {
-            // Rows that join a glide begin it anew from where it is now.
-            let left = self.glide.map_or(at, |glide| glide.above(now) + shift);
-            self.glide = Some(Glide {
-                from: left.min(screen),
+        // The list knows the view of the last pass only, which was lower
+        // when its rows were fewer than it has room for.
+        let end = (body.count as f64 * height - screen).max(0.0);
+        let mut to = if body.shift > 0 { at.min(end) } else { at };
+        if body.glide_rows > 0 && to > 0.0 {
+            let old = self.glide;
+            let mut glide = old.unwrap_or(Glide {
+                from: to,
                 start: now,
             });
+            // Rows that join a glide make the way longer, not the time. In
+            // the pass that ends it they are at the top at once.
+            if !glide.ended(now) {
+                let left = glide.left(now);
+                let joins = if old.is_some() { shift } else { 0.0 };
+                let way = glide.from * left + joins;
+                glide.from = way.min(screen) / left;
+            }
+            self.glide = Some(glide);
         }
-        let Some(glide) = self.glide else {
-            return 0.0;
-        };
-        if jumps || now - glide.start >= GLIDE {
-            self.glide = None;
-            // The list clamps it, and so ends at its top to the bit.
-            return -(at + height) as f32;
+        if let Some(glide) = self.glide {
+            if jumps || glide.ended(now) {
+                self.glide = None;
+                // The list clamps it, and so ends at its top to the bit.
+                to = -height;
+            } else {
+                to = to.min(glide.from * glide.left(now));
+            }
         }
-        (glide.above(now).min(at) - at) as f32
+        (to - at) as f32
     }
 }
 
@@ -234,7 +255,7 @@ impl Looks {
 /// header and its footer. `key` gives the id of a row, and `draw` draws it.
 pub(crate) fn show_body(
     t: &mut TableUi<'_>,
-    body: Body,
+    mut body: Body,
     mut key: impl FnMut(u64) -> Id,
     mut draw: impl FnMut(TableRow<'_>, u64),
 ) -> Shown {
@@ -279,13 +300,12 @@ pub(crate) fn show_body(
     // Rows must not go away under a click.
     let pressed = area.input(|i| i.pointer.any_down() || i.pointer.any_pressed())
         && area.rect_contains_pointer(area.max_rect());
-    let nudge = if pressed || body.scroll_to.is_some() || reveal.is_some() {
+    if pressed || body.scroll_to.is_some() || reveal.is_some() {
         stand.glide = None;
-        0.0
-    } else {
-        let jumps = area.ctx().global_style().animation_time <= 0.0;
-        stand.glide(&body, f64::from(height), f64::from(room), now, jumps)
-    };
+        body.glide_rows = 0;
+    }
+    let jumps = area.ctx().global_style().animation_time <= 0.0;
+    let nudge = stand.nudge(&body, f64::from(height), f64::from(room), now, jumps);
     let list = List {
         count,
         row_height: height,
@@ -385,12 +405,10 @@ pub(crate) fn show_body(
             if stretch.user_input || focused.is_some() {
                 stand.glide = None;
             }
-            if let Some(glide) = &mut stand.glide {
-                if glide.start == now {
-                    // A list that just overflows has less way to go.
-                    let above = first as f64 * f64::from(height) + f64::from(place.1);
-                    glide.from = glide.from.min(above);
-                }
+            // Past the end the area drew a gap, and puts it right only in the
+            // next pass.
+            let pixel = 1.0 / ctx.pixels_per_point(); // behaviour-ok: one pixel
+            if stand.glide.is_some() || (stretch.offset - offset).abs() >= pixel {
                 ctx.request_repaint();
             }
             ctx.data_mut(|d| d.insert_temp(table.id, stand));
@@ -516,16 +534,18 @@ impl TableUi<'_> {
     /// its place. The focus stays with its entry too, also out of view.
     ///
     /// At the top of the list new entries glide into view, one screen of
-    /// them at most, within half a second of the last one. The wheel and
-    /// every other scroll, a press on the rows and the focus in a row end the
-    /// glide; with the focus in a row none begins. Under reduced motion
+    /// them at most, within half a second. Entries that arrive meanwhile join
+    /// in and do not make it longer. The wheel and every other scroll, a
+    /// press on the rows and the focus in a row end the glide; with the focus
+    /// in a row none begins. Under reduced motion
     /// (`style.animation_time == 0`) the new entries show at once.
     ///
-    /// `key` is called for the rows drawn and once more, and after a change
-    /// for up to 10'000 rows around the old place of the first row in view.
-    /// When none of the rows in view is among them, the table stays at its
-    /// index. Two entries should not have the same key: both show, but the
-    /// focus can go from one to the other when the list changes.
+    /// `key` is called for the rows drawn and once more, or twice with the
+    /// focus in a row. After a change it is called up to 10'000 times in all,
+    /// from the old place of the first row in view outwards. When none of the
+    /// rows in view is found, the table stays at its index. Two entries should
+    /// not have the same key: both show, but the focus in one of them can go
+    /// to the other or be lost, also when the table only scrolls.
     pub fn rows_by_key<K, R>(
         &mut self,
         count: usize,
@@ -541,22 +561,9 @@ impl TableUi<'_> {
         let old = ctx.data_mut(|d| d.remove_temp::<DrawnKeys<K>>(table));
         let old = old.unwrap_or_default();
 
-        let old_focus = self.table.prev.body.focus_row;
-        // A search for a row that is gone leaves enough for the other one.
-        let budget = SEARCH / if old_focus.is_some() { 2 } else { 1 };
-        let mut looks = 0;
-        let mut look = |index: u64| {
-            looks += 1;
-            key(index as usize)
-        };
-        let shift = find_shift(&old.keys, old.first, count, &mut look, budget).unwrap_or(0);
-        let left = SEARCH - looks;
-        let focus_row = old_focus.map(|(id, index)| {
-            // Rows can also have come between the view and this one.
-            let at = index.saturating_add_signed(shift);
-            let more = find_shift(&[(at, id)], 0, count, |i| row_id(&key(i as usize)), left);
-            (id, at.saturating_add_signed(more.unwrap_or(0)))
-        });
+        let focus = self.table.prev.body.focus_row;
+        let look = |index: u64| key(index as usize);
+        let (shift, focus_row) = find_rows(&old, focus, count, look, row_id);
         let stand = Stand::load(&ctx, table);
         let glides = focus_row.is_none() && (stand.at_top() || stand.glide.is_some());
         let body = Body {
@@ -606,6 +613,69 @@ impl<K> Default for DrawnKeys<K> {
     }
 }
 
+/// By how many rows the rows of `old` in view moved ([`find_shift`], 0 when
+/// none is found), and the row that has the `focus` with its new index.
+/// Calls `key` at most [`SEARCH`] times for both.
+fn find_rows<K: Eq>(
+    old: &DrawnKeys<K>,
+    focus: Option<(Id, u64)>,
+    count: u64,
+    mut key: impl FnMut(u64) -> K,
+    id: impl Fn(&K) -> Id,
+) -> (i64, Option<(Id, u64)>) {
+    let Some((focus, index)) = focus else {
+        let shift = find_shift(&old.keys, old.first, count, key, SEARCH);
+        return (shift.unwrap_or(0), None);
+    };
+    let sweep = SEARCH - FOCUS_SEARCH;
+    let (mut looks, mut found) = (0, None);
+    // Each key found on the way serves the search for the focus too.
+    let mut look = |at: u64| {
+        looks += 1;
+        let key = key(at);
+        if found.is_none() && id(&key) == focus {
+            found = Some(at);
+        }
+        key
+    };
+    let shift = find_shift(&old.keys, old.first, count, &mut look, sweep).unwrap_or(0);
+    let swept = looks;
+    // Mostly it moved as the view did.
+    let guess = index.saturating_add_signed(shift);
+    let mut is_focus = |at: u64| {
+        looks += 1;
+        id(&key(at)) == focus
+    };
+    if found.is_none() && guess < count && is_focus(guess) {
+        found = Some(guess);
+    }
+    // One that was in view: the sweep goes on. One far from it has its own.
+    if let (None, Some(&(at, _))) = (found, old.keys.get(old.first)) {
+        if old.keys.iter().any(|row| row.0 == index) {
+            let mut rest = outwards(at, count).take(sweep).skip(swept);
+            found = rest.find(|&at| is_focus(at));
+        }
+    }
+    let found = found.or_else(|| {
+        let left = SEARCH - looks;
+        let more = find_shift(&[(guess, focus)], 0, count, |at| id(&key(at)), left);
+        Some(guess.saturating_add_signed(more?))
+    });
+    // An index that is not its own: `show_body` sees that and lets it go.
+    (shift, Some((focus, found.unwrap_or(guess))))
+}
+
+/// The indices below `count` from `at` on, the nearest first.
+fn outwards(at: u64, count: u64) -> impl Iterator<Item = u64> {
+    let mut after = at..count;
+    let mut before = (0..at.min(count)).rev();
+    let pairs = std::iter::from_fn(move || {
+        let pair = [after.next(), before.next()];
+        pair.iter().any(Option::is_some).then_some(pair)
+    });
+    pairs.flatten().flatten()
+}
+
 /// By how many rows the rows in view moved in a list that changed: those of
 /// `drawn`, each with its old index and its key, from the place `first` on.
 ///
@@ -621,14 +691,8 @@ pub(crate) fn find_shift<K: Eq>(
 ) -> Option<i64> {
     let mut wanted = drawn.get(first..)?;
     let at = wanted.first()?.0;
-    let mut after = at..count;
-    let mut before = (0..at.min(count)).rev();
-    let outwards = std::iter::from_fn(|| {
-        let pair = [after.next(), before.next()];
-        pair.iter().any(Option::is_some).then_some(pair)
-    });
     let mut shift = None;
-    for index in outwards.flatten().flatten().take(budget) {
+    for index in outwards(at, count).take(budget) {
         let key = key(index);
         if let Some(place) = wanted.iter().position(|row| row.1 == key) {
             shift = Some(index as i64 - wanted[place].0 as i64);
@@ -644,7 +708,8 @@ pub(crate) fn find_shift<K: Eq>(
 
 #[cfg(test)]
 mod tests {
-    use super::{find_shift, SEARCH};
+    use super::{find_rows, find_shift, DrawnKeys, SEARCH};
+    use egui::Id;
 
     /// The keys `from..to` as drawn at the indices from `at` on.
     fn drawn(at: u64, keys: std::ops::Range<u64>) -> Vec<(u64, u64)> {
@@ -697,6 +762,68 @@ mod tests {
             .chain((0..100_000).filter(gone))
             .collect();
         assert_eq!(find(&drawn(49, 49..60), 1, &list), (Some(1), SEARCH));
+    }
+
+    /// The view from entry 20'000 on and the focus in `entry`, in `list`: the
+    /// shift, the new index of the focus and the calls.
+    fn find_both(entry: u64, list: &[u64]) -> (i64, u64, usize) {
+        let old = DrawnKeys {
+            keys: drawn(19_999, 19_999..20_013),
+            first: 1,
+        };
+        let id = |key: &u64| Id::unique(*key);
+        let focus = Some((id(&entry), entry));
+        let mut calls = 0;
+        let key = |i: u64| {
+            calls += 1;
+            list[i as usize]
+        };
+        let (shift, focus) = find_rows(&old, focus, list.len() as u64, key, id);
+        (shift, focus.expect("a row").1, calls)
+    }
+
+    #[test]
+    fn view_and_focus_share_one_search() {
+        let old = 0..100_000;
+        let new = |count: u64| 1_000_000..1_000_000 + count;
+        let list: Vec<u64> = old.clone().collect();
+        // At rest: one look each, and one in all for the first row in view.
+        assert_eq!(find_both(20_000, &list), (0, 20_000, 1));
+        assert_eq!(find_both(20_005, &list), (0, 20_005, 2));
+        assert_eq!(find_both(4, &list), (0, 4, 2));
+        // Above both.
+        let list: Vec<u64> = new(4900).chain(old.clone()).collect();
+        for entry in [20_005, 4] {
+            let (shift, focus, calls) = find_both(entry, &list);
+            assert_eq!((shift, focus), (4900, entry + 4900));
+            assert!(calls <= SEARCH, "{calls}");
+        }
+        // Between the two: the sweep passed the focus, or goes on to it.
+        for at in [20_000, 20_001] {
+            let list: Vec<u64> = (0..at).chain(new(4900)).chain(at..100_000).collect();
+            for entry in [20_005, 19_999] {
+                let (shift, focus, calls) = find_both(entry, &list);
+                assert_eq!(shift, if at == 20_000 { 4900 } else { 0 });
+                assert_eq!(focus, if entry < at { entry } else { entry + 4900 });
+                assert!(calls <= SEARCH, "{calls}");
+            }
+        }
+        // The focus went the other way than the view.
+        let mut list: Vec<u64> = new(2000).chain(old.clone()).collect();
+        list.retain(|key| *key != 20_005);
+        list.insert(17_000, 20_005);
+        assert_eq!(find_both(20_005, &list).1, 17_000);
+        // The first row in view is gone: the far focus is still found.
+        let list: Vec<u64> = old.filter(|key| *key != 20_000).collect();
+        let (shift, focus, calls) = find_both(4, &list);
+        assert_eq!((shift, focus), (-1, 4));
+        assert!(calls <= SEARCH, "{calls}");
+        // Nothing is left.
+        let list: Vec<u64> = new(100_000).collect();
+        for entry in [20_005, 4] {
+            let (shift, _, calls) = find_both(entry, &list);
+            assert_eq!((shift, calls), (0, SEARCH));
+        }
     }
 
     #[test]

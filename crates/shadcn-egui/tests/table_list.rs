@@ -1434,7 +1434,8 @@ fn inserts_above_do_not_move_the_view() {
     for ppp in [1.0, 1.5] {
         for discard in [false, true] {
             // Shorter than the stretch the area scrolls over, and longer.
-            for (count, row) in [(200, 50), (100_000, 50_000), (100_000, 2)] {
+            // The last one is at the end of its list.
+            for (count, row) in [(200, 50), (100_000, 50_000), (100_000, 2), (300, 299)] {
                 let mut log = Log::at(count, row);
                 log.app.ppp = ppp;
                 log.rest();
@@ -1640,35 +1641,156 @@ fn glide_with_discarded_passes() {
     assert_eq!(twice.last(), Some(&0.0));
 }
 
+/// A row that comes during a glide changes neither its end nor, in the frame
+/// it comes in, the place of the others.
 #[test]
 fn rows_that_arrive_join_the_glide() {
-    let mut log = Log::new(1000);
-    log.insert(0, 3);
-    let mut last = 0.0;
-    for frame in 0..80 {
-        let seen = log.frame(vec![]);
-        let at = log.above(&seen);
-        if frame > 0 {
-            // The rows go on down, at the pace of a glide.
-            let step = last - at;
-            assert!((0.0..=30.0).contains(&step), "frame {frame}: {step}");
+    let run = |joins: u64| {
+        let mut log = Log::new(1000);
+        log.insert(0, 3);
+        let mut way = vec![];
+        for frame in 0..40 {
+            if frame == 12 {
+                log.insert(0, joins);
+            }
+            let seen = log.frame(vec![]);
+            way.push(log.above(&seen));
         }
-        last = at;
-        if frame < 40 && frame % 8 == 7 {
-            log.insert(0, 1);
-            last += LINE;
+        way
+    };
+    let (alone, joined) = (run(0), run(2));
+    assert_eq!(alone[..12], joined[..12]);
+    let step = joined[12] - alone[12] - 2.0 * LINE;
+    assert!(step.abs() <= 1.0, "{alone:?}\n{joined:?}");
+    assert!(falls(&joined[12..]), "{joined:?}");
+    let end = |way: &[f32]| way.iter().position(|at| *at == 0.0);
+    assert!(end(&alone).is_some_and(|at| at <= 31), "{alone:?}");
+    assert!(joined[31..].iter().all(|at| *at == 0.0), "{joined:?}");
+}
+
+/// A log at its top shows its newest entry at least every 0.6 s, however fast
+/// they come.
+#[test]
+fn a_busy_log_shows_its_newest_entry() {
+    for (rate, discard) in [(1, false), (10, false), (10, true), (100, false)] {
+        let mut log = Log::new(1000);
+        log.discard = discard;
+        let (mut last, mut hidden) = (0.0, 0);
+        for frame in 0..360 {
+            let new = (frame + 1) * rate / 60 - frame * rate / 60;
+            log.insert(0, new);
+            let seen = log.frame(vec![]);
+            let at = log.above(&seen);
+            // The rows go down only, and at most one screen is hidden.
+            assert!(at <= last + new as f32 * LINE + 0.05, "{rate}: {at}");
+            assert!(at <= 440.05, "{rate}: {at}");
+            last = at;
+            hidden = if at == 0.0 { 0 } else { hidden + 1 };
+            assert!(hidden < 36, "{rate} rows per second, frame {frame}: {at}");
+        }
+        let seen = log.rest();
+        assert_eq!(log.above(&seen), 0.0);
+        assert_eq!(log.app.delay, Duration::MAX);
+    }
+}
+
+/// A list that fits its view, or just begins to overflow, shows its rows
+/// without a gap in the very frame that brings a new one.
+#[test]
+fn inserts_in_a_short_list_leave_no_gap() {
+    for held in [false, true] {
+        for focus in [None, Some(0)] {
+            for count in [1, 3, 9] {
+                let mut log = Log::new(count);
+                log.app.set = Box::new(|table| table.row_height(HIGH));
+                log.buttons = true;
+                log.focus = focus;
+                if held {
+                    let press = Event::PointerButton {
+                        pos: pos2(20.0, 60.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    };
+                    log.frame(vec![Event::PointerMoved(pos2(20.0, 60.0)), press]);
+                }
+                for insert in 0..4 {
+                    for _ in 0..40 {
+                        log.frame(vec![]);
+                    }
+                    log.insert(0, 1);
+                    let what = format!("{count} rows, {focus:?}, held {held}, insert {insert}");
+                    let mut before: Option<Seen> = None;
+                    for _ in 0..4 {
+                        let seen = log.frame(vec![]);
+                        let (top, bottom) = (seen.header.bottom(), seen.footer.top() - 1.0);
+                        let last = seen.rows.last().expect("rows").1;
+                        assert!(last.bottom() >= bottom - 0.1, "{what}: {seen:?}");
+                        if log.ids.len() as f32 * HIGH <= 440.0 {
+                            let first = seen.row(log.ids[0] as usize);
+                            assert!((first.top() - top).abs() < 0.1, "{what}: {seen:?}");
+                        }
+                        // An app at rest has nothing left to put right.
+                        if let Some(before) = before {
+                            assert_eq!(before.rows, seen.rows, "{what}");
+                        }
+                        before = (log.app.delay == Duration::MAX).then_some(seen);
+                    }
+                }
+            }
         }
     }
-    assert_eq!(last, 0.0);
-    // Rows that come all the time do not hold it up.
-    for frame in 0..200 {
-        log.insert(0, frame % 2);
-        let seen = log.frame(vec![]);
-        let at = log.above(&seen);
-        assert!(at < 300.0, "frame {frame}: {at}");
+}
+
+/// A view that gets higher at the end of its list asks for the frame that
+/// closes the gap.
+#[test]
+fn a_higher_view_at_the_end_leaves_no_gap() {
+    for focus in [None, Some(99)] {
+        let mut log = Log::new(100);
+        log.app.set = Box::new(|table| table.row_height(HIGH));
+        log.buttons = true;
+        log.app.go = Some((99, None));
+        log.frame(vec![]);
+        log.focus = focus;
+        log.rest();
+        log.app.room.y += 100.0;
+        let mut frames = 0;
+        let seen = loop {
+            let seen = log.frame(vec![]);
+            frames += 1;
+            if log.app.delay > Duration::ZERO {
+                break seen;
+            }
+            assert!(frames < 10);
+        };
+        let last = seen.row(99).bottom();
+        assert!((last - seen.footer.top() + 1.0).abs() < 0.1, "{seen:?}");
     }
-    let seen = log.rest();
-    assert_eq!(log.above(&seen), 0.0);
+}
+
+/// The search reaches as far with the focus in a row.
+#[test]
+fn many_rows_at_once_leave_view_and_focus() {
+    for count in [2600, 4000, 4900] {
+        for row in [4, 20_000] {
+            let mut log = Log::new(100_000);
+            log.app.set = Box::new(|table| table.row_height(HIGH));
+            log.buttons = true;
+            log.frame(vec![]);
+            log.focus = Some(6);
+            log.frame(vec![]);
+            log.app.go = Some((row, Some(Align::Min)));
+            log.frame(vec![]);
+            assert_eq!(log.frame(vec![]).focused, Some(6));
+            log.insert(0, count);
+            for _ in 0..3 {
+                let seen = log.frame(vec![]);
+                assert_eq!(seen.first().0, row, "{count}");
+                assert_eq!(seen.focused, Some(6), "{count} {row}");
+            }
+        }
+    }
 }
 
 #[test]

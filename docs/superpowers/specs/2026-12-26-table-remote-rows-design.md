@@ -157,8 +157,10 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
   and at the top new entries glide in: rules 8, 9 and 11 of 4.3 without a store.
   The body remembers the keys it drew. When the key at the old index differs, it
   looks for the first visible key from there outwards; when that entry is gone,
-  for the next one it drew. The search ends after 10'000 comparisons in a pass;
-  then the table stays at its index. An unchanged list costs one comparison.
+  for the next one it drew. The search ends after 10'000 calls of the key
+  closure in a pass, those for the row that has the focus included; then the table
+  stays at its index. An unchanged list costs one call beside those for the drawn
+  rows, and one more with the focus in a row.
 
 - Draws the visible rows plus one on each side, so Tab reaches the next row.
   One windowed body per table, not mixed with `row()` (`debug_assert!`), except
