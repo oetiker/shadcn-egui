@@ -1850,7 +1850,7 @@ fn generations_made_id() -> egui::Id {
     egui::Id::unique("shadcn_egui::theme_generations_made")
 }
 
-fn theme_generation(ctx: &egui::Context) -> u64 {
+pub(crate) fn theme_generation(ctx: &egui::Context) -> u64 {
     ctx.data(|d| d.get_temp::<u64>(generation_id()).unwrap_or(0))
 }
 

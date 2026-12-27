@@ -367,12 +367,18 @@ impl ListMemory {
 }
 
 impl ScrollArea {
+    /// Takes only the height there is: egui gives a view at least 64 points,
+    /// which would cover what stands below it.
+    pub(crate) fn no_least_height(mut self) -> Self {
+        self.area = self.area.min_scrolled_height(0.0);
+        self
+    }
+
     /// Shows a list of any length. egui's area scrolls over a stretch of it
     /// that moves along between passes: `add_contents` draws row `i` at
     /// `(i - base) * row_height` below the top of its `Ui`. The bar, Home and
     /// End are those of the whole list, and a list that overflows is a Tab
     /// stop also when its rows take focus.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by Task 6"))]
     pub(crate) fn show_list<R>(
         mut self,
         ui: &mut Ui,

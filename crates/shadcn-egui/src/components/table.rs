@@ -14,6 +14,7 @@
 
 mod columns;
 mod content;
+mod list;
 mod row;
 
 pub use columns::Column;
@@ -115,6 +116,9 @@ const TOLERANCE: f32 = 0.01; // behaviour-ok: float tolerance, not a design toke
 /// and the salt `"table"`: two tables in one `Ui` need [`Table::id_salt`].
 /// An app that runs egui with a single pass per frame sees the table from
 /// its second frame on, and a change of its content one frame late.
+///
+/// A long list goes into [`TableUi::rows`], which draws the rows in view
+/// only and scrolls them between the header and the footer.
 #[must_use = "Call .show(ui, |t| ..)"]
 #[derive(Clone)]
 pub struct Table {
@@ -122,6 +126,9 @@ pub struct Table {
     caption: Option<WidgetText>,
     variant: TableVariant,
     id_salt: IdSalt,
+    height: Option<f32>,
+    row_height: Option<f32>,
+    scroll_to: Option<(usize, Option<Align>)>,
 }
 
 impl Default for Table {
@@ -139,6 +146,9 @@ impl Table {
             caption: None,
             variant: TableVariant::Default,
             id_salt: IdSalt::new("table"),
+            height: None,
+            row_height: None,
+            scroll_to: None,
         }
     }
 
@@ -171,6 +181,47 @@ impl Table {
         self
     }
 
+    /// The most height a table with [`TableUi::rows`] takes, its header,
+    /// footer and caption included; without this call, what its `Ui` has
+    /// left. The rows get what the other parts leave, and a table whose rows
+    /// fit is lower.
+    ///
+    /// A `Ui` without a finite height, as inside a vertical scroll area,
+    /// needs this call: without it a `debug_assert!` fails, and a release
+    /// build takes the window's height. A table of [`TableUi::row`]s is as
+    /// high as its rows and ignores it.
+    #[inline]
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// The height of every row of [`TableUi::rows`], its padding and its
+    /// line included, rounded up to whole device pixels; without this call,
+    /// that of a row with a line of text. Rows with widgets need it: in a
+    /// style with small text even a badge is higher than a line, and content
+    /// that is higher than the row is clipped, and fails a
+    /// `debug_assert!`. [`TableUi::row`]s are as high as their cells and
+    /// ignore it.
+    #[inline]
+    pub fn row_height(mut self, height: f32) -> Self {
+        self.row_height = Some(height);
+        self
+    }
+
+    /// Scrolls [`TableUi::rows`] to the row `index`, at once: to the top
+    /// (`Align::Min`), the centre or the bottom of the view, or with `None`
+    /// only as far as it takes to show the whole row. An index past the end
+    /// means the last row.
+    ///
+    /// Call it in the frame that is to scroll, not in every frame: the user
+    /// could not scroll away. A table of [`TableUi::row`]s ignores it.
+    #[inline]
+    pub fn scroll_to_row(mut self, index: usize, align: Option<Align>) -> Self {
+        self.scroll_to = Some((index, align));
+        self
+    }
+
     /// Shows the table. `add` draws its parts in upstream's order: the
     /// header, the rows, the footer; any of them can be left out. Another
     /// order fails a `debug_assert!`.
@@ -180,6 +231,9 @@ impl Table {
             caption,
             variant,
             id_salt,
+            height,
+            row_height,
+            scroll_to,
         } = self;
         let id = ui.make_persistent_id(id_salt);
         let theme = Theme::current(ui.ctx());
@@ -187,15 +241,18 @@ impl Table {
             variant: theme.resolve(variant),
             theme,
         });
+        let old = ui.data(|d| d.get_temp::<Memory>(id));
+        let body = old.as_ref().map(|old| old.body.clone());
         // Columns that came or went are measured from the start.
-        let prev = ui
-            .data(|d| d.get_temp::<Memory>(id))
-            .filter(|memory| memory.content.len() == columns.len());
+        let prev = old.filter(|memory| {
+            memory.content.len() == columns.len() && memory.body.holds(ui.ctx(), &columns)
+        });
         let measuring = prev.is_none();
         // As `may_store` of the layout helpers: an outer sizing pass has a
         // room of its own and must not replace what a shown pass measured.
         let keeps = measuring || !ui.is_sizing_pass();
-        let prev = prev.unwrap_or_default();
+        let mut prev = prev.unwrap_or_default();
+        prev.body = body.unwrap_or_default();
 
         let st = looks.state(ui, State::NONE);
         let container = [looks.container()];
@@ -231,6 +288,14 @@ impl Table {
         if measuring {
             hide(&mut frame);
         }
+        let window = list::Window {
+            room: height.unwrap_or(at.height()) - top - bottom,
+            top: frame.cursor().top(),
+            right: frame.max_rect().right().min(at.min.x + left + width),
+            row_height,
+            scroll_to: scroll_to.map(|(row, align)| (row as u64, align)),
+            ..list::Window::default()
+        };
         let back = RecipeBox::reserve(&frame);
 
         let mut state = TableState {
@@ -255,6 +320,7 @@ impl Table {
             spans: Vec::new(),
             open: None,
             rows: [0; 3],
+            window,
             redo: false,
             repaint: false,
         };
@@ -272,22 +338,25 @@ impl Table {
             let table = [looks.table()];
             looks.paint_behind(ui, slot, id, &[&table], Rect::from_min_max(min, max));
             state.settle();
+            // The first pass knows the table's width only now.
+            let mut width = state.width;
+            if measuring {
+                natural = natural_width(&state.columns, &state.next.content);
+                width = width.max(natural);
+            }
+            // The scroll bar lies over the table's lower edge: over the
+            // caption, or over rows that cannot scroll out from under it.
+            let clear_bar = caption.is_some() || state.window.count > 0;
             if let Some(text) = caption {
-                // The first pass knows the table's width only now.
-                let mut width = state.width;
-                if measuring {
-                    natural = natural_width(&state.columns, &state.next.content);
-                    width = width.max(natural);
-                }
                 let name = looks.caption(ui, id, text, width).accesskit_id();
                 // The caption is in the table's own node, as upstream's.
                 ui.ctx()
                     .accesskit_node_builder(ui.unique_id(), |node| node.push_labelled_by(name));
-                if scrolls(natural) {
-                    // The scroll bar lies over the table's lower edge.
-                    ui.add_space(looks.scroll_bar(ui));
-                }
             }
+            if clear_bar && scrolls(natural) {
+                ui.add_space(looks.scroll_bar(ui));
+            }
+            state.end_window(ui);
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::Table);
                 node.set_row_count(state.rows.iter().sum::<u64>() as usize);
@@ -318,6 +387,7 @@ impl Table {
         looks.paint_behind(&frame, back, id.with("container"), &[&container], rect);
         let response = layout::end_item(ui, frame, rect, Sense::hover());
         if keeps {
+            state.keep_basis(ui.ctx());
             ui.data_mut(|d| d.insert_temp(id, state.next));
             if state.redo {
                 ui.ctx()
@@ -392,6 +462,8 @@ enum Part {
 struct RowMemory {
     /// The height of its cells: the row without its lines.
     height: f32,
+    /// Of a row of a windowed body: the pass it came with.
+    born: u64,
     /// The content of each [`TableRowUi::cell`], by the column it starts
     /// in; text is measured before it is placed and needs no entry.
     cells: Vec<Option<Content>>,
@@ -405,6 +477,7 @@ struct Memory {
     /// The number of rows of each [`Part`].
     counts: [usize; 3],
     rows: IdMap<RowMemory>,
+    body: list::BodyMemory,
 }
 
 /// A part whose rows are being drawn: where it began, and the place its box
@@ -440,6 +513,8 @@ pub(crate) struct TableState {
     /// The number of rows of each [`Part`] drawn so far, those of it that
     /// are not drawn included.
     rows: [u64; 3],
+    /// The windowed body.
+    window: list::Window,
     /// This pass used a measure that turned out to be wrong.
     redo: bool,
     /// A cell's content changed: the next frame measures it.
@@ -521,6 +596,11 @@ impl TableState {
                 .map(|c| self.columns[c].natural(self.next.content[c]))
                 .sum();
             self.next.content[last] += (width - has).max(0.0);
+        }
+        if self.keeps_widths() {
+            for (new, old) in self.next.content.iter_mut().zip(&self.prev.content) {
+                *new = new.max(*old);
+            }
         }
         let widths = self.next.content.iter().zip(&self.prev.content);
         let changed = widths
@@ -697,8 +777,11 @@ impl TableUi<'_> {
         self.row_of(Part::Header).show(add)
     }
 
-    /// The next row of the body: `t.row().show(|r| ..)`.
+    /// The next row of the body: `t.row().show(|r| ..)`. In a table with
+    /// [`TableUi::rows`] it may only stand in for an empty list («No
+    /// results.»).
     pub fn row(&mut self) -> TableRow<'_> {
+        debug_assert!(self.table.window.count == 0, "{}", list::MIXED);
         self.row_of(Part::Body)
     }
 
@@ -717,6 +800,8 @@ impl TableUi<'_> {
             count: count as u64,
         };
         TableRow {
+            key: self.table.id.with((part, info.index)),
+            slot: None,
             ui: self.ui,
             table: self.table,
             part,

@@ -12,6 +12,16 @@ use egui::Vec2;
 /// egui rounds each edge to 1/32 point.
 const EDGE: f32 = 0.05; // behaviour-ok: float tolerance, not a design token
 
+/// What a cell in view painted.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Painted {
+    /// [`content_hash`](crate::layout::content_hash) of it.
+    pub(super) hash: u64,
+    /// The points of the cell cut off on the left and on the right: a
+    /// sideways scroll brings text in and out.
+    pub(super) cut: [f32; 2],
+}
+
 /// What a shown pass saw of the content. Another view at the same offered
 /// width means that the content changed.
 #[derive(Clone, Copy, Debug)]
@@ -19,9 +29,8 @@ struct Seen {
     offered: f32,
     width: f32,
     notes: CellNotes,
-    /// [`content_hash`](crate::layout::content_hash) of what it painted
-    /// when it was last in view.
-    painted: Option<u64>,
+    /// What it painted when it was last in view.
+    painted: Option<Painted>,
 }
 
 /// What a cell's widgets measured.
@@ -82,6 +91,42 @@ impl Content {
         }
     }
 
+    /// New content one `line` high, laid out in all the room its cell has.
+    pub(super) fn unknown(line: f32) -> Self {
+        Self {
+            fills: true,
+            ..Self::sized(Vec2::new(0.0, line))
+        }
+    }
+
+    /// [`Content::unknown`] after its first pass, shown in `frame`, where it
+    /// took `size` and was `offered` a width. What fills that or got less
+    /// than it asked for hides its need; where its column `grows`, it is to
+    /// be measured.
+    pub(super) fn first_shown(
+        size: Vec2,
+        offered: f32,
+        notes: CellNotes,
+        painted: Option<Painted>,
+        grows: bool,
+        frame: u64,
+    ) -> Self {
+        let fills = notes.fills || (size.x - offered).abs() <= EDGE;
+        let over = size.x > offered + EDGE;
+        let need = if fills && !over { 0.0 } else { size.x };
+        Self {
+            size: Vec2::new(need, size.y),
+            fills,
+            seen: Some(Seen {
+                offered,
+                width: size.x,
+                notes,
+                painted,
+            }),
+            changed: (grows && (fills || notes.capped)).then_some(frame),
+        }
+    }
+
     /// The content after a shown pass of `frame`, where it took `size` and
     /// was `offered` a width.
     pub(super) fn shown(
@@ -89,7 +134,7 @@ impl Content {
         size: Vec2,
         offered: f32,
         notes: CellNotes,
-        painted: Option<u64>,
+        painted: Option<Painted>,
         frame: u64,
     ) -> Self {
         let near = |a: f32, b: f32| (a - b).abs() <= EDGE;
@@ -100,10 +145,12 @@ impl Content {
         let unseen = painted.is_some()
             && self.seen.is_some_and(|seen| seen.painted.is_none())
             && (notes.fills || notes.capped);
+        let repainted = before.zip(painted).is_some_and(|(old, new)| {
+            old.hash != new.hash && (0..2).all(|side| near(old.cut[side], new.cut[side]))
+        });
         let painted = painted.or(before);
-        let changed = last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes)
-            || (before.is_some() && before != painted)
-            || unseen;
+        let changed =
+            last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes) || repainted || unseen;
         let fills = notes.fills || (self.fills && near(size.x, offered));
         // Only a measuring pass knows what a widget needs that fills its
         // room or got less than it asked for. Content that ran over before

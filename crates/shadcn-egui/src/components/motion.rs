@@ -10,7 +10,7 @@ use crate::box_shadow::Layers;
 use crate::color::Tone;
 use crate::style::{pick, Easing, Recipe, State, Transition};
 use crate::theme::theme_stamp;
-use egui::{Color32, Context, Id};
+use egui::{Color32, Context, Id, IdMap};
 
 /// Tailwind 4's `--default-transition-duration`, in seconds: the duration
 /// of a transition whose part sets no `duration-*`.
@@ -139,6 +139,39 @@ impl<T: Tween> Run<T> {
     }
 }
 
+/// Runs not asked for in this many seconds are dropped.
+const KEEP: f64 = 10.0; // behaviour-ok: far longer than a transition, not a design token
+
+/// The transitions of one kind of value, by id. Widgets come and go, as the
+/// rows of a long list do: those that are gone leave nothing here. A run that
+/// old is over, so a widget that comes back looks the same without it.
+#[derive(Clone)]
+struct Runs<T> {
+    of: IdMap<Run<T>>,
+    /// The time of the last sweep.
+    swept: f64,
+}
+
+impl<T> Default for Runs<T> {
+    fn default() -> Self {
+        Self {
+            of: IdMap::default(),
+            swept: 0.0,
+        }
+    }
+}
+
+impl<T> Runs<T> {
+    /// Drops the old runs, now and then.
+    fn sweep(&mut self, now: f64) {
+        // Each viewport has its clock: one that is behind waits.
+        if now - self.swept > KEEP {
+            self.swept = now;
+            self.of.retain(|_, run| now - run.seen_time <= KEEP);
+        }
+    }
+}
+
 /// The value to paint this pass for a property of a part that changes to
 /// `target`, timed by the part's recipe stack `layers` under state `s`:
 /// when the picked `transition` names `property` (any of its properties,
@@ -254,7 +287,9 @@ fn run<T: Tween>(
     // may show in two.
     let key = id.with(("shadcn_egui::motion::transition", ctx.viewport_id()));
     let (value, running) = ctx.data_mut(|d| {
-        let slot = d.get_temp_mut_or_insert_with(key, || Run::settled(target));
+        let runs = d.get_temp_mut_or_default::<Runs<T>>(Id::unique("shadcn_egui::motion::runs"));
+        runs.sweep(now);
+        let slot = runs.of.entry(key).or_insert_with(|| Run::settled(target));
         let mut run = match Some(*slot) {
             // A theme, palette or mode change jumps, as the shadcn pages turn
             // transitions off for it (`disableTransitions`).
@@ -528,5 +563,30 @@ mod tests {
         }
         assert!(Easing::Out.at(0.5) > 0.5);
         assert!(Easing::In.at(0.5) < 0.5);
+    }
+
+    /// A list's rows come and go: their transitions do not pile up.
+    #[test]
+    fn widgets_that_are_gone_leave_no_transition() {
+        let ctx = Context::default();
+        let frame = |time, ids: std::ops::Range<u32>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                for id in ids.clone() {
+                    let id = Id::unique(id);
+                    transition(ui.ctx(), id, 1.0, &[], Transition::OTHER, State::NONE);
+                }
+            })
+            .drop_without_applying_deltas();
+        };
+        frame(1.0, 0..100);
+        frame(1.0 + KEEP / 2.0, 100..150);
+        frame(2.0 + KEEP, 150..151);
+        let runs = Id::unique("shadcn_egui::motion::runs");
+        let kept = ctx.data(|d| d.get_temp::<Runs<f32>>(runs)).expect("runs");
+        assert_eq!(kept.of.len(), 51);
     }
 }

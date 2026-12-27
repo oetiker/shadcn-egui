@@ -1,0 +1,1074 @@
+//! `Table::rows`: a list of any length, of which the rows in view are drawn.
+
+mod common;
+
+use egui::{pos2, vec2, Align, Event, Key, Modifiers, Pos2, Rect, Sense, Vec2};
+use egui_kittest::kittest::Queryable as _;
+use shadcn_egui::components::alert::{Alert, AlertTitle};
+use shadcn_egui::components::badge::Badge;
+use shadcn_egui::components::button::{Button, ButtonSize};
+use shadcn_egui::components::progress::Progress;
+use shadcn_egui::components::scroll_area::ScrollArea;
+use shadcn_egui::components::table::{Column, Table, TableRow, TableUi};
+use shadcn_egui::style::Style;
+use shadcn_egui::{Palette, Theme};
+
+const M: usize = 1_000_000;
+/// The room of the table: 440 points for its rows between a header of 41
+/// and a footer of 37 (nova), and its line.
+const ROOM: Vec2 = vec2(640.0, 440.0 + 41.0 + 37.0);
+/// A pointer over the rows.
+const MID: Pos2 = pos2(150.0, 250.0);
+const LINE: f32 = 37.0;
+/// The height of a row with a button and its line.
+const HIGH: f32 = 41.0;
+
+fn themed(style: Style) -> Theme {
+    Theme::new(style, Palette::light(), Palette::dark(), 10.0)
+}
+
+/// What one pass showed.
+#[derive(Clone, Debug)]
+struct Seen {
+    table: Rect,
+    header: Rect,
+    footer: Rect,
+    rows: Vec<(usize, Rect)>,
+    focused: Option<usize>,
+}
+
+impl Seen {
+    fn row(&self, index: usize) -> Rect {
+        self.rows
+            .iter()
+            .find(|row| row.0 == index)
+            .unwrap_or_else(|| panic!("row {index} is not drawn: {:?}", self.rows))
+            .1
+    }
+    /// The first row in view and how far it is scrolled out.
+    fn first(&self) -> (usize, f32) {
+        let top = self.header.bottom();
+        let row = self.rows.iter().find(|row| row.1.bottom() > top + 0.05);
+        let (index, rect) = row.expect("a row in view");
+        (*index, top - rect.top())
+    }
+    fn indices(&self) -> Vec<usize> {
+        self.rows.iter().map(|row| row.0).collect()
+    }
+}
+
+/// An app with a windowed table.
+struct App {
+    ctx: egui::Context,
+    time: f64,
+    ppp: f32,
+    room: Vec2,
+    count: usize,
+    columns: Vec<Column>,
+    /// Applied to the table in each pass.
+    set: Box<dyn Fn(Table) -> Table>,
+    go: Option<(usize, Option<Align>)>,
+    /// Request the focus for the button of this row.
+    focus: Option<usize>,
+    /// The table is in a page that scrolls.
+    page: bool,
+    passes: usize,
+    page_offset: f32,
+    out: Option<egui::FullOutput>,
+}
+
+type Cells<'a> = dyn FnMut(TableRow<'_>, usize) -> egui::Response + 'a;
+
+impl App {
+    fn new(count: usize) -> Self {
+        let ctx = egui::Context::default();
+        themed(Style::nova()).apply(&ctx);
+        ctx.set_theme(egui::Theme::Light);
+        ctx.enable_accesskit();
+        Self {
+            ctx,
+            time: 0.0,
+            ppp: 1.0,
+            room: ROOM,
+            count,
+            columns: vec![Column::auto(), Column::auto()],
+            set: Box::new(|table| table),
+            go: None,
+            focus: None,
+            page: false,
+            passes: 0,
+            page_offset: 0.0,
+            out: None,
+        }
+    }
+
+    /// With rows high enough for a button.
+    fn high(count: usize) -> Self {
+        let mut app = Self::new(count);
+        app.set = Box::new(|table| table.row_height(HIGH));
+        app
+    }
+
+    fn at(count: usize, row: usize) -> Self {
+        let mut app = Self::new(count);
+        app.text(vec![]);
+        app.go = Some((row, Some(Align::Min)));
+        app.text(vec![]);
+        app.text(vec![]);
+        app
+    }
+
+    /// One frame with `body` as the table's rows.
+    fn frame(
+        &mut self,
+        events: Vec<Event>,
+        mut body: impl FnMut(&mut TableUi<'_>, usize, &mut Vec<(usize, Rect)>),
+    ) -> Seen {
+        self.time += 1.0 / 60.0;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 700.0))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("the root")
+            .native_pixels_per_point = Some(self.ppp);
+        let mut seen = None;
+        let (count, room) = (self.count, self.room);
+        let ctx = self.ctx.clone();
+        let (go, set, columns) = (self.go.take(), &self.set, &self.columns);
+        // An app that hands the row over once: in the first pass.
+        let mut go = go;
+        let mut show = |ui: &mut egui::Ui| {
+            let mut table = set(Table::new().columns(columns.clone()));
+            if let Some((row, align)) = go.take() {
+                table = table.scroll_to_row(row, align);
+            }
+            let shown = table.show(ui, |t| {
+                let head = |r: &mut shadcn_egui::components::table::TableRowUi<'_>| {
+                    for _ in columns {
+                        r.head("Head");
+                    }
+                };
+                let header = t.header(head).response.rect;
+                let mut rows = vec![];
+                body(t, count, &mut rows);
+                let foot = |r: &mut shadcn_egui::components::table::TableRowUi<'_>| {
+                    for _ in columns {
+                        r.text("Foot");
+                    }
+                };
+                (header, rows, t.footer(foot).response.rect)
+            });
+            let (header, rows, footer) = shown.inner;
+            seen = Some(Seen {
+                table: shown.response.rect,
+                header,
+                footer,
+                rows,
+                focused: None,
+            });
+        };
+        let page = self.page;
+        let mut page_offset = 0.0;
+        let out = ctx.run_ui(raw, |ui| {
+            let mut ui = ui
+                .new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room)));
+            if page {
+                let out = ScrollArea::vertical().show(&mut ui, |ui| {
+                    ui.allocate_space(vec2(100.0, 50.0));
+                    show(ui);
+                    ui.allocate_space(vec2(100.0, 900.0));
+                });
+                page_offset = out.state.clamped_offset().y;
+            } else {
+                show(&mut ui);
+            }
+        });
+        self.page_offset = page_offset;
+        self.passes = out.platform_output.num_completed_passes;
+        self.out = Some(common::no_textures(out));
+        seen.expect("the table ran")
+    }
+
+    /// One frame with rows of two texts.
+    fn text(&mut self, events: Vec<Event>) -> Seen {
+        self.cells(events, &mut |row, i| {
+            let row = row.show(|r| {
+                r.text(format!("Row {i}"));
+                r.text("Text");
+            });
+            row.response
+        })
+    }
+
+    fn cells(&mut self, events: Vec<Event>, cells: &mut Cells<'_>) -> Seen {
+        self.frame(events, |t, count, rows| {
+            t.rows(count, |row, i| rows.push((i, cells(row, i).rect)));
+        })
+    }
+
+    /// One frame with a button in each row.
+    fn buttons(&mut self, events: Vec<Event>) -> Seen {
+        let mut focused = None;
+        let focus = self.focus.take();
+        let mut seen = self.cells(events, &mut |row, i| {
+            let row = row.show(|r| {
+                r.text(format!("Row {i}"));
+                let button = Button::new("Go").size(ButtonSize::Xs);
+                let button = r.cell(|ui| ui.add(button)).expect("a cell").inner;
+                if focus == Some(i) {
+                    button.request_focus();
+                }
+                if button.has_focus() {
+                    focused = Some(i);
+                }
+            });
+            row.response
+        });
+        seen.focused = focused;
+        seen
+    }
+
+    fn rest(&mut self) -> Seen {
+        for _ in 0..40 {
+            self.text(vec![]);
+        }
+        self.text(vec![])
+    }
+}
+
+fn wheel(at: Pos2, delta: Vec2) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(at),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn draws_the_screen_plus_three_at_most() {
+    let limit = (440.0 / LINE).ceil() as usize + 3;
+    for go in [0, M / 2, M - 1] {
+        let mut app = App::at(M, go);
+        app.text(wheel(MID, vec2(0.0, -20.0)));
+        for _ in 0..20 {
+            let seen = app.text(vec![]);
+            assert!(seen.rows.len() <= limit, "{:?}", seen.indices());
+            let (first, _) = seen.first();
+            assert!(first == 0 || seen.rows[0].0 == first - 1);
+            assert!(seen.rows.last().expect("rows").1.bottom() >= seen.footer.top() - 1.1);
+            for pair in seen.rows.windows(2) {
+                assert_eq!(pair[0].0 + 1, pair[1].0);
+                assert!((pair[0].1.bottom() - pair[1].1.top()).abs() < 0.05);
+            }
+        }
+    }
+}
+
+#[test]
+fn last_row_is_in_place() {
+    for count in [100, M] {
+        let mut app = App::at(count, count - 1);
+        let seen = app.text(vec![]);
+        let last = seen.row(count - 1);
+        // The line of the footer is above its row.
+        assert!((last.bottom() - (seen.footer.top() - 1.0)).abs() < 0.1);
+        assert!((last.height() - LINE).abs() < 0.05);
+        assert!((seen.table.bottom() - ROOM.y).abs() < 0.1, "{seen:?}");
+    }
+}
+
+#[test]
+fn shrinks_to_few_rows() {
+    let mut app = App::new(3);
+    let seen = app.text(vec![]);
+    assert_eq!(seen.indices(), [0, 1, 2]);
+    assert!((seen.footer.top() - 1.0 - seen.header.bottom() - 3.0 * LINE).abs() < 0.1);
+    assert!((seen.table.bottom() - seen.footer.bottom()).abs() < 0.1);
+    app.text(vec![]);
+    assert_eq!(app.passes, 1);
+}
+
+#[test]
+fn header_and_footer_stay() {
+    let mut app = App::new(M);
+    let before = app.text(vec![]);
+    app.text(wheel(MID, vec2(0.0, -300.0)));
+    let after = app.rest();
+    assert!(after.first().0 > 5, "{:?}", after.first());
+    assert_eq!(before.header, after.header);
+    assert_eq!(before.footer, after.footer);
+}
+
+/// The x of the vertical bar's right edge: the thumb is the narrow box that
+/// is higher than wide.
+fn bar_right(app: &App) -> Option<f32> {
+    let fills = common::box_fills(app.out.as_ref().expect("a frame"));
+    let thumb = |r: &&(Rect, egui::Color32)| r.0.width() < 14.0 && r.0.height() > 15.0;
+    fills.iter().rfind(thumb).map(|r| r.0.right())
+}
+
+#[test]
+fn sideways_scroll_moves_all_three_and_not_the_bar() {
+    let mut app = App::new(M);
+    app.columns = vec![Column::exact(500.0), Column::exact(500.0)];
+    app.text(vec![]);
+    let before = app.text(vec![Event::PointerMoved(MID)]);
+    let bar = bar_right(&app).expect("a bar");
+    assert!((630.0..=640.0).contains(&bar), "{bar}");
+    app.text(wheel(MID, vec2(-200.0, 0.0)));
+    for _ in 0..40 {
+        app.text(vec![]);
+    }
+    let after = app.text(vec![Event::PointerMoved(MID)]);
+    for (a, b) in [
+        (before.header, after.header),
+        (before.row(3), after.row(3)),
+        (before.footer, after.footer),
+    ] {
+        assert!((a.left() - b.left() - 200.0).abs() < 1.0, "{a} {b}");
+        assert_eq!(a.top(), b.top());
+    }
+    assert_eq!(bar_right(&app), Some(bar));
+}
+
+/// The left edge of the second column.
+fn second(app: &mut App, wide: fn(usize) -> &'static str) -> f32 {
+    let mut left = 0.0;
+    app.cells(vec![], &mut |row, i| {
+        let row = row.show(|r| {
+            r.text(wide(i));
+            left = r.cell(|_| ()).expect("a cell").response.rect.left();
+        });
+        row.response
+    });
+    left
+}
+
+#[test]
+fn auto_widths_only_grow_while_scrolling() {
+    let mut app = App::new(1000);
+    app.columns = vec![Column::auto(), Column::remainder()];
+    let wide = |i| {
+        if i == 500 {
+            "A much wider text"
+        } else {
+            "Text"
+        }
+    };
+    let narrow = second(&mut app, wide);
+    app.go = Some((500, Some(Align::Min)));
+    let grown = second(&mut app, wide);
+    assert!(grown > narrow + 50.0, "{narrow} {grown}");
+    app.go = Some((0, Some(Align::Min)));
+    for _ in 0..5 {
+        assert_eq!(second(&mut app, wide), grown);
+    }
+}
+
+#[test]
+fn auto_widths_are_measured_again_after_theme_change() {
+    let mut app = App::new(1000);
+    app.columns = vec![Column::auto(), Column::remainder()];
+    let wide = |i| if i == 0 { "A much wider text" } else { "Text" };
+    let grown = second(&mut app, wide);
+    app.go = Some((500, Some(Align::Min)));
+    second(&mut app, wide);
+    assert_eq!(second(&mut app, wide), grown);
+    themed(Style::vega()).apply(&app.ctx);
+    second(&mut app, wide);
+    let again = second(&mut app, wide);
+    assert!(again < grown - 50.0, "{grown} {again}");
+}
+
+#[test]
+fn auto_widths_are_measured_again_after_a_change_of_columns() {
+    let mut app = App::new(1000);
+    app.columns = vec![Column::auto(), Column::remainder()];
+    let wide = |i| if i == 0 { "A much wider text" } else { "Text" };
+    let grown = second(&mut app, wide);
+    app.go = Some((500, Some(Align::Min)));
+    second(&mut app, wide);
+    app.columns = vec![Column::auto().align(Align::Center), Column::remainder()];
+    let again = second(&mut app, wide);
+    assert!(again < grown - 50.0, "{grown} {again}");
+}
+
+#[test]
+fn focus_survives_scrolling_away() {
+    // Near: the row is in the stretch the area scrolls over; far: it is not.
+    for to in [300, M / 2] {
+        let mut app = App::high(M);
+        app.buttons(vec![]);
+        app.focus = Some(4);
+        app.buttons(vec![]);
+        assert_eq!(app.buttons(vec![]).focused, Some(4));
+        app.go = Some((to, Some(Align::Min)));
+        for _ in 0..5 {
+            let seen = app.buttons(vec![]);
+            assert_eq!(seen.focused, Some(4));
+        }
+        let seen = app.buttons(vec![]);
+        assert_eq!(seen.rows[0].0, 4, "drawn first");
+        assert!(seen.row(4).bottom() <= seen.header.bottom());
+        assert_eq!(seen.rows[2].0, to, "the view stays");
+        // Tab goes to the next row that is drawn.
+        app.buttons(common::key(Key::Tab));
+        assert_eq!(app.buttons(vec![]).focused, Some(to - 1));
+        app.buttons(vec![]);
+        assert!(!app.buttons(vec![]).indices().contains(&4), "not kept");
+    }
+}
+
+/// Tab inside a row that is far away brings the row into view.
+#[test]
+fn tab_in_a_far_row_scrolls_to_it() {
+    let mut app = App::high(M);
+    let mut focus = Some(4);
+    let mut go = |app: &mut App, events| {
+        let mut focused = None;
+        let seen = app.cells(events, &mut |row, i| {
+            let row = row.show(|r| {
+                for column in 0..2 {
+                    let button = Button::new("Go").size(ButtonSize::Xs);
+                    let button = r.cell(|ui| ui.add(button)).expect("a cell").inner;
+                    if focus == Some(i) {
+                        button.request_focus();
+                        focus = None;
+                    }
+                    if button.has_focus() {
+                        focused = Some((i, column));
+                    }
+                }
+            });
+            row.response
+        });
+        (seen, focused)
+    };
+    go(&mut app, vec![]);
+    go(&mut app, vec![]);
+    app.go = Some((M / 2, Some(Align::Min)));
+    go(&mut app, vec![]);
+    go(&mut app, vec![]);
+    go(&mut app, common::key(Key::Tab));
+    go(&mut app, vec![]);
+    go(&mut app, vec![]);
+    let (seen, focused) = go(&mut app, vec![]);
+    assert_eq!(focused, Some((4, 1)));
+    assert_eq!(seen.first().0, 0);
+}
+
+#[test]
+fn tab_past_the_last_drawn_row() {
+    let mut app = App::high(M);
+    app.buttons(vec![]);
+    app.focus = Some(0);
+    app.buttons(vec![]);
+    for row in 1..=50 {
+        app.buttons(common::key(Key::Tab));
+        for _ in 0..3 {
+            app.buttons(vec![]);
+        }
+        let seen = app.buttons(vec![]);
+        assert_eq!(seen.focused, Some(row));
+        // The button, 8 points inside its row.
+        let rect = seen.row(row).shrink(8.0);
+        assert!(rect.top() >= seen.header.bottom() - 0.1, "row {row}");
+        assert!(rect.bottom() <= seen.footer.top() + 0.1, "row {row}");
+    }
+}
+
+#[test]
+fn home_end_page_keys() {
+    let mut app = App::new(M);
+    app.text(vec![]);
+    app.text(vec![]);
+    // The body is the first Tab stop.
+    app.text(common::key(Key::Tab));
+    app.text(vec![]);
+    for (key, first) in [
+        (Key::End, M - 12),
+        (Key::Home, 0),
+        (Key::PageDown, 10),
+        (Key::PageUp, 0),
+    ] {
+        app.text(common::key(key));
+        app.text(vec![]);
+        let seen = app.text(vec![]);
+        assert_eq!(seen.first().0, first, "{key:?}");
+    }
+}
+
+/// The body is a Tab stop also when its rows hold widgets.
+#[test]
+fn body_with_widgets_is_a_tab_stop() {
+    let mut app = App::high(100);
+    app.buttons(vec![]);
+    app.buttons(common::key(Key::Tab));
+    assert_eq!(app.buttons(vec![]).focused, None);
+    app.buttons(common::key(Key::Tab));
+    assert_eq!(app.buttons(vec![]).focused, Some(0));
+}
+
+#[test]
+fn wheel_goes_to_the_parent_at_the_ends() {
+    let mut app = App::new(100);
+    app.page = true;
+    app.set = Box::new(|table| table.height(400.0));
+    app.text(vec![]);
+    app.text(wheel(MID, vec2(0.0, -100.0)));
+    let seen = app.rest();
+    assert_eq!(app.page_offset, 0.0);
+    assert!(seen.first().0 >= 2);
+    app.go = Some((99, None));
+    app.text(vec![]);
+    app.text(wheel(MID, vec2(0.0, -100.0)));
+    app.rest();
+    assert!(app.page_offset > 50.0, "{}", app.page_offset);
+}
+
+#[test]
+fn scroll_to_row_top_centre_bottom_nearest() {
+    let mut app = App::new(M);
+    app.text(vec![]);
+    let mut go = |row, align| {
+        app.go = Some((row, align));
+        let seen = app.text(vec![]);
+        (seen.header.bottom(), seen.row(row), seen.footer.top() - 1.0)
+    };
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.6, "{a} {b}");
+    let (top, row, _) = go(700_000, Some(Align::Min));
+    near(row.top(), top);
+    let (top, row, bottom) = go(500_000, Some(Align::Center));
+    near(row.center().y, (top + bottom) / 2.0);
+    let (_, row, bottom) = go(300_000, Some(Align::Max));
+    near(row.bottom(), bottom);
+    // In view: nothing moves; below: the bottom edge.
+    let (_, still, _) = go(299_995, None);
+    near(still.top(), row.top() - 5.0 * LINE);
+    let (_, row, bottom) = go(300_010, None);
+    near(row.bottom(), bottom);
+    let (top, row, _) = go(0, None);
+    near(row.top(), top);
+    app.go = Some((M + 5, None));
+    let seen = app.text(vec![]);
+    near(seen.row(M - 1).bottom(), seen.footer.top() - 1.0);
+}
+
+/// The first frame of a table goes to its row, also when the app names the
+/// row only once and the frame takes two passes.
+#[test]
+fn scroll_to_row_in_the_first_frame() {
+    let mut app = App::new(M);
+    app.go = Some((5000, Some(Align::Min)));
+    app.text(vec![]);
+    let seen = app.text(vec![]);
+    assert_eq!(seen.first().0, 5000);
+    assert!(seen.first().1.abs() < 0.6);
+}
+
+fn tall(app: &mut App) {
+    app.cells(vec![], &mut |row, _| {
+        let row = row.show(|r| {
+            r.cell(|ui| ui.allocate_response(vec2(20.0, 60.0), Sense::hover()));
+            r.text("Text");
+        });
+        row.response
+    });
+}
+
+#[test]
+#[should_panic(expected = "give `Table::row_height` the height of the tallest")]
+fn taller_cell_panics_in_debug() {
+    let mut app = App::new(100);
+    app.text(vec![]);
+    tall(&mut app);
+}
+
+#[test]
+fn row_height_makes_room_for_a_taller_cell() {
+    let mut app = App::new(100);
+    app.set = Box::new(|table| table.row_height(77.0));
+    tall(&mut app);
+    assert_eq!(app.text(vec![]).row(0).height(), 77.0);
+}
+
+#[test]
+#[should_panic(expected = "a table has one windowed body")]
+fn two_windowed_bodies_panic_in_debug() {
+    App::new(5).frame(vec![], |t, count, _| {
+        for _ in 0..2 {
+            t.rows(count, |row, _| row.show(|r| [r.text("A"), r.text("B")]));
+        }
+    });
+}
+
+#[test]
+#[should_panic(expected = "needs a height")]
+fn no_height_panics_in_debug() {
+    let mut app = App::new(5);
+    app.page = true;
+    app.room.y = f32::INFINITY;
+    app.text(vec![]);
+}
+
+#[test]
+fn height_setter() {
+    let mut app = App::new(M);
+    app.set = Box::new(|table| table.height(300.0).caption("A caption"));
+    app.text(vec![]);
+    let seen = app.text(vec![]);
+    assert!((seen.table.height() - 300.0).abs() < 0.1, "{}", seen.table);
+    // The caption is below the footer and does not scroll away.
+    assert!(seen.footer.bottom() < 300.0 - 30.0);
+}
+
+#[test]
+fn row_height_is_whole_pixels() {
+    let mut app = App::new(M);
+    app.ppp = 1.5;
+    app.text(vec![]);
+    let seen = app.text(vec![]);
+    let pitch = seen.row(9).top() - seen.row(0).top();
+    // 36 points are 54 pixels, and the line is one.
+    assert!((pitch * 1.5 - 9.0 * 55.0).abs() < 0.2, "{pitch}");
+    app.set = Box::new(|table| table.row_height(40.1));
+    app.text(vec![]);
+    let seen = app.text(vec![]);
+    let pitch = seen.row(9).top() - seen.row(0).top();
+    assert!((pitch * 1.5 - 9.0 * 61.0).abs() < 0.2, "{pitch}");
+}
+
+#[test]
+#[should_panic(expected = "`rows` or `row`s, not both")]
+fn row_mixed_with_rows_panics_in_debug() {
+    App::new(5).frame(vec![], |t, count, _| {
+        t.rows(count, |row, _| row.show(|r| [r.text("A"), r.text("B")]));
+        t.row().show(|r| [r.text("A"), r.text("B")]);
+    });
+}
+
+#[test]
+fn one_row_in_place_of_an_empty_list() {
+    let mut app = App::new(0);
+    let show = |app: &mut App| {
+        app.frame(vec![], |t, count, rows| {
+            t.rows(count, |row, i| {
+                let row = row.show(|r| [r.text("A"), r.text("B")]);
+                rows.push((i, row.response.rect));
+            });
+            if count == 0 {
+                let row = t
+                    .row()
+                    .show(|r| r.cell_span(2, |ui| ui.label("No results.")));
+                rows.push((0, row.response.rect));
+            }
+        })
+    };
+    let seen = show(&mut app);
+    assert_eq!(seen.rows.len(), 1);
+    assert_eq!(seen.rows[0].1.top(), seen.header.bottom());
+    app.count = 100;
+    assert!(show(&mut app).rows.len() > 10);
+    app.count = 0;
+    assert_eq!(show(&mut app).rows.len(), 1);
+}
+
+#[test]
+fn row_info_has_the_true_index() {
+    let mut app = App::at(M, 500_000);
+    let seen = app.text(vec![]);
+    let out = app.out.as_ref().expect("a frame");
+    let update = out.platform_output.accesskit_update.as_ref();
+    let nodes = &update.expect("nodes").nodes;
+    let role = |role| nodes.iter().filter(move |n| n.1.role() == role);
+    let table = role(egui::accesskit::Role::Table).next().expect("a table");
+    assert_eq!(table.1.row_count(), Some(M + 2));
+    let rows: Vec<usize> = role(egui::accesskit::Role::Row)
+        .filter_map(|n| n.1.row_index())
+        .collect();
+    for index in seen.indices() {
+        assert!(rows.contains(&(index + 1)), "{index} in {rows:?}");
+    }
+    assert!(rows.contains(&0) && rows.contains(&(M + 1)), "{rows:?}");
+}
+
+#[test]
+fn list_shrinks_to_nothing_while_far_down_and_focused() {
+    for count in [0, 1, 7] {
+        let mut app = App::high(M);
+        app.buttons(vec![]);
+        app.go = Some((900_000, Some(Align::Min)));
+        app.buttons(vec![]);
+        app.focus = Some(900_003);
+        app.buttons(vec![]);
+        assert_eq!(app.buttons(vec![]).focused, Some(900_003));
+        app.count = count;
+        for _ in 0..3 {
+            let seen = app.buttons(vec![]);
+            assert_eq!(seen.rows.len(), count);
+            assert_eq!(seen.focused, None);
+        }
+        app.count = M;
+        assert_eq!(app.buttons(vec![]).first().0, 0);
+    }
+}
+
+#[test]
+fn style_and_scale_change_keep_the_first_row() {
+    let mut app = App::at(M, 500_000);
+    let steps: [&dyn Fn(&mut App); 3] = [
+        &|app| themed(Style::maia()).apply(&app.ctx),
+        &|app| app.ppp = 1.5,
+        &|app| themed(Style::mira()).apply(&app.ctx),
+    ];
+    for step in steps {
+        step(&mut app);
+        for _ in 0..3 {
+            let (first, out) = app.text(vec![]).first();
+            assert!(first == 500_000 && out.abs() < 1.0, "{first} {out}");
+        }
+    }
+}
+
+#[test]
+fn tiny_areas() {
+    for room in [vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(200.0, 20.0)] {
+        for count in [0, 1, M] {
+            let mut app = App::new(count);
+            app.room = room;
+            app.text(vec![]);
+            app.text(wheel(pos2(0.5, 0.5), vec2(0.0, -50.0)));
+            for _ in 0..5 {
+                let seen = app.text(vec![]);
+                assert!(seen.rows.len() <= 4, "{}", seen.rows.len());
+            }
+            assert_eq!(app.passes, 1, "{room} {count}");
+        }
+    }
+}
+
+/// Tab to a row wider than the table's view scrolls down only.
+#[test]
+fn tab_to_a_wide_row_scrolls_down_only() {
+    let mut app = App::new(M);
+    app.columns = vec![Column::exact(500.0), Column::exact(500.0)];
+    let mut focused = None;
+    let mut go = |app: &mut App, events| {
+        app.cells(events, &mut |row, i| {
+            let row = row.sense(Sense::click()).show(|r| {
+                r.text(format!("Row {i}"));
+                r.text("Text");
+            });
+            if row.response.has_focus() {
+                focused = Some(i);
+            }
+            row.response
+        })
+    };
+    go(&mut app, vec![]);
+    let left = go(&mut app, vec![]).header.left();
+    for _ in 0..20 {
+        go(&mut app, common::key(Key::Tab));
+        for _ in 0..4 {
+            assert_eq!(go(&mut app, vec![]).header.left(), left);
+        }
+    }
+    let seen = go(&mut app, vec![]);
+    assert_eq!(focused, Some(18));
+    assert!(seen.row(18).bottom() <= seen.footer.top());
+}
+
+/// The hover goes to the row that comes under the pointer.
+#[test]
+fn hover_follows_the_wheel() {
+    let fills = |app: &App, rect: Rect| {
+        let fills = common::box_fills(app.out.as_ref().expect("a frame"));
+        let same = |at: Rect| {
+            (at.top() - rect.top()).abs() < 1.5
+                && (at.height() - rect.height()).abs() < 2.5
+                && at.width() > 600.0
+        };
+        let fills = fills.iter().filter(|(at, _)| same(*at));
+        fills.map(|(_, colour)| *colour).collect::<Vec<_>>()
+    };
+    let mut app = App::new(M);
+    app.text(vec![]);
+    app.text(vec![Event::PointerMoved(MID)]);
+    app.text(wheel(MID, vec2(0.0, -LINE * 4.0)));
+    let seen = app.rest();
+    let (first, _) = seen.first();
+    assert!(first >= 3);
+    // The line only.
+    let plain = fills(&app, seen.row(first + 1));
+    for (i, rect) in &seen.rows {
+        if rect.top() >= seen.header.bottom() && rect.bottom() <= seen.footer.top() {
+            assert_eq!(fills(&app, *rect) != plain, rect.contains(MID), "row {i}");
+        }
+    }
+    // A row that comes back does not fade from its old look.
+    let hovered = seen
+        .rows
+        .iter()
+        .find(|r| r.1.contains(MID))
+        .expect("a row")
+        .0;
+    app.go = Some((M / 2, Some(Align::Min)));
+    app.text(vec![Event::PointerGone]);
+    app.go = Some((hovered, Some(Align::Min)));
+    let seen = app.text(vec![]);
+    assert_eq!(fills(&app, seen.row(hovered)), plain);
+}
+
+/// Only the list's last row has no line, also far down.
+#[test]
+fn only_the_last_row_has_no_line() {
+    let line = |app: &App, rect: Rect| {
+        let at = pos2(rect.left(), rect.bottom() - 1.0);
+        let meshes = common::mesh_shapes(app.out.as_ref().expect("a frame"));
+        let mut points = meshes.iter().flat_map(|m| &m.vertices);
+        points.any(|v| v.color.a() > 0 && (v.pos - at).length() < 1.0)
+    };
+    let mut app = App::at(M, M - 1);
+    let seen = app.text(vec![]);
+    for i in M - 5..M {
+        assert_eq!(line(&app, seen.row(i)), i < M - 1, "row {i}");
+    }
+}
+
+/// The passes of each frame of a scroll by `step` points per frame.
+fn passes(columns: Vec<Column>, step: f32, sideways: bool, cells: &mut Cells<'_>) -> Vec<usize> {
+    let mut app = App::new(M);
+    app.columns = columns;
+    app.set = Box::new(|table| table.row_height(61.0));
+    for _ in 0..5 {
+        app.cells(vec![], cells);
+    }
+    let delta = if sideways {
+        vec2(-step, 0.0)
+    } else {
+        vec2(0.0, -step)
+    };
+    let mut all = vec![];
+    for _ in 0..60 {
+        app.cells(wheel(MID, delta), cells);
+        all.push(app.passes);
+    }
+    // At rest: what was not measured on the way is, and then it is quiet.
+    let mut rest = vec![];
+    for _ in 0..90 {
+        app.cells(vec![], cells);
+        rest.push(app.passes);
+    }
+    assert!(rest.iter().filter(|p| **p > 1).count() <= 4, "{rest:?}");
+    assert!(rest[80..].iter().all(|p| *p == 1), "{rest:?}");
+    all
+}
+
+/// Rows that come into view cost no second pass, slow or fast.
+#[test]
+fn scrolling_takes_one_pass_per_frame() {
+    let mut text = |row: TableRow<'_>, i: usize| {
+        let row = row.show(|r| {
+            r.text(format!("Row {:07}", i));
+            r.text("Text");
+        });
+        row.response
+    };
+    let mut progress = |row: TableRow<'_>, i: usize| {
+        let row = row.show(|r| {
+            r.cell(|ui| ui.add(Progress::new((i % 100) as f32)));
+            r.cell(|ui| ui.add(Badge::new(["Paid", "Pending"][i % 2])));
+        });
+        row.response
+    };
+    let mut alert = |row: TableRow<'_>, _: usize| {
+        let row = row.show(|r| {
+            r.cell(|ui| Alert::new().show(ui, |ui| ui.add(AlertTitle::new("Heads up"))));
+            r.text("Text");
+        });
+        row.response
+    };
+    let columns = || vec![Column::auto(), Column::auto().align(Align::Max)];
+    for step in [10.0, 90.0, 1000.0] {
+        for cells in [&mut text as &mut Cells<'_>, &mut progress] {
+            let passes = passes(columns(), step, false, cells);
+            let more = passes.iter().filter(|p| **p > 1).count();
+            // Where a wider text than any before widens its column.
+            assert!(more <= 3, "step {step}: {passes:?}");
+        }
+    }
+    // An Alert is laid out twice when it is new, wherever it is: beside the
+    // view that takes no second pass either.
+    let slow = passes(columns(), 10.0, false, &mut alert);
+    let more = slow.iter().filter(|p| **p > 1).count();
+    assert!(more <= 1, "{slow:?}");
+    // Columns that leave and enter the view.
+    let wide = || vec![Column::exact(400.0), Column::exact(500.0).align(Align::Max)];
+    for cells in [&mut text as &mut Cells<'_>, &mut progress] {
+        let passes = passes(wide(), 7.0, true, cells);
+        assert!(passes.iter().all(|p| *p == 1), "{passes:?}");
+    }
+}
+
+/// Content that hides its need, in a row that a jump brings into view, gets
+/// its width when the rows stand still.
+#[test]
+fn an_alert_that_comes_into_view_widens_its_column() {
+    let mut app = App::new(M);
+    app.set = Box::new(|table| table.row_height(61.0));
+    app.columns = vec![Column::auto(), Column::remainder()];
+    let mut width = 0.0;
+    let mut show = |app: &mut App| {
+        app.cells(vec![], &mut |row, i| {
+            let title = ["Short", "A title that is a good deal longer"][usize::from(i > 1000)];
+            let row = row.show(|r| {
+                let cell = r.cell(|ui| Alert::new().show(ui, |ui| ui.add(AlertTitle::new(title))));
+                width = cell.expect("a cell").response.rect.width();
+                r.text("Text");
+            });
+            row.response
+        });
+        width
+    };
+    let short = show(&mut app);
+    app.go = Some((5000, Some(Align::Min)));
+    let wide = (0..5).map(|_| show(&mut app)).last().expect("frames");
+    assert!(wide > short + 100.0, "{short} {wide}");
+    // As wide as in a table that begins with it.
+    let mut other = App::new(M);
+    other.set = Box::new(|table| table.row_height(61.0));
+    other.columns = app.columns.clone();
+    other.go = Some((5000, Some(Align::Min)));
+    show(&mut other);
+    assert_eq!(show(&mut other), wide);
+}
+
+/// Rows that a jump brings into view show their widgets in that frame, in
+/// one pass and where they stay.
+#[test]
+fn a_jump_shows_widgets_at_once_and_in_place() {
+    let mut app = App::new(M);
+    app.set = Box::new(|table| table.row_height(61.0));
+    app.columns = [Align::Min, Align::Center, Align::Max]
+        .map(|align| Column::exact(200.0).align(align))
+        .to_vec();
+    let show = |app: &mut App| {
+        app.cells(vec![], &mut |row, i| {
+            let row = row.show(|r| {
+                r.cell(|ui| ui.add(Badge::new(format!("A{i}"))));
+                r.cell(|ui| ui.add(Button::new(format!("B{i}"))));
+                r.cell(|ui| ui.add(Button::new(format!("C{i}"))));
+            });
+            row.response
+        });
+        let texts = common::text_shapes(app.out.as_ref().expect("a frame"));
+        let texts = texts.iter().filter(|t| t.galley.text().contains("50"));
+        texts
+            .map(|t| (t.galley.text().to_owned(), t.pos))
+            .collect::<Vec<_>>()
+    };
+    show(&mut app);
+    show(&mut app);
+    app.go = Some((500_000, Some(Align::Min)));
+    let at_once = show(&mut app);
+    assert_eq!(app.passes, 1);
+    for _ in 0..3 {
+        show(&mut app);
+    }
+    let after = show(&mut app);
+    for row in 500_000..500_007 {
+        for column in ["A", "B", "C"] {
+            let name = format!("{column}{row}");
+            let at = |texts: &[(String, Pos2)]| {
+                let text = texts.iter().find(|t| t.0 == name);
+                text.unwrap_or_else(|| panic!("{name} is not painted")).1
+            };
+            let by = at(&at_once) - at(&after);
+            assert!(by.length() <= 1.0, "{name} moved by {by:?}");
+        }
+    }
+}
+
+/// The rows take what is left, also when that is less than one row.
+#[test]
+fn a_low_table_keeps_its_footer_in_its_room() {
+    let mut app = App::new(M);
+    app.room.y = 100.0;
+    app.text(vec![]);
+    let seen = app.text(vec![]);
+    assert!((seen.table.height() - 100.0).abs() < 0.1, "{}", seen.table);
+}
+
+#[test]
+fn a_table_that_begins_to_scroll_sideways_keeps_its_rows() {
+    let mut app = App::at(M, 5000);
+    app.columns = vec![Column::exact(500.0), Column::exact(500.0)];
+    assert_eq!(app.text(vec![]).first().0, 5000);
+}
+
+/// The horizontal bar covers neither the caption nor the last row.
+#[test]
+fn the_sideways_bar_has_room_below() {
+    for caption in [None, Some("A caption")] {
+        let mut below = [100.0, 500.0].map(|width| {
+            let mut app = App::at(M, M - 1);
+            app.columns = vec![Column::exact(width), Column::exact(width)];
+            app.set = Box::new(move |table| match caption {
+                Some(text) => table.caption(text),
+                None => table,
+            });
+            app.text(vec![]);
+            let seen = app.text(vec![]);
+            assert!((seen.table.bottom() - ROOM.y).abs() < 0.1, "{}", seen.table);
+            seen.table.bottom() - seen.footer.bottom()
+        });
+        below.reverse();
+        assert!((below[0] - below[1] - 10.0).abs() < 0.1, "{below:?}");
+    }
+}
+
+/// The middle of a long list, with its bar.
+#[test]
+fn table_rows_snapshots() {
+    let show = |ui: &mut egui::Ui| {
+        let mut table = Table::new()
+            .columns([
+                Column::exact(100.0),
+                Column::auto(),
+                Column::auto().align(Align::Max),
+            ])
+            .caption("A list of your recent invoices.");
+        let gone = egui::Id::unique("gone");
+        if !ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(gone), true)) {
+            table = table.scroll_to_row(500_000, Some(Align::Center));
+        }
+        table.show(ui, |t| {
+            t.header(|r| [r.head("Invoice"), r.head("Status"), r.head("Amount")]);
+            t.rows(M, |row, i| {
+                row.selected(i == 500_001).show(|r| {
+                    r.text(format!("INV{i}"));
+                    r.text(["Paid", "Pending", "Unpaid"][i % 3]);
+                    r.text("$250.00");
+                })
+            });
+            t.footer(|r| {
+                r.text("Total");
+                r.text("");
+                r.text("$250.00");
+            });
+        });
+    };
+    common::snapshot_all_with("table_rows", vec2(400.0, 360.0), show, |h| {
+        h.get_by_label("INV499999").hover();
+        h.run();
+    });
+}

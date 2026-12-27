@@ -1,6 +1,6 @@
 //! A table's rows and cells.
 
-use super::content::Content;
+use super::content::{Content, Painted};
 use super::{hide, node_bounds, Part, RowMemory, TableState, TOLERANCE};
 use crate::components::shared::{
     content_ui, interaction_state, on_pixels, part_painter, part_ui, pressable,
@@ -11,6 +11,7 @@ use crate::layout;
 use crate::style::{pick, pick_len, Recipe, State, TextAlign};
 use egui::accesskit::{self, Role};
 use egui::emath::GuiRounding as _;
+use egui::layers::ShapeIdx;
 use egui::{
     Align, Id, InnerResponse, Layout, Rect, Response, Sense, TextWrapMode, Ui, UiBuilder, Vec2,
     WidgetInfo, WidgetText,
@@ -42,6 +43,11 @@ pub struct TableRow<'a> {
     pub(super) table: &'a mut TableState,
     pub(super) part: Part,
     pub(super) info: RowInfo,
+    /// The id its measures, its fade and its cells belong to.
+    pub(super) key: Id,
+    /// Its place in a windowed body, where all rows have one height; other
+    /// rows follow the one before and are as high as their cells.
+    pub(super) slot: Option<Rect>,
     pub(super) selected: Option<bool>,
     pub(super) expanded: bool,
     pub(super) sense: Sense,
@@ -113,13 +119,16 @@ impl TableRow<'_> {
             table,
             part,
             info,
+            key,
+            slot,
             selected,
             expanded,
             sense,
         } = self;
         table.enter(ui, part);
-        table.next.counts[part as usize] += 1;
-        let key = table.id.with((part, info.index));
+        if slot.is_none() {
+            table.next.counts[part as usize] += 1;
+        }
         let row_index = table.row_index(part, info);
 
         let looks = table.looks.clone();
@@ -135,7 +144,13 @@ impl TableRow<'_> {
         let row_box = |st| RecipeBox::resolve(&ctx, &looks.theme, &row, st);
         let st = row_state(last);
         let [line_top, _, line_bottom, _] = row_box(st).border_widths();
-        if table.measuring && last && info.index > 0 {
+        // Text in the last row of a windowed body stands as in the others,
+        // which have a line below it.
+        let below = match slot {
+            Some(_) => row_box(row_state(false)).border_widths()[2],
+            None => line_bottom,
+        };
+        if slot.is_none() && table.measuring && last && info.index > 0 {
             // The first pass takes each row for the last one: the row
             // before this one was not, and has a line.
             let [_, _, line, _] = row_box(row_state(false)).border_widths();
@@ -146,6 +161,11 @@ impl TableRow<'_> {
         // its rectangle is known before they run; a new row starts with
         // the height of a line of text.
         let prev = table.prev.rows.get(&key).cloned();
+        let pass = ui.ctx().cumulative_pass_nr();
+        let born = prev.as_ref().map_or(pass, |row| row.born);
+        // A row that was scrolled away and comes back is a new one: it does
+        // not fade from the look it had.
+        let fade = if slot.is_some() { key.with(born) } else { key };
         let height = prev
             .as_ref()
             .map_or_else(|| looks.line_row(ui, part, st), |row| row.height);
@@ -154,7 +174,9 @@ impl TableRow<'_> {
             let size = Vec2::new(table.width, line_top + cells + line_bottom);
             Rect::from_min_size(origin, size).round_ui()
         };
-        let mut rect = rect_of(height);
+        let mut rect = slot.unwrap_or_else(|| rect_of(height));
+        let clip = ui.clip_rect();
+        let beside = slot.is_some() && (rect.bottom() <= clip.top() || rect.top() >= clip.bottom());
         // Before the cells: a widget in one of them lies above the row and
         // takes the pointer.
         let mut response = ui.interact(rect, key, sense);
@@ -176,10 +198,10 @@ impl TableRow<'_> {
         if !table.measuring {
             // The measuring pass has the rows in other places: what the
             // pointer is over there starts no fade.
-            row_box = row_box.transitioned(ui.ctx(), key, &row, st);
+            row_box = row_box.transitioned(ui.ctx(), fade, &row, st);
         }
         let chain: [&[&Recipe]; 3] = [&row, &[looks.part(part)], &[looks.table()]];
-        let painter = part_painter(ui, key, &chain, st);
+        let painter = part_painter(ui, fade, &chain, st);
         row_box.paint(&painter, on_pixels(ui.ctx(), rect));
 
         let mut row_ui = ui.new_child(
@@ -189,6 +211,9 @@ impl TableRow<'_> {
                 .max_rect(rect)
                 .layout(Layout::top_down(Align::Min)),
         );
+        if slot.is_some() {
+            row_ui.set_clip_rect(clip.intersect(rect));
+        }
         // The table's own `Ui` stacks rows without a gap.
         row_ui.spacing_mut().item_spacing = table.spacing;
         // `whitespace-nowrap` of the head and the cell.
@@ -198,6 +223,8 @@ impl TableRow<'_> {
             row_ui.style_mut().interaction.selectable_labels = false;
         }
         let columns = table.columns.len();
+        let discards = |ctx: &egui::Context| ctx.output(|o| o.request_discard_reasons.len());
+        let before = discards(ui.ctx());
         let mut row = TableRowUi {
             ui: &mut row_ui,
             key,
@@ -206,19 +233,31 @@ impl TableRow<'_> {
             state: st,
             cells: Rect::from_min_max(
                 rect.min + Vec2::new(0.0, line_top),
-                rect.max - Vec2::new(0.0, line_bottom),
+                rect.max - Vec2::new(0.0, below),
             ),
+            windowed: slot.is_some(),
+            beside,
+            unsure: false,
             column: 0,
             prev: prev.map(|row| row.cells).unwrap_or_default(),
             next: RowMemory {
                 height: 0.0,
+                born,
                 cells: vec![None; columns],
             },
             names: Vec::new(),
             table,
         };
         let inner = add(&mut row);
-        let (filled, next, names) = (row.column, row.next, row.names);
+        if beside && !row.table.measuring && discards(row.ctx()) > before {
+            // A widget that is new, as an Alert, wants another pass before
+            // it is seen. Nobody sees this row: the next frame is that pass.
+            row.ctx()
+                .output_mut(|o| o.request_discard_reasons.truncate(before));
+            row.table.repaint = true;
+        }
+        let room = row.cells.height();
+        let (filled, next, names, unsure) = (row.column, row.next, row.names, row.unsure);
         debug_assert!(
             filled == columns,
             "a table row fills its {columns} columns, this one filled {filled}"
@@ -233,7 +272,14 @@ impl TableRow<'_> {
         }
 
         let measured = next.height;
-        if table.measuring {
+        if slot.is_some() {
+            let pixel = 1.0 / ui.pixels_per_point(); // behaviour-ok: one device pixel of rounding
+            debug_assert!(
+                unsure || table.measuring || measured <= room + pixel,
+                "a row's content is {measured} points high, its table's rows leave it {room}: \
+                 give `Table::row_height` the height of the tallest"
+            );
+        } else if table.measuring {
             // Not shown: only the space the row takes counts.
             let size = Vec2::new(table.width, line_top + measured + line_bottom);
             rect = Rect::from_min_size(origin, size).round_ui();
@@ -242,9 +288,18 @@ impl TableRow<'_> {
             table.redo = true;
         }
         table.next.rows.insert(key, next);
-        ui.advance_cursor_after_rect(rect);
+        if slot.is_none() {
+            ui.advance_cursor_after_rect(rect);
+        }
         InnerResponse::new(inner, response)
     }
+}
+
+/// Whether the pointer is held, or was released in this frame: a widget that
+/// is measured then would take the pointer's place for a value. egui tells of
+/// a release in the frame's first pass only.
+pub(super) fn pointer_held(ctx: &egui::Context) -> bool {
+    ctx.current_pass_index() > 0 || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
 }
 
 /// Whether CSS's `:hover` matches the row `rect`: the pointer is on it or on
@@ -276,6 +331,12 @@ pub struct TableRowUi<'a> {
     state: State,
     /// The row without its lines: the cells' height.
     cells: Rect,
+    /// A row of a windowed body.
+    windowed: bool,
+    /// It is drawn, but outside the view.
+    beside: bool,
+    /// A cell's content is hidden, or not laid out as it needs to be.
+    unsure: bool,
     /// The column the next cell starts in.
     column: usize,
     /// Each cell's content in the previous pass, by the column
@@ -369,17 +430,26 @@ impl TableRowUi<'_> {
         // measuring pass: none while the pointer is held or released, nor
         // later in that frame, where egui no longer tells the release.
         let down = ctx.input(|i| i.pointer.any_down());
-        let held = down || ctx.current_pass_index() > 0 || ctx.input(|i| i.pointer.any_released());
+        let held = pointer_held(&ctx);
+        // Rows that move bring new content into view in each frame: it is
+        // measured when they stand still, in one pass for all of them.
+        let waits = held || self.table.window.moving;
         let stale = prev.is_some_and(|content| content.is_stale(frame));
-        self.table.repaint |= stale && held && !down;
-        let prev = prev.filter(|_| held || !stale);
+        self.table.repaint |= stale && waits && !down;
+        // A row that comes into a windowed body is measured beside the
+        // view, where nobody misses it. One that is in view at once is
+        // shown with the columns as they are.
+        let comes = self.windowed && !self.table.measuring && prev.is_none();
+        let at_once = comes && (held || !self.beside);
+        let prev = prev.filter(|_| waits || !stale);
         let looks = self.table.looks.clone();
         let look = TextLook::resolve(self.ui, &looks.text(self.part, slot.kind), self.state);
         let line = look.line_height();
         let response = self
             .ui
             .interact(slot.rect, slot.id.with("cell"), Sense::hover());
-        let mut cell = self.cell_ui(&slot, prev, line);
+        let laid_out = prev.or(at_once.then(|| Content::unknown(line)));
+        let mut cell = self.cell_ui(&slot, laid_out, line);
         let offered = cell.max_rect().width();
         let chain = looks.chain(self.part, slot.kind);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
@@ -395,15 +465,45 @@ impl TableRowUi<'_> {
             })
         });
         // egui does not paint text outside the clip: only a row in full view
-        // tells what its content is.
-        let in_view = self.ui.clip_rect().y_range();
-        let in_view = in_view.contains(slot.rect.top()) && in_view.contains(slot.rect.bottom());
-        let painted = in_view.then(|| layout::content_hash(&ctx, layer, first));
+        // tells what its content is, and only against one that was cut off
+        // at the same places sideways.
+        let view = self.ui.clip_rect();
+        let rows = view.y_range();
+        let in_view = rows.contains(slot.rect.top()) && rows.contains(slot.rect.bottom());
+        let painted = in_view.then(|| Painted {
+            hash: layout::content_hash(&ctx, layer, first),
+            cut: [
+                (view.left() - slot.rect.left()).max(0.0),
+                (slot.rect.right() - view.right()).max(0.0),
+            ],
+        });
         // A line box is never lower than the line height.
         size.y = size.y.max(line);
         let content = match prev {
+            None if at_once => {
+                let grows = |c: usize| !self.table.columns[c].is_exact();
+                let grows = slot.columns.clone().any(grows);
+                let content = Content::first_shown(size, offered, notes, painted, grows, frame);
+                let changed = content.changed_in(frame);
+                self.table.repaint |= changed;
+                self.unsure |= changed;
+                let room = slot.inner.width();
+                let left = (room - content.width_in(room)) * slot.align.to_factor();
+                let up = (size.y - line) / 2.0; // behaviour-ok: half of what is higher than its line
+                let by = Vec2::new(left, -up).round_to_pixels(ctx.pixels_per_point());
+                // Its place depends on its size: the widgets stand there from
+                // the next pass on, their picture does at once.
+                ctx.graphics_mut(|g| {
+                    let list = g.entry(layer);
+                    for shape in first..list.next_idx().0 {
+                        list.mutate_shape(ShapeIdx(shape), |s| s.shape.translate(by));
+                    }
+                });
+                content
+            }
             None => {
-                self.table.redo = true;
+                self.table.redo |= !comes;
+                self.unsure = true;
                 Content::measured(size, offered, notes)
             }
             Some(prev) => {
