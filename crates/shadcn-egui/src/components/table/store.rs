@@ -4,7 +4,7 @@
 //!
 //! # State
 //!
-//! What it holds is one contiguous range of [`Slot`]s around the drawn rows.
+//! What it holds is one contiguous range around the drawn rows ([`Held`]).
 //! What it does next is its [`Turn`]: idle, one request under way, a pause
 //! after a failure, or stopped. What it would ask for is never kept, but
 //! derived from the range and the view ([`RemoteRows::need`]), so there is no
@@ -31,10 +31,15 @@
 //! short for the view, which moves the view towards the list's start and so
 //! ends too.
 
-use std::collections::{HashMap, VecDeque};
+mod held;
+mod messages;
+
+use held::Held;
+pub use messages::{
+    ListId, RequestId, RequestKind, RowAnchor, RowChange, RowFailure, RowRequest, RowWindow,
+};
 use std::hash::Hash;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The rows loaded beyond the screen, on each side.
 const PAGE: usize = 100;
@@ -58,140 +63,6 @@ const EXCUSES: u8 = 3;
 const NO_ANSWER: &str = "no answer within 30 seconds";
 const NOTHING_NEW: &str = "the answer had none of the missing rows";
 const KEY_NOT_FOUND: &str = "the key was not found";
-
-/// Ids are unique in the program, not in the store: a late message for a
-/// store that the app has replaced by a new one means nothing to that one.
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-fn next_id() -> u64 {
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-/// One opened query. Each [`RequestKind::Open`] has a new one; a server that
-/// keeps a list open maps its handle to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ListId(u64);
-
-/// One request of a [`RemoteRows`]; its answer names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RequestId(u64);
-
-/// Whether a request starts a list or reads on in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RequestKind {
-    /// Run the query anew: the first request, that after
-    /// [`reset`](RemoteRows::reset) or [`reopen`](RemoteRows::reopen), and
-    /// the repeat of one that failed.
-    Open,
-    /// Read other rows of the list.
-    Move,
-}
-
-/// The row a [`RowRequest`] starts from.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum RowAnchor<K> {
-    /// The row at this index, from 0.
-    Index(u64),
-    /// The row with this key; only after [`RemoteRows::anchor_by_key`].
-    Key {
-        /// The row's key.
-        key: K,
-        /// Where the row was last, for a server that cannot find it.
-        index: Option<u64>,
-    },
-}
-
-/// Rows a [`RemoteRows`] asks for: the anchor row, `before` rows before it and
-/// `after` rows after it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RowRequest<K = String> {
-    /// The list the request belongs to.
-    pub list: ListId,
-    /// Goes back with [`RemoteRows::answer`] or [`RemoteRows::fail`].
-    pub id: RequestId,
-    /// Whether the request opens the list. An offset endpoint ignores it.
-    pub kind: RequestKind,
-    /// The row to start from.
-    pub anchor: RowAnchor<K>,
-    /// The rows wanted before the anchor.
-    pub before: usize,
-    /// The rows wanted after the anchor.
-    pub after: usize,
-}
-
-impl<K> RowRequest<K> {
-    /// The index and the rows there are before it, of an index anchor.
-    fn start(&self) -> Option<(u64, usize)> {
-        let RowAnchor::Index(index) = self.anchor else {
-            return None;
-        };
-        let before = self.before.min(to_usize(index));
-        Some((index - before as u64, before))
-    }
-
-    /// The first row wanted, for an `offset`/`limit` endpoint. `None` with a
-    /// key anchor.
-    pub fn offset(&self) -> Option<u64> {
-        self.start().map(|(offset, _)| offset)
-    }
-
-    /// The number of rows wanted from [`offset`](Self::offset) on. `None` with
-    /// a key anchor.
-    pub fn limit(&self) -> Option<usize> {
-        self.start()
-            .map(|(_, before)| before.saturating_add(1).saturating_add(self.after))
-    }
-}
-
-/// The answer to a [`RowRequest`]: rows of the list without a gap. Fewer than
-/// asked for are fine.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RowWindow<T, K = String> {
-    /// The rows in the whole list.
-    pub count: u64,
-    /// The index of the first of `rows`.
-    pub first: u64,
-    /// With a key anchor, the index of its row, or the place the row had
-    /// where it is gone. `None` when the server can tell neither.
-    pub anchor: Option<u64>,
-    /// The rows with their keys, from `first` on.
-    pub rows: Vec<(K, T)>,
-}
-
-impl<T, K> RowWindow<T, K> {
-    /// The answer of an `offset`/`limit` endpoint: `rows` from `offset` on, of
-    /// `count` in the list.
-    pub fn from_offset(count: u64, offset: u64, rows: Vec<(K, T)>) -> Self {
-        Self {
-            count,
-            first: offset,
-            anchor: None,
-            rows,
-        }
-    }
-}
-
-/// What changed in a list, as the server tells it unasked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RowChange<T, K = String> {
-    /// The rows in the whole list now.
-    pub count: u64,
-    /// From this index on rows may have moved. `None` when only the contents
-    /// of `rows` changed.
-    pub stale_from: Option<u64>,
-    /// Rows with their new contents: index, key, row.
-    pub rows: Vec<(u64, K, T)>,
-}
-
-/// Why a request brought no rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RowFailure {
-    /// Worth another try, which the store makes after a pause.
-    Retry(String),
-    /// No use in trying again: the store asks nothing more until
-    /// [`reset`](RemoteRows::reset) or [`reopen`](RemoteRows::reopen).
-    Final(String),
-}
 
 /// What the table showed in a pass, for [`RemoteRows::end_frame`].
 #[doc(hidden)]
@@ -241,25 +112,6 @@ struct Due {
     reset: bool,
 }
 
-/// A place in the held range.
-#[derive(Clone, Debug)]
-enum Slot<T, K> {
-    Row(K, T),
-    /// Not read yet: only while an answer is stored.
-    Missing,
-    /// Its key came with another index: to be read again.
-    Moved,
-    /// The server has its key at another index too, where the row is held.
-    /// Asking again would bring the same, so it counts as loaded.
-    Double,
-}
-
-impl<T, K> Slot<T, K> {
-    fn loaded(&self) -> bool {
-        matches!(self, Self::Row(..) | Self::Double)
-    }
-}
-
 /// Rows to ask for.
 #[derive(Clone, Debug)]
 struct Ask<K> {
@@ -295,14 +147,6 @@ enum Goal<K> {
     Index(u64),
     Last,
     Key(K),
-}
-
-/// The row that has the focus, while it is out of the held range.
-#[derive(Clone, Debug)]
-struct Focused<T, K> {
-    index: u64,
-    key: K,
-    row: T,
 }
 
 /// The rows of a table whose list lives on a server: holds those near the
@@ -350,12 +194,7 @@ pub struct RemoteRows<T, K = String> {
     page_size: usize,
 
     count: Option<u64>,
-    /// The index of the first of `held`.
-    start: u64,
-    held: VecDeque<Slot<T, K>>,
-    /// The index of each row in `held`.
-    places: HashMap<K, u64>,
-    focused: Option<Focused<T, K>>,
+    held: Held<T, K>,
 
     /// What the table showed last; moved along when the store moves the view.
     view: RowsShown<K>,
@@ -398,10 +237,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             by_key: false,
             page_size: PAGE,
             count: None,
-            start: 0,
-            held: VecDeque::new(),
-            places: HashMap::new(),
-            focused: None,
+            held: Held::new(),
             view: RowsShown {
                 first: 0,
                 offset: 0.0,
@@ -486,12 +322,12 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         // Task 9: rows from `stale_from` on stay on the screen until they are
         // read again, every 250 ms at most, and the count waits for them.
         if let Some(from) = change.stale_from {
-            self.cut(from);
+            self.held.cut(from);
         }
         self.set_count(change.count);
         for (index, key, row) in change.rows {
-            if self.held_range().contains(&index) {
-                self.put(index, key, row, index..index);
+            if self.held.range().contains(&index) {
+                self.held.put(index, key, row, index..index);
             }
         }
         self.fresh_start();
@@ -509,10 +345,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
     /// Another query, sort or filter: drops all rows and starts at the top.
     pub fn reset(&mut self) {
-        self.start = 0;
         self.held.clear();
-        self.places.clear();
-        self.focused = None;
         self.count = None;
         self.goal = None;
         self.key_not_found = false;
@@ -560,7 +393,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             self.by_key,
             "RemoteRows::scroll_to_key needs anchor_by_key(true)"
         );
-        if let Some(&index) = self.places.get(&key) {
+        if let Some(index) = self.held.place(&key) {
             self.go(Goal::Index(index));
         } else if self.by_key {
             self.go(Goal::Key(key));
@@ -574,26 +407,14 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
     /// The key and the row at `index`, if it is held.
     pub fn get(&self, index: u64) -> Option<(&K, &T)> {
-        if let Some(Slot::Row(key, row)) = self.slot(index) {
-            return Some((key, row));
-        }
-        (self.focused.as_ref())
-            .filter(|f| f.index == index && self.count.is_some_and(|count| index < count))
-            .map(|f| (&f.key, &f.row))
+        self.held.get(index).filter(|_| Some(index) < self.count)
     }
 
     /// Changes the row with this key in place, as after an edit of the user,
     /// and gives what `edit` gives. `None` when the row is not held. The next
     /// answer with the row replaces it.
     pub fn update<R>(&mut self, key: &K, edit: impl FnOnce(&mut T) -> R) -> Option<R> {
-        if let Some(focused) = self.focused.as_mut().filter(|f| f.key == *key) {
-            return Some(edit(&mut focused.row));
-        }
-        let at = to_usize(self.places.get(key)? - self.start);
-        match self.held.get_mut(at) {
-            Some(Slot::Row(_, row)) => Some(edit(row)),
-            _ => None,
-        }
+        self.held.row_mut(key).map(edit)
     }
 
     /// Whether a request is under way or due, also in the pause after a
@@ -712,10 +533,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         } else if moved {
             self.fresh_start();
         }
-        if (self.focused.as_ref()).is_some_and(|f| self.view.focus.as_ref() != Some(&f.key)) {
-            self.focused = None;
-        }
-        self.trim();
+        self.held.focus_on(self.view.focus.clone());
+        self.held.trim(self.wanted());
     }
 
     fn send(&mut self, now: f64, ask: Ask<K>) {
@@ -723,8 +542,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             Some(_) => RequestKind::Move,
             None => RequestKind::Open,
         };
-        let list = *self.list.get_or_insert_with(|| ListId(next_id()));
-        let id = RequestId(next_id());
+        let list = *self.list.get_or_insert_with(ListId::next);
+        let id = RequestId::next();
         let anchor = match &ask.key {
             Some(key) => RowAnchor::Key {
                 key: key.clone(),
@@ -773,18 +592,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         clip(all, 0..self.count.unwrap_or(u64::MAX))
     }
 
-    fn held_range(&self) -> Range<u64> {
-        self.start..self.start + self.held.len() as u64
-    }
-
-    fn slot(&self, index: u64) -> Option<&Slot<T, K>> {
-        self.held.get(to_usize(index.checked_sub(self.start)?))
-    }
-
-    fn loaded(&self, index: u64) -> bool {
-        self.slot(index).is_some_and(Slot::loaded)
-    }
-
     /// The next rows to ask for: those the app wants to go to, then the first
     /// that are missing on the screen, then the nearer end of the held range.
     fn need(&self) -> Option<Ask<K>> {
@@ -812,10 +619,10 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         let (drawn, wanted) = (self.drawn(), self.wanted());
         // Up to a row that is there.
         let until = |from: u64| {
-            let end = (from..wanted.end).find(|&row| self.loaded(row));
+            let end = (from..wanted.end).find(|&row| self.held.loaded(row));
             from..end.unwrap_or(wanted.end)
         };
-        if let Some(row) = drawn.clone().find(|&row| !self.loaded(row)) {
+        if let Some(row) = drawn.clone().find(|&row| !self.held.loaded(row)) {
             // From the first missing row on, so that an answer cut short
             // fills the screen first.
             return Some(ask(until(row), row));
@@ -827,17 +634,17 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         // quarter of a page and the list has more.
         let few = |rows: u64| rows.saturating_mul(4) < page;
         let after = (drawn.end..wanted.end)
-            .find(|&row| !self.loaded(row))
+            .find(|&row| !self.held.loaded(row))
             .filter(|row| few(row - drawn.end));
         let before = (wanted.start..drawn.start)
             .rev()
-            .find(|&row| !self.loaded(row))
+            .find(|&row| !self.held.loaded(row))
             .filter(|row| few(drawn.start - 1 - row));
         match (before, after) {
             (Some(row), after) if after.is_none_or(|a| drawn.start - 1 - row < a - drawn.end) => {
                 // Up to the rows that are there, or an answer cut short would
                 // leave a gap: a server cuts at the end.
-                let far = (wanted.start..row).rev().find(|&row| self.loaded(row));
+                let far = (wanted.start..row).rev().find(|&row| self.held.loaded(row));
                 let far = far.map_or(wanted.start, |row| row + 1);
                 let most = self.most.unwrap_or(u64::MAX);
                 Some(ask(far.max((row + 1).saturating_sub(most))..row + 1, row))
@@ -878,11 +685,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             // The rows of the older list go, unless this answer is a failure.
             let drawn = self.drawn();
             if overlap(&new, &drawn) || !overlap(&ask.rows, &drawn) {
-                self.cut(0);
+                self.held.cut(0);
                 self.best = 0;
             }
         }
-        let useful = self.store(window.first, window.rows, new);
+        let useful = (self.held).store(window.first, window.rows, new, self.wanted(), self.drawn());
         self.judge(kind, &ask, useful, learned)
     }
 
@@ -890,7 +697,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// failure and pauses. The module's docs say why this ends.
     fn judge(&mut self, kind: RequestKind, ask: &Ask<K>, useful: bool, learned: bool) -> bool {
         let next = self.need();
-        let loaded = self.held.iter().filter(|slot| slot.loaded()).count();
+        let loaded = self.held.loaded_rows();
         if next.is_none() || useful && loaded > self.best {
             self.best = self.best.max(loaded);
             self.failures = 0;
@@ -990,133 +797,13 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
     fn set_count(&mut self, count: u64) {
         self.count = Some(count);
-        self.cut(count);
+        self.held.cut(count);
         self.reach_goal();
         if self.keep_in_list() {
-            self.trim();
+            self.held.trim(self.wanted());
             // What is left near the new place is what has to be beaten.
-            self.best = self.held.iter().filter(|slot| slot.loaded()).count();
+            self.best = self.held.loaded_rows();
         }
-    }
-}
-
-/// The held range.
-impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
-    /// Drops the rows from `index` on.
-    fn cut(&mut self, index: u64) {
-        while self.held_range().end > index && !self.held.is_empty() {
-            let last = self.held_range().end - 1;
-            let slot = self.held.pop_back();
-            self.release(last, slot);
-        }
-    }
-
-    /// Drops the rows not worth holding.
-    fn trim(&mut self) {
-        let wanted = self.wanted();
-        self.cut(wanted.end);
-        while self.start < wanted.start && !self.held.is_empty() {
-            let slot = self.held.pop_front();
-            self.release(self.start, slot);
-            self.start += 1;
-        }
-    }
-
-    /// A row left the held range; the one that has the focus is kept.
-    fn release(&mut self, index: u64, slot: Option<Slot<T, K>>) {
-        let Some(Slot::Row(key, row)) = slot else {
-            return;
-        };
-        self.places.remove(&key);
-        if self.view.focus.as_ref() == Some(&key) {
-            self.focused = Some(Focused { index, key, row });
-        }
-    }
-
-    /// Stores the rows of an answer, which are at `new` and begin at `first`, as
-    /// far as they are worth it. Whether they brought a row that was missing
-    /// on the screen or next to the held ones.
-    fn store(&mut self, first: u64, rows: Vec<(K, T)>, new: Range<u64>) -> bool {
-        self.trim();
-        let new = clip(new, self.wanted());
-        let drawn = self.drawn();
-        let held = self.held_range();
-        let mut takes = !new.is_empty();
-        let mut joins = false;
-        if takes && !self.held.is_empty() {
-            joins = new.start <= held.end && held.start <= new.end;
-            if !joins {
-                // Two ranges and room for one: that with more of the screen.
-                let here = clip(new.clone(), drawn.clone());
-                let there = clip(held, drawn.clone()).filter(|&row| self.loaded(row));
-                takes = here.end - here.start > there.count() as u64;
-                if takes {
-                    self.cut(0);
-                }
-            }
-        }
-        if !takes {
-            for (index, (key, row)) in (first..=u64::MAX).zip(rows) {
-                self.refresh_focused(index, key, row);
-            }
-            return false;
-        }
-        if self.held.is_empty() {
-            self.start = new.start;
-        }
-        while self.start > new.start {
-            self.start -= 1;
-            self.held.push_front(Slot::Missing);
-        }
-        while self.held_range().end < new.end {
-            self.held.push_back(Slot::Missing);
-        }
-        let mut filled = Vec::new();
-        for (index, (key, row)) in (first..=u64::MAX).zip(rows) {
-            if !new.contains(&index) {
-                self.refresh_focused(index, key, row);
-                continue;
-            }
-            if !self.loaded(index) {
-                filled.push(index);
-            }
-            self.put(index, key, row, new.clone());
-        }
-        // A key that came twice may have emptied its first place again.
-        (filled.into_iter()).any(|row| self.loaded(row) && (joins || drawn.contains(&row)))
-    }
-
-    /// New contents for the focused row, from rows that are not held.
-    fn refresh_focused(&mut self, index: u64, key: K, row: T) {
-        if self.focused.as_ref().is_some_and(|f| f.key == key) {
-            self.focused = Some(Focused { index, key, row });
-        }
-    }
-
-    /// Puts a row at a held index. A key is held once: at its new index.
-    /// `answer` is where the rows are that came with this one.
-    fn put(&mut self, index: u64, key: K, row: T, answer: Range<u64>) {
-        let at = |index: u64| to_usize(index - self.start);
-        let here = at(index);
-        if let Some(&old) = self.places.get(&key).filter(|&&old| old != index) {
-            // This place was read again as its key had moved, and now the key
-            // is back: the server has it twice. Without this the two places
-            // would take it from each other for ever.
-            let twice = answer.contains(&old) || matches!(self.held[here], Slot::Moved);
-            let old = at(old);
-            self.held[old] = if twice { Slot::Double } else { Slot::Moved };
-        }
-        self.places.remove(&key);
-        let before = std::mem::replace(&mut self.held[here], Slot::Missing);
-        // The row before with the same key was found by its place only.
-        if !matches!(&before, Slot::Row(old, _) if *old == key) {
-            self.release(index, Some(before));
-        }
-        if self.focused.as_ref().is_some_and(|f| f.key == key) {
-            self.focused = None;
-        }
-        self.places.insert(key.clone(), index);
-        self.held[here] = Slot::Row(key, row);
     }
 }
 
