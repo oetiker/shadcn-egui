@@ -1278,6 +1278,128 @@ fn scrolling_a_long_table_takes_one_pass() {
     assert!(after > before + 20.0, "{after} after {before}");
 }
 
+/// One wheel step of `y` points over a table.
+fn wheel(y: f32) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(egui::pos2(50.0, 100.0)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+/// One frame of 200 rows in a scroll area 300 points high, `cell` in the
+/// first column: that column's width, the scroll offset and the passes.
+fn long_table(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    mut cell: impl FnMut(&mut egui::Ui, usize),
+) -> (f32, f32, usize) {
+    let ((width, offset), passes, _) = pass(ctx, events, |ui| {
+        ui.set_max_height(300.0);
+        let scroll = egui::ScrollArea::vertical().show(ui, |ui| {
+            Table::new()
+                .columns([Column::auto(), Column::auto()])
+                .show(ui, |t| {
+                    let mut width = 0.0;
+                    for row in 0..200 {
+                        t.row().show(|r| {
+                            let cell = r.cell(|ui| cell(ui, row));
+                            width = cell.expect("a cell").response.rect.width();
+                            r.text("Rest");
+                        });
+                    }
+                    width
+                })
+                .inner
+        });
+        (scroll.inner, scroll.state.clamped_offset().y)
+    });
+    (width, offset, passes)
+}
+
+/// Content that hides its need and changed before its row was ever in view
+/// is measured when the row comes into view.
+#[test]
+fn a_row_that_changed_before_it_was_seen_gets_its_width() {
+    let long = "The bank is closed on Monday and on Tuesday";
+    let show = |ctx: &egui::Context, events, text: &str| {
+        long_table(ctx, events, |ui, row| {
+            if row == 150 {
+                alert(ui, text);
+            } else {
+                ui.add(Badge::new(format!("Badge {row}")));
+            }
+        })
+    };
+    let settled = |text: &str| {
+        let ctx = context(Style::nova());
+        for _ in 0..4 {
+            show(&ctx, Vec::new(), text);
+        }
+        let (width, ..) = show(&ctx, Vec::new(), text);
+        (ctx, width)
+    };
+    let (_, new) = settled(long);
+    let (ctx, before) = settled("Closed");
+    assert!(new > before + 20.0, "{new} for {before}");
+    for _ in 0..3 {
+        show(&ctx, Vec::new(), long);
+    }
+    let mut end = 0.0;
+    for _ in 0..70 {
+        (_, end, _) = show(&ctx, wheel(-150.0), long);
+    }
+    let (after, offset, _) = show(&ctx, Vec::new(), long);
+    assert!(offset > 5000.0 && offset == end, "at the end: {offset}");
+    assert!((after - new).abs() < 0.1, "{after}, new table {new}");
+}
+
+/// A filling widget hides its need, so its row is measured once more when it
+/// first comes into view, and never again. The steps are small enough that
+/// a row is still in view in the frame after it came: one that is not has
+/// shown nothing to compare with, and is measured again when it returns.
+#[test]
+fn a_filling_row_is_measured_once_when_it_comes_into_view() {
+    let ctx = context(Style::nova());
+    let show = |events| {
+        let mut measured = Vec::new();
+        let (_, offset, passes) = long_table(&ctx, events, |ui, row| {
+            if ui.is_sizing_pass() {
+                measured.push(row);
+            }
+            ui.add(Progress::new(0.4));
+        });
+        (measured, offset, passes)
+    };
+    for _ in 0..5 {
+        show(Vec::new());
+    }
+    let mut count = [0; 200];
+    let mut end = 0.0;
+    for _ in 0..110 {
+        let (measured, offset, passes) = show(wheel(-75.0));
+        assert!(passes <= 2, "{passes} passes at {offset}");
+        assert_eq!(passes > 1, !measured.is_empty(), "at {offset}");
+        for row in measured {
+            count[row] += 1;
+        }
+        end = offset;
+    }
+    assert!(end > 5000.0, "{end}");
+    assert!(count.iter().all(|&n| n <= 1), "{count:?}");
+    for _ in 0..110 {
+        let (measured, offset, passes) = show(wheel(75.0));
+        assert_eq!((passes, measured), (1, Vec::new()), "back at {offset}");
+        end = offset;
+    }
+    assert_eq!(end, 0.0);
+}
+
 /// The cell's content is painted in every frame, also where a field takes a
 /// badge's place, and where a field's width follows an animation; the
 /// column ends as wide as in a new table. No width is that of a room: such

@@ -95,9 +95,15 @@ impl Content {
         let near = |a: f32, b: f32| (a - b).abs() <= EDGE;
         let last = self.seen.filter(|seen| near(seen.offered, offered));
         let before = last.and_then(|l| l.painted);
+        // In view for the first time since it was measured: a change of
+        // content whose width hides its need went unseen until now.
+        let unseen = painted.is_some()
+            && self.seen.is_some_and(|seen| seen.painted.is_none())
+            && (notes.fills || notes.capped);
         let painted = painted.or(before);
         let changed = last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes)
-            || (before.is_some() && before != painted);
+            || (before.is_some() && before != painted)
+            || unseen;
         let fills = notes.fills || (self.fills && near(size.x, offered));
         // Only a measuring pass knows what a widget needs that fills its
         // room or got less than it asked for. Content that ran over before
