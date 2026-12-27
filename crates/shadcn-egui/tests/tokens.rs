@@ -60,14 +60,18 @@ fn scanner_catches_literals() {
 }
 
 /// The sources the lints cover: every `.rs` file under `src/components`,
-/// subdirectories included, and `src/layout.rs`.
+/// subdirectories included, and `src/layout.rs`; not the file that holds
+/// only the tests of the scroll area's list.
 fn scanned_sources(dir: &str) -> Vec<std::path::PathBuf> {
     fn walk(at: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(at).expect("components dir") {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
+            } else if path.extension().is_some_and(|e| e == "rs")
+                // Tests only, too many for a module at the end of the file.
+                && !path.ends_with("scroll_area/list_tests.rs")
+            {
                 out.push(path);
             }
         }
