@@ -552,6 +552,13 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         }
     }
 
+    /// The row that has the focus, kept until the focus leaves it: its index, its
+    /// key and its contents. Where nobody knows its place, the index is the last
+    /// one known, and [`get`](Self::get) can give another row there.
+    pub(super) fn focused_row(&self) -> Option<(u64, &K, &T)> {
+        self.held.focused_row()
+    }
+
     /// Ends a pass that showed `shown`, and asks for rows if it is time to.
     /// Gives the seconds after which there must be another pass, if any.
     #[doc(hidden)]

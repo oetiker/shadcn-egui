@@ -32,6 +32,24 @@ impl Easing {
     }
 }
 
+/// The opacity of a part with `animate-pulse` at the `time` of the app's
+/// clock: from 1 to 0.5 and back, once per `duration-*`, each way eased as
+/// Tailwind's `--animate-pulse`. All parts are in step. `None` for a part that
+/// does not pulse, or under reduced motion (`style.animation_time == 0`). The
+/// caller asks for the next frame.
+pub(crate) fn pulse(ctx: &Context, l: &[&Recipe], time: f64) -> Option<f32> {
+    let period = pick(l, |r| &r.duration, State::NONE).filter(|d| *d > 0.0)?;
+    let pulses = pick(l, |r| &r.animate_pulse, State::NONE) == Some(true);
+    if !pulses || ctx.global_style().animation_time <= 0.0 {
+        return None;
+    }
+    // The curve is symmetric, so the way back is the way there in reverse.
+    let turn = (time / f64::from(period)).fract() as f32;
+    let there = 1.0 - (2.0 * turn - 1.0).abs(); // behaviour-ok: up and down in a cycle
+    let away = cubic_bezier(0.4, 0.0, 0.6, 1.0, there); // behaviour-ok: Tailwind --animate-pulse
+    Some(1.0 - 0.5 * away) // behaviour-ok: @keyframes pulse, 50% { opacity: 0.5 }
+}
+
 /// CSS `cubic-bezier(x1, y1, x2, y2)` at `t`: the curve's y where its x is
 /// `t`. x rises monotonically for x1, x2 in `0..=1`, so bisection finds
 /// the curve parameter.

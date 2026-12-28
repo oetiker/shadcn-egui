@@ -49,6 +49,9 @@ pub(crate) struct List {
     /// The x of the vertical bar's right edge, for a list inside a wider
     /// sideways area; `None` puts the bar at the right edge of this area.
     pub(crate) bar_right: Option<f32>,
+    /// The list's length is not known yet, and `count` rows fill the view: it
+    /// is cut there, without a bar and a way to scroll. It stays a Tab stop.
+    pub(crate) endless: bool,
 }
 
 /// The part of a [`List`] the content `Ui` stands for in this pass.
@@ -192,7 +195,10 @@ impl ListMemory {
         let len = STRETCH.max(STRETCH_VIEWS * view);
         let rows = list.count.min((len / h).ceil() as u64);
         let last_base = list.count - rows;
-        let max = (list.count as f64 * h - view).max(0.0);
+        let max = match list.endless {
+            true => 0.0,
+            false => (list.count as f64 * h - view).max(0.0),
+        };
         let old_height = std::mem::replace(&mut self.row_height, list.row_height);
         // A row kept from the last pass is an index before the shift.
         let kept = self
@@ -409,7 +415,12 @@ impl ScrollArea {
                 stretch.offset = view.top();
                 stretch.height = view.height();
                 scan.content(ui, |ui| {
-                    ui.set_height(stretch.rows as f32 * list.row_height);
+                    let height = stretch.rows as f32 * list.row_height;
+                    ui.set_height(if list.endless {
+                        height.min(view.height())
+                    } else {
+                        height
+                    });
                     (add_contents(ui, stretch), stretch)
                 })
             })

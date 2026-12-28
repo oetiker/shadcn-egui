@@ -15,10 +15,12 @@
 mod columns;
 mod content;
 mod list;
+mod remote;
 mod row;
 mod store;
 
 pub use columns::Column;
+pub use remote::RemoteRow;
 pub(crate) use row::RowInfo;
 pub use row::{TableRow, TableRowUi};
 pub use store::{
@@ -219,7 +221,8 @@ impl Table {
     /// Scrolls [`TableUi::rows`] to the row `index`, at once: to the top
     /// (`Align::Min`), the centre or the bottom of the view, or with `None`
     /// only as far as it takes to show the whole row. An index past the end
-    /// means the last row.
+    /// means the last row. A table with [`TableUi::remote_rows`] fails a
+    /// `debug_assert!`: there [`RemoteRows::scroll_to_index`] does this.
     ///
     /// Call it in the frame that is to scroll, not in every frame: the user
     /// could not scroll away. A table of [`TableUi::row`]s ignores it.
@@ -328,6 +331,7 @@ impl Table {
             open: None,
             rows: [0; 3],
             window,
+            held: row::pointer_held(ui.ctx()),
             redo: false,
             repaint: false,
         };
@@ -366,7 +370,12 @@ impl Table {
             state.end_window(ui);
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::Table);
-                node.set_row_count(state.rows.iter().sum::<u64>() as usize);
+                if !state.window.endless {
+                    node.set_row_count(state.rows.iter().sum::<u64>() as usize);
+                }
+                if state.window.placeholders {
+                    node.set_busy();
+                }
                 node.set_column_count(state.columns.len());
                 node.set_bounds(node_bounds(Rect::from_min_max(min, max)));
             });
@@ -522,6 +531,9 @@ pub(crate) struct TableState {
     rows: [u64; 3],
     /// The windowed body.
     window: list::Window,
+    /// The pointer is held or was released ([`row::pointer_held`]): nothing is
+    /// measured.
+    held: bool,
     /// This pass used a measure that turned out to be wrong.
     redo: bool,
     /// A cell's content changed: the next frame measures it.
@@ -785,7 +797,7 @@ impl TableUi<'_> {
     }
 
     /// The next row of the body: `t.row().show(|r| ..)`. In a table with
-    /// [`TableUi::rows`] it may only stand in for an empty list («No
+    /// [`TableUi::rows`] or [`TableUi::remote_rows`] it may only stand in for an empty list («No
     /// results.»).
     pub fn row(&mut self) -> TableRow<'_> {
         debug_assert!(self.table.window.count == 0, "{}", list::MIXED);

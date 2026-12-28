@@ -262,6 +262,7 @@ impl TableRow<'_> {
             filled == columns,
             "a table row fills its {columns} columns, this one filled {filled}"
         );
+        table.window.unsure |= unsure;
         if sense.senses_click() {
             // What the focus lands on has a name: the row's texts.
             ui.ctx()
@@ -323,18 +324,18 @@ fn is_under_pointer(ui: &Ui, rect: Rect) -> bool {
 /// painter from it, and put widgets into [`TableRowUi::cell`].
 pub struct TableRowUi<'a> {
     ui: &'a mut Ui,
-    table: &'a mut TableState,
+    pub(super) table: &'a mut TableState,
     key: Id,
-    part: Part,
+    pub(super) part: Part,
     /// The row's place in the table, from 0.
     row_index: usize,
-    state: State,
+    pub(super) state: State,
     /// The row without its lines: the cells' height.
     cells: Rect,
     /// A row of a windowed body.
     windowed: bool,
     /// It is drawn, but outside the view.
-    beside: bool,
+    pub(super) beside: bool,
     /// A cell's content is hidden, or not laid out as it needs to be.
     unsure: bool,
     /// The column the next cell starts in.
@@ -361,16 +362,16 @@ impl DerefMut for TableRowUi<'_> {
 }
 
 /// The place of a cell in its row.
-struct Slot {
-    id: Id,
+pub(super) struct Slot {
+    pub(super) id: Id,
     kind: Kind,
     columns: Range<usize>,
-    align: Align,
+    pub(super) align: Align,
     /// The cell's box, its padding (top, right, bottom, left) and what
     /// that leaves.
     rect: Rect,
     padding: [f32; 4],
-    inner: Rect,
+    pub(super) inner: Rect,
 }
 
 impl TableRowUi<'_> {
@@ -553,7 +554,7 @@ impl TableRowUi<'_> {
 
     /// The place of the next cell, over `span` columns; `None` behind the
     /// last column. It counts there too, for the check at the row's end.
-    fn next_slot(&mut self, kind: Kind, span: usize) -> Option<Slot> {
+    pub(super) fn next_slot(&mut self, kind: Kind, span: usize) -> Option<Slot> {
         debug_assert!(span > 0, "a table cell spans one column or more");
         let first = self.column;
         self.column += span.max(1);
@@ -606,7 +607,7 @@ impl TableRowUi<'_> {
     /// to measure it: there text does not wrap and a filling widget takes
     /// its smallest width ([`capped_width`](crate::layout::capped_width)),
     /// the browser's max-content.
-    fn cell_ui(&mut self, slot: &Slot, content: Option<Content>, line: f32) -> Ui {
+    pub(super) fn cell_ui(&mut self, slot: &Slot, content: Option<Content>, line: f32) -> Ui {
         let inner = slot.inner;
         let role = match slot.kind {
             Kind::Head => Role::ColumnHeader,

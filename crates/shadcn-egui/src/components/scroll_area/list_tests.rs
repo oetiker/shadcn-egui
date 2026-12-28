@@ -135,6 +135,7 @@ impl App {
             scroll_to: self.go.take(),
             nudge: std::mem::take(&mut self.nudge),
             bar_right: self.bar_right,
+            endless: false,
         };
         if self.plain {
             let out = ScrollArea::vertical()

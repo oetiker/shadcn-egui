@@ -26,7 +26,8 @@ pub(super) const MIXED: &str =
 /// The rows of a windowed body in this pass, for [`show_body`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Body {
-    pub(crate) count: u64,
+    /// `None`: not known yet. Rows then fill the view, and nothing scrolls.
+    pub(crate) count: Option<u64>,
     /// Rows that came (above 0) or went above the view since the last call.
     pub(crate) shift: i64,
     /// Go to this row, as [`List::scroll_to`].
@@ -36,8 +37,12 @@ pub(crate) struct Body {
     pub(crate) glide_rows: u64,
     /// The key and the index of the row that had the focus in the last pass
     /// ([`Shown::focus`]): it is drawn wherever it is, as egui takes the
-    /// focus from a widget that is gone.
+    /// focus from a widget that is gone. The index `count` is for a row whose
+    /// place nobody knows: it is drawn below the view.
     pub(crate) focus_row: Option<(Id, u64)>,
+    /// The rows are those of another list: the columns are measured again.
+    /// Counts once, as `shift`.
+    pub(crate) reset: bool,
 }
 
 /// What [`show_body`] showed.
@@ -45,19 +50,18 @@ pub(crate) struct Body {
 pub(crate) struct Shown {
     /// The first row in view, and the points of it that are scrolled out.
     pub(crate) first: u64,
-    #[expect(dead_code, reason = "used by Task 10")]
     pub(crate) offset: f32,
+    /// The height of a row in points.
+    pub(crate) row_height: f32,
     /// The rows in view and one on each side.
     pub(crate) drawn: Range<u64>,
     /// The height of the view in rows.
-    #[expect(dead_code, reason = "used by Task 10")]
     pub(crate) viewport_rows: f32,
     /// As [`Stretch::user_input`](crate::components::scroll_area::Stretch).
-    #[expect(dead_code, reason = "used by Task 10")]
     pub(crate) user_input: bool,
-    /// The key of the row that has the focus, itself or a widget in it.
-    #[expect(dead_code, reason = "used by Task 10")]
-    pub(crate) focus: Option<Id>,
+    /// The key and the index of the row that has the focus, itself or a widget
+    /// in it.
+    pub(crate) focus: Option<(Id, u64)>,
 }
 
 /// What the table's setters and its place say about a windowed body, and
@@ -78,6 +82,16 @@ pub(super) struct Window {
     pub(super) bottom: f32,
     /// The rows stand in another place than in the last pass.
     pub(super) moving: bool,
+    /// The number of rows is not known yet, and `count` those in view.
+    pub(super) endless: bool,
+    /// Placeholders are in view.
+    pub(super) placeholders: bool,
+    /// The widths are from before a reset ([`Stand::old_widths`]).
+    pub(super) old_widths: bool,
+    /// The app's rows are drawn, not only placeholders.
+    pub(super) filled: bool,
+    /// The need of a cell is not known yet.
+    pub(super) unsure: bool,
 }
 
 /// What the widths of a windowed body were measured with.
@@ -99,7 +113,7 @@ pub(super) struct BodyMemory {
     /// of the rows.
     place: Option<(u64, f32, f32)>,
     /// The key and the index of the row that has the focus.
-    focus_row: Option<(Id, u64)>,
+    pub(super) focus_row: Option<(Id, u64)>,
     /// The widget that has the focus, in a row outside the stretch.
     far_focus: Option<Id>,
     /// The focus moved in such a row: scroll to it.
@@ -115,6 +129,9 @@ struct Stand {
     first: u64,
     offset: f32,
     glide: Option<Glide>,
+    /// The widths are those of the rows before a reset. They hold until rows
+    /// of the new list are measured.
+    old_widths: bool,
 }
 
 /// The way of the view to the list's top.
@@ -152,12 +169,20 @@ impl Stand {
     /// goes on with the glide, or begins it for the new rows of `body`.
     /// `screen` is the height for the view, and `jumps` takes the whole way
     /// at once.
-    fn nudge(&mut self, body: &Body, height: f64, screen: f64, now: f64, jumps: bool) -> f32 {
+    fn nudge(
+        &mut self,
+        body: &Body,
+        count: u64,
+        height: f64,
+        screen: f64,
+        now: f64,
+        jumps: bool,
+    ) -> f32 {
         let shift = body.shift as f64 * height;
         let at = self.first as f64 * height + f64::from(self.offset) + shift;
         // The list knows the view of the last pass only, which was lower
         // when its rows were fewer than it has room for.
-        let end = (body.count as f64 * height - screen).max(0.0);
+        let end = (count as f64 * height - screen).max(0.0);
         let mut to = if body.shift > 0 { at.min(end) } else { at };
         if body.glide_rows > 0 && to > 0.0 {
             let old = self.glide;
@@ -206,7 +231,17 @@ impl TableState {
     /// Whether the columns keep at least the widths of the last pass, so
     /// that they do not shift back and forth with the rows in view.
     pub(super) fn keeps_widths(&self) -> bool {
-        !self.measuring && self.window.count > 0 && self.prev.body.basis.is_some()
+        !self.measuring
+            && self.window.count > 0
+            && self.prev.body.basis.is_some()
+            && !self.renews_widths()
+    }
+
+    /// Whether this pass sets the widths anew after a reset: it has rows of the
+    /// new list, and knows what all of them need.
+    fn renews_widths(&self) -> bool {
+        let window = &self.window;
+        window.old_widths && window.filled && !window.unsure && !window.moving && !self.held
     }
 
     /// Notes what stands below a windowed body, at the end of the table.
@@ -223,11 +258,20 @@ impl TableState {
         if self.window.count == 0 {
             return;
         }
+        if self.renews_widths() {
+            let mut stand = Stand::load(ctx, self.id);
+            stand.old_widths = false;
+            ctx.data_mut(|d| d.insert_temp(self.id, stand));
+        }
         let basis = Basis {
             theme: theme_generation(ctx),
             pixels_per_point: ctx.pixels_per_point(),
             columns: std::mem::take(&mut self.columns),
         };
+        // Until the rows after a reset are measured. A held pointer ends with a
+        // frame of its own.
+        let waits = self.window.old_widths && self.window.filled && !self.renews_widths();
+        self.repaint |= waits && !ctx.input(|i| i.pointer.any_down());
         let old = self.prev.body.basis.take().filter(|_| !self.measuring);
         // They differ only while the pointer is held.
         self.repaint |= old.as_ref().is_some_and(|old| *old != basis);
@@ -260,16 +304,12 @@ pub(crate) fn show_body(
     mut draw: impl FnMut(TableRow<'_>, u64),
 ) -> Shown {
     let TableUi { ui, table } = t;
-    let Body { count, .. } = body;
     debug_assert!(!table.window.shown, "a table has one windowed body");
     debug_assert!(
-        count == 0 || table.next.counts[Part::Body as usize] == 0,
+        body.count == Some(0) || table.next.counts[Part::Body as usize] == 0,
         "{MIXED}"
     );
     table.enter(ui, Part::Body);
-    if count > 0 {
-        table.rows[Part::Body as usize] = count;
-    }
     debug_assert!(
         table.window.room.is_finite(),
         "a table with `rows` needs a height: its `Ui` has none, call `Table::height`"
@@ -283,7 +323,14 @@ pub(crate) fn show_body(
     let above = min.y - table.window.top;
     let room = (room - above - table.prev.body.below).max(0.0);
     let height = table.looks.windowed_row(ui, table.window.row_height);
+    let fill = (room / height).ceil().max(1.0) as u64; // behaviour-ok: at least a row
+    let count = body.count.unwrap_or(fill);
+    let endless = body.count.is_none();
+    if count > 0 {
+        table.rows[Part::Body as usize] = count;
+    }
     (table.window.shown, table.window.count) = (true, count);
+    table.window.endless = endless;
 
     // An id of its own: the list keeps its place when the table begins to
     // scroll sideways, which puts it into another `Ui`.
@@ -294,8 +341,12 @@ pub(crate) fn show_body(
             .layout(Layout::top_down(Align::Min)),
     );
     // To the far row that has the focus, as an index of this pass.
-    let reveal = body.focus_row.filter(|_| table.prev.body.reveal);
+    let reveal = body
+        .focus_row
+        .filter(|row| table.prev.body.reveal && row.1 < count);
     let mut stand = Stand::load(area.ctx(), table.id);
+    stand.old_widths |= body.reset;
+    table.window.old_widths = stand.old_widths;
     let now = area.input(|i| i.time);
     // Rows must not go away under a click.
     let pressed = area.input(|i| i.pointer.any_down() || i.pointer.any_pressed())
@@ -305,7 +356,7 @@ pub(crate) fn show_body(
         body.glide_rows = 0;
     }
     let jumps = area.ctx().global_style().animation_time <= 0.0;
-    let nudge = stand.nudge(&body, f64::from(height), f64::from(room), now, jumps);
+    let nudge = stand.nudge(&body, count, f64::from(height), f64::from(room), now, jumps);
     let list = List {
         count,
         row_height: height,
@@ -315,6 +366,7 @@ pub(crate) fn show_body(
             .or(reveal.map(|(_, row)| (row, Some(Align::Center)))),
         nudge,
         bar_right: Some(table.window.right),
+        endless,
     };
     let out = ScrollArea::vertical()
         .auto_shrink([false, true])
@@ -340,7 +392,9 @@ pub(crate) fn show_body(
             let row_at = |index: u64| index as f64 - base as f64;
             let kept = body
                 .focus_row
-                .filter(|&(id, index)| index < count && !drawn.contains(&index) && key(index) == id)
+                .filter(|&(id, index)| {
+                    index <= count && !drawn.contains(&index) && key(index) == id
+                })
                 .map(|(_, index)| index);
             let far = kept.filter(|index| !(base..base + stretch.rows).contains(index));
             let above = kept.filter(|&index| index < drawn.start);
@@ -372,7 +426,11 @@ pub(crate) fn show_body(
                     ui,
                     table,
                     part: Part::Body,
-                    info: RowInfo { index, count },
+                    info: RowInfo {
+                        index,
+                        // None of them is known to be the last one.
+                        count: if endless { count + 1 } else { count },
+                    },
                     key: row_id,
                     slot: Some(rect.round_ui()),
                     selected: None,
@@ -415,10 +473,11 @@ pub(crate) fn show_body(
             Shown {
                 first,
                 offset: place.1,
+                row_height: height,
                 drawn,
                 viewport_rows: stretch.height / height,
                 user_input: stretch.user_input,
-                focus: focused.map(|f| f.1),
+                focus: focused.map(|f| (f.1, f.2)),
             }
         });
     let size = Vec2::new(table.width, area.min_rect().height());
@@ -488,11 +547,12 @@ impl TableUi<'_> {
         let id = self.table.id.with("row");
         let key = |index: u64| id.with(index);
         let body = Body {
-            count: count as u64,
+            count: Some(count as u64),
             shift: 0,
             scroll_to: self.table.window.scroll_to,
             glide_rows: 0,
-            focus_row: self.table.prev.body.focus_row,
+            focus_row: (self.table.prev.body.focus_row).filter(|row| row.1 < count as u64),
+            reset: false,
         };
         show_body(self, body, key, |row, index| {
             add(row, index as usize);
@@ -567,11 +627,12 @@ impl TableUi<'_> {
         let stand = Stand::load(&ctx, table);
         let glides = focus_row.is_none() && (stand.at_top() || stand.glide.is_some());
         let body = Body {
-            count,
+            count: Some(count),
             shift,
             scroll_to: self.table.window.scroll_to,
             glide_rows: if glides { shift.max(0) as u64 } else { 0 },
-            focus_row,
+            focus_row: focus_row.filter(|row| row.1 < count),
+            reset: false,
         };
         let mut keys = Vec::new();
         let id_at = |index: u64| {

@@ -176,6 +176,16 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         matches!(self.slot(at)?, Slot::Row { key: own, .. } if own == key).then_some(at)
     }
 
+    /// The row that has the focus: its index, or its last known one when it is
+    /// out of the range.
+    pub(super) fn focused_row(&self) -> Option<(u64, &K, &T)> {
+        if let Some(focused) = &self.focused {
+            return Some((focused.index, &focused.key, &focused.row));
+        }
+        let (key, known) = self.rows.get_key_value(self.focus.as_ref()?)?;
+        Some((known.at, key, &known.row))
+    }
+
     pub(super) fn row_mut(&mut self, key: &K) -> Option<&mut T> {
         if let Some(focused) = self.focused.as_mut().filter(|f| f.key == *key) {
             return Some(&mut focused.row);
