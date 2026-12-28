@@ -41,7 +41,9 @@
 //! begins new runs. Blank rows do not wait for that. The exception: after a
 //! request for blank rows failed, old rows on the screen have the next turn,
 //! and blank ones may wait for their timer. Else rows that never come would
-//! keep the others old for ever.
+//! keep the others old for ever. Blank rows above the first held row wait as
+//! well while that row is due to be found by its key: they come with it, as
+//! an answer by index would not be taken for them (`place`).
 
 mod ask;
 mod held;
@@ -332,6 +334,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// server sends fewer rows than it is asked for, it holds for fewer than half
     /// of what it sends and half a screen: 34 with 50 rows in an answer and 20 on
     /// the screen. Beyond that the table stays at its index.
+    ///
+    /// Either way a server should send more rows in an answer than the screen
+    /// shows, else rows can stay blank while the list keeps changing.
     pub fn anchor_by_key(mut self, yes: bool) -> Self {
         self.by_key = yes;
         self

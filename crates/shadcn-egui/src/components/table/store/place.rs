@@ -163,13 +163,15 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         }
         // An answer cut short is to have this row, so that it is not asked
         // for in vain. Blank rows laid out above it come with it: an answer
-        // by index would not be taken for them.
+        // by index would not be taken for them. So does half an answer, as a
+        // reader who scrolls up is past the rows laid out when they come.
         let limit = self.limit.as_ref().filter(|limit| limit.left > 0);
         let drawn = self.drawn().start;
         let before = match limit {
             _ if opens => 0,
             Some(limit) if drawn < self.held.range().start => anchor
                 .saturating_sub(drawn)
+                .max(limit.rows / 2)
                 .min(limit.rows.saturating_sub(1)),
             Some(_) => 0,
             None => self.page() + 1,
@@ -187,6 +189,13 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
     /// Looks for the rows in view in an answer.
     pub(super) fn find_place(&self, ask: &Ask<K>, window: &RowWindow<T, K>) -> Found {
+        if let (Target::Goal(key), Some(_)) = (&ask.target, window.anchor) {
+            // The view leaves for the app's row, which is the one to keep from
+            // now on: where the rows in view went does not matter.
+            if self.goal.as_ref() == Some(&Goal::Key(key.clone())) {
+                return Found::Unknown;
+            }
+        }
         let landmark = self.landmark();
         // Those before the landmark are gone.
         let first = landmark.or_else(|| self.in_view().next().map(|(at, key, _)| (at, key)));

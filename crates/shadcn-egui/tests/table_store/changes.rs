@@ -676,6 +676,52 @@ fn rule8_blank_rows_above_come_while_the_list_changes() {
 }
 
 #[test]
+fn rule8_rows_above_come_while_the_reader_scrolls_up() {
+    // The server sends 50 rows at most and takes 0.2 s, a row comes at the
+    // list's top every 2 s, and the reader goes up by half a screen or a
+    // whole one a second. The edge of the held rows is on the screen then, and
+    // the request by key brings rows beyond those laid out above it: else the
+    // reader is past them when they come, for as long as the scroll lasts.
+    for speed in [10.0, 20.0] {
+        for phase in 0..8 {
+            let mut d = Driver::new(Store::new().anchor_by_key(true), Server::new(3000));
+            d.server.network.most = 50;
+            d.server.network.delay = 0.2..0.2;
+            d.rest();
+            d.store.scroll_to_index(1500);
+            d.rest();
+            let mut due = f64::from(phase) / 8.0;
+            let (mut run, mut longest) = (0, 0);
+            for _ in 0..600 {
+                due += 0.5 * FRAME;
+                if due >= 1.0 {
+                    d.server.insert(d.now, 0, 1);
+                    due -= 1.0;
+                }
+                let before = d.requests();
+                d.step(-speed * FRAME);
+                if d.requests() > before {
+                    // The row itself is in an answer cut short. Now and then
+                    // a request does not heed the limit: a page and a row.
+                    let request = d.last_request();
+                    let by_key = matches!(request.anchor, RowAnchor::Key { .. });
+                    let whole = request.before == 101;
+                    assert!(!by_key || whole || request.before < 50, "{request:?}");
+                }
+                run = if d.blank().is_some() { run + 1 } else { 0 };
+                longest = longest.max(run);
+            }
+            assert!(
+                longest <= 30,
+                "{speed} rows a second, phase {phase}: blank for {longest} frames"
+            );
+            d.rest();
+            d.check_drawn();
+        }
+    }
+}
+
+#[test]
 fn rule8_a_short_failure_does_not_lose_the_place() {
     // As above, but the server has the rows further down, and is away for some
     // seconds.
@@ -957,6 +1003,66 @@ fn scroll_to_key_goes_up_while_the_held_rows_are_old() {
             d.check_drawn();
         }
     }
+}
+
+#[test]
+fn scroll_to_arrives_after_rows_went_at_the_end() {
+    // The view is at the list's end or near it, and rows of it are deleted.
+    // The app sends the view elsewhere before the store hears of that, or
+    // before it has read the rows again: the old rows are still laid out, at
+    // places that are out of date, and the view is to rest at its goal, not
+    // where one of them went.
+    for goal in ["key", "index", "last"] {
+        for (start, reopen, early, most, back) in cases() {
+            let mut d = keyed(3000, start);
+            d.server.network.most = most;
+            d.server.network.delay = 0.1..0.1;
+            let at = start as usize;
+            d.server.delete(d.now, at - 3..at + 18);
+            if reopen {
+                d.store.reopen();
+            }
+            if !early {
+                d.wait(0.12);
+            }
+            let to = start as Key - back;
+            match goal {
+                "key" => d.store.scroll_to_key(to),
+                "index" => d.store.scroll_to_index(u64::from(to)),
+                _ => d.store.scroll_to_last(),
+            }
+            d.rest();
+            let case = format!(
+                "to {goal}, from {start}, reopen {reopen}, early {early}, {most} rows, {back} back"
+            );
+            let end = d.server.rows.len() as f64 - 20.0;
+            let top = match goal {
+                "key" => d.server.rows.iter().position(|row| row.0 == to),
+                "index" => Some(to as usize),
+                _ => None,
+            };
+            let top = top.map_or(end, |top| (top as f64).min(end));
+            assert_eq!((d.top, d.store.error()), (top, None), "{case}");
+            d.check_drawn();
+        }
+    }
+}
+
+/// Where the view starts, whether the list is opened again, whether the app
+/// is faster than the news of the change, the most rows in an answer, and
+/// how far up the goal is.
+fn cases() -> impl Iterator<Item = (u64, bool, bool, usize, Key)> {
+    let most = [usize::MAX, 100, 50];
+    let back = [5, 15, 25, 60, 130, 700];
+    let flags = [(false, false), (false, true), (true, false), (true, true)];
+    [2980, 2900, 1000].into_iter().flat_map(move |start| {
+        flags.into_iter().flat_map(move |(reopen, early)| {
+            most.into_iter().flat_map(move |most| {
+                back.into_iter()
+                    .map(move |back| (start, reopen, early, most, back))
+            })
+        })
+    })
 }
 
 #[test]

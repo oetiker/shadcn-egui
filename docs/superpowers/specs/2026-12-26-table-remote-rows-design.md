@@ -390,6 +390,8 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    again, under the same limit of 250 ms. Rows that are blank do not wait for it,
    except after a failed request for blank rows: then old rows on the screen go first,
    and with a small server limit blank rows on the screen can wait for the 250 ms.
+   Blank rows above the first held row wait for it too, with or without a server limit,
+   while that row is due to be found by its key (rule 8).
    Other changes that nobody announced show only by chance: the app uses `changed` or
    `reopen`.
    Only when one answer has a key twice is it a duplicate: the later row stays,
@@ -408,7 +410,12 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    This needs no failure, only a change during the request. So while the row is due to
    be found by its key, no such request is sent, and blank rows laid out above the row
    come with the request by key; after an answer that was not taken, the row is found
-   first, which is every 250 ms at most. No request that fails makes a row count as
+   first, which is every 250 ms at most. With a server limit at least half of such an
+   answer is for rows above the row, so that they are there when a reader who scrolls up
+   reaches them. A server should send more rows per answer than the screen shows, else
+   rows can stay blank while the list keeps changing. The answer to `scroll_to_key` is
+   taken whatever it tells of the rows in view: from then on the app's row is the one
+   that keeps its place. No request that fails makes a row count as
    gone. A server must answer `anchor: None` for a key that is gone, not `Retry`: with
    `Retry` blank rows may stay blank and old rows old while `error()` is set, and the
    store asks again after its pauses of 1, 2, 4, up to 30 seconds.
