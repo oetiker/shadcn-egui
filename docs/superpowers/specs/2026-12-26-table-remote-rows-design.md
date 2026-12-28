@@ -403,7 +403,10 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    the next two rows by key, each after 250 ms, and then the table stays at its index.
    One that gives another place is not asked again. An answer that has other rows in the
    place of those in view, or a `count` that would move the view, is not taken; a
-   request by key follows.
+   request by key follows. After a request by key failed, blank rows on the screen are
+   read by index next, so that a server that fails for a key that is gone does not keep
+   them blank. When that answer has other rows in the place of those in view, the row
+   whose key failed counts as gone, and the next key has its turn, as above.
 
    With index anchors it holds while a row of the screen is still inside the answer.
    The request begins a page before the first visible row, so that is up to about 100
@@ -428,7 +431,8 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    that calls `scroll_to_first`. The number is how far the first
    visible row moved down, so what was deleted above it is taken off: 5 new rows and 3
    deleted give 2. When the row was not found, it is the growth of `count`, an estimate. At the top
-   the request names index 0, also with key anchors.
+   the request names index 0, also with key anchors, with a server limit, and while the
+   table glides there.
 10. **Reconnect.** `reopen` keeps the rows on the screen and opens again at the first
     visible one. `reset` (another query, sort or filter) drops all rows and starts
     at the top.

@@ -153,6 +153,22 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             .map(|(index, key, _)| (index, key))
     }
 
+    /// An answer by index has other rows in the place of those in view. When the
+    /// last request by key failed for the first of them, that row counts as gone,
+    /// as a server may fail for each key that it does not have. Then the next key
+    /// has its turn. Whether none is left.
+    pub(super) fn give_up_key(&mut self) -> bool {
+        let failed = self
+            .landmark()
+            .filter(|&(_, key)| Some(key) == self.failed_key.as_ref());
+        let Some((index, _)) = failed else {
+            return false;
+        };
+        self.held.mark_gone(index);
+        self.blank_failed = true;
+        self.landmark().is_none()
+    }
+
     /// The request that finds the first row in view again, if it may have
     /// moved and the server can find it by its key.
     pub(super) fn place_ask(&self) -> Option<Ask<K>> {

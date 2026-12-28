@@ -527,6 +527,91 @@ fn rule9_a_glide_gives_no_new_requests() {
     assert!(seen - start <= 60, "{} requests in 10 s", seen - start);
 }
 
+#[test]
+fn rule8_blank_rows_come_although_no_key_is_found() {
+    // The rows from 850 to 1200 go, and the server fails for each of their
+    // keys. The user goes on to where the held rows end, below or above, and
+    // the app may open the list again or look for a row that is gone.
+    for (rows, most) in [(110, usize::MAX), (-110, usize::MAX), (110, 20), (-110, 20)] {
+        for then in ["nothing", "reopen", "a key"] {
+            let mut d = keyed(3000, 1000);
+            d.server.network.fails_gone = true;
+            d.server.network.most = most;
+            d.server.delete(d.now, 850..1200);
+            d.wait(1.0);
+            d.step(f64::from(rows));
+            match then {
+                "reopen" => d.store.reopen(),
+                "a key" => d.store.scroll_to_key(1190),
+                _ => {}
+            }
+            assert!(d.blank().is_some());
+            d.wait(120.0);
+            let blank = d.blank();
+            assert_eq!(blank, None, "{rows} rows on, {most} in an answer, {then}");
+        }
+    }
+}
+
+#[test]
+fn rule8_a_short_failure_does_not_lose_the_place() {
+    // As above, but the server has the rows further down, and is away for some
+    // seconds.
+    let mut d = keyed(3000, 1000);
+    d.server.network.fails_each = 1;
+    d.server.insert(d.now, 0, 500);
+    d.step(0.0);
+    d.step(-110.0);
+    let row = (900, 900.0 - d.top);
+    assert!(d.blank().is_some() && d.shows_at(row));
+    for seconds in [0.5, 2.0, 5.0, 11.0, 20.0, 40.0] {
+        let mut d = d.clone();
+        d.wait(seconds);
+        d.server.network.fails_each = 0;
+        d.rest();
+        assert!(d.shows_at(row), "away for {seconds} s, top {}", d.top);
+        d.check_drawn();
+    }
+}
+
+#[test]
+fn rule9_no_blank_rows_at_the_top_with_a_server_limit() {
+    for (most, delay, frames) in [(20, 0.4, 6), (20, 0.3, 12), (30, 0.6, 6), (50, 0.6, 2)] {
+        for mut d in [at(3000, 0), keyed(3000, 0)] {
+            d.server.network.most = most;
+            d.server.network.delay = delay..delay;
+            d.wait(5.0);
+            let before = d.requests();
+            for frame in 0..1800 {
+                if frame % frames == 0 {
+                    d.server.insert(d.now, 0, 1);
+                }
+                d.step(0.0);
+                assert_eq!(d.blank(), None, "{most} rows, {delay} s, frame {frame}");
+            }
+            for (_, request) in &d.server.log[before..] {
+                let top = asked(request).start == 0;
+                assert!(!top || matches!(request.anchor, RowAnchor::Index(0)));
+            }
+        }
+    }
+}
+
+#[test]
+fn rule9_reopen_in_a_glide_reads_from_the_top() {
+    let mut d = at(3000, 0);
+    d.server.insert(d.now, 0, 15);
+    while d.glide.is_none() || d.top > 5.0 {
+        d.step(0.0);
+    }
+    assert!(d.top > 1.0);
+    d.store.reopen();
+    d.step(0.0);
+    assert!(matches!(d.last_request().anchor, RowAnchor::Index(0)));
+    d.rest();
+    d.check_drawn();
+}
+
 /// Lets a glide end; its places. It may take half a second from its start.
 fn glide(d: &mut Driver) -> Vec<f64> {
     let mut places = Vec::new();

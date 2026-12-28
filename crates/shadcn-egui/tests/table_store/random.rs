@@ -3,6 +3,7 @@
 //! the screen is right.
 
 use crate::server::{Driver, Key, Rng, Server, Store, FRAME};
+use shadcn_egui::components::table::RowAnchor;
 use std::collections::BTreeMap;
 
 /// The simulated seconds with changes, and those until all is at rest.
@@ -13,6 +14,9 @@ struct Game {
     d: Driver,
     rng: Rng,
     by_key: bool,
+    /// From when on a row in view at the list's top has been blank, without a
+    /// failure or a lost answer that explains it.
+    blank_since: Option<f64>,
     tally: Tally,
 }
 
@@ -39,11 +43,14 @@ impl Game {
         network.most = [20, 50, usize::MAX, usize::MAX][rng.below(4) as usize];
         network.drops = [0.0, 0.02][rng.below(2) as usize];
         network.fails = [0.0, 0.05][rng.below(2) as usize];
+        // Not drawn, so that the other seeds stay as they are.
+        network.fails_gone = by_key && seed.is_multiple_of(4);
         server.knows_place = rng.chance(0.5);
         Self {
             d: Driver::new(Store::new().anchor_by_key(by_key), server),
             rng,
             by_key,
+            blank_since: None,
             tally: Tally::new(),
         }
     }
@@ -139,6 +146,10 @@ impl Game {
         let index = (before.top + first.1).round() as u64;
         let covered = d.answered.iter().any(|row| row.0 == index);
         let read = answered(row.0) && (!gone || covered);
+        let next_kept = || {
+            let next = before.rows.iter().find(|row| answered(row.0));
+            next.is_some_and(|&row| self.stays(row, rows).is_some())
+        };
         let by_index = !self.by_key || gone || before.top == 0.0 && d.focus.is_none();
         if by_index && !read {
             let end = (d.store.count().unwrap_or(0) as f64 - f64::from(d.screen)).max(0.0);
@@ -152,10 +163,14 @@ impl Game {
             if (d.top - same).abs() <= way + 1e-3 {
                 return "not in the answer, same index";
             }
-            let next = before.rows.iter().find(|row| answered(row.0));
-            if next.is_some_and(|&row| self.stays(row, rows).is_some()) {
+            if next_kept() {
                 return "not in the answer, next one kept";
             }
+        }
+        // Rule 8: the server failed for the key, then gave other rows at the
+        // place, so the row counts as gone.
+        if !read && d.server.failed_keys.contains(&row.0) && next_kept() {
+            return "key failed, next one kept";
         }
         panic!(
             "{row:?} left its place at {} s, top {} after {}",
@@ -178,6 +193,30 @@ impl Game {
             .filter_map(|i| d.store.get(i))
             .filter(|row| Some(*row.0) != d.focus);
         assert_eq!(far.count(), 0, "rows held far from the screen");
+        self.check_top();
+    }
+
+    /// Rule 9: a list that follows its top has no blank row in view for longer
+    /// than it takes to read it: the request under way, the pauses after it and
+    /// after a fast scroll, and the next request.
+    fn check_top(&mut self) {
+        let d = &self.d;
+        // Or the app wants to go elsewhere.
+        let goes = (d.server.log.last())
+            .is_some_and(|(_, last)| matches!(last.anchor, RowAnchor::Key { index: None, .. }));
+        let explained = goes || d.store.error().is_some() || d.server.last_is_lost();
+        let at_top = d.focus.is_none() && (d.top == 0.0 || d.glide.is_some());
+        let Some(row) = d.blank().filter(|_| at_top && !explained) else {
+            self.blank_since = None;
+            return;
+        };
+        let since = *self.blank_since.get_or_insert(d.now);
+        let most = 2.0 * d.server.network.delay.end + 0.25 + 0.15 + 3.0 * FRAME;
+        let (now, seconds) = (d.now, d.now - since);
+        assert!(
+            seconds <= most,
+            "row {row} blank at the top for {seconds} s, at {now} s"
+        );
     }
 
     /// Lets time pass, with frames only where there is something to do.
@@ -213,7 +252,12 @@ impl Game {
     }
 
     fn act(&mut self) {
-        match self.rng.below(20) {
+        let what = self.rng.below(20);
+        if what < 5 {
+            // The app begins anew.
+            self.blank_since = None;
+        }
+        match what {
             0 => {
                 let index = self.rng.below(self.d.server.rows.len() as u64);
                 self.d.store.scroll_to_index(index);
@@ -255,7 +299,20 @@ impl Game {
         {
             // Each lost answer costs half a minute, also one asked for before.
             let lost = 31.0 * (self.d.server.lost - lost + 2) as f64;
-            assert!(next - start < REST.max(lost), "no rest");
+            // The pauses for some keys that are gone, one after the other.
+            let gone = if self.d.server.network.fails_gone {
+                300.0
+            } else {
+                0.0
+            };
+            if next - start >= REST.max(lost).max(gone) {
+                // Rows that are gone are asked for again and again where the
+                // server fails for them.
+                assert!(self.d.server.network.fails_gone, "no rest");
+                assert_eq!(self.d.blank(), None, "blank at rest");
+                *self.tally.entry("no rest, key gone").or_default() += 1;
+                return;
+            }
             self.d.now = self.d.now.max(next);
             self.frame(0.0);
         }

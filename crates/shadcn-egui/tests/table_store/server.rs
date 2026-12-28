@@ -60,6 +60,8 @@ pub struct Network {
     pub fails: f64,
     /// Each request with this number fails with `Retry`; 0 for none.
     pub fails_each: usize,
+    /// Requests for a key that is gone fail with `Retry`, for good.
+    pub fails_gone: bool,
 }
 
 #[derive(Clone)]
@@ -81,6 +83,10 @@ pub struct Server {
     last_change: f64,
     /// The answers lost so far.
     pub lost: usize,
+    /// The keys that a request failed for.
+    pub failed_keys: Vec<Key>,
+    /// The number of the last request whose answer got lost.
+    last_lost: Option<usize>,
     next_key: Key,
 }
 
@@ -96,6 +102,7 @@ impl Server {
                 drops: 0.0,
                 fails: 0.0,
                 fails_each: 0,
+                fails_gone: false,
             },
             rng: Rng::new(1),
             log: Vec::new(),
@@ -103,6 +110,8 @@ impl Server {
             queue: Vec::new(),
             last_change: 0.0,
             lost: 0,
+            failed_keys: Vec::new(),
+            last_lost: None,
             next_key: rows,
         }
     }
@@ -124,17 +133,29 @@ impl Server {
         }
         if self.rng.chance(self.network.drops) {
             self.lost += 1;
+            self.last_lost = Some(self.log.len());
             return;
         }
+        let gone = matches!(&request.anchor, RowAnchor::Key { key, .. }
+            if self.network.fails_gone && !self.rows.iter().any(|row| row.0 == *key));
         let message = if self.rng.chance(self.network.fails)
+            || gone
             || (self.network.fails_each > 0
                 && self.log.len().is_multiple_of(self.network.fails_each))
         {
+            if let RowAnchor::Key { key, .. } = &request.anchor {
+                self.failed_keys.push(*key);
+            }
             Message::Failed(request.id, RowFailure::Retry("server down".into()))
         } else {
             Message::Answer(request.id, self.window(&request))
         };
         self.push(now, message);
+    }
+
+    /// Whether the answer to the last request got lost.
+    pub fn last_is_lost(&self) -> bool {
+        self.last_lost == Some(self.log.len())
     }
 
     /// The rows a request asks for, cut at the end.
@@ -476,6 +497,13 @@ impl Driver {
         (0..count)
             .filter(|&i| self.store.get(i).is_some())
             .collect()
+    }
+
+    /// The first row in view without contents.
+    pub fn blank(&self) -> Option<u64> {
+        let end = (self.top + f64::from(self.screen)).ceil() as u64;
+        let end = end.min(self.store.count().unwrap_or(end));
+        (self.top as u64..end).find(|&row| self.store.get(row).is_none())
     }
 
     /// Checks that each drawn row has contents, if not the newest.
