@@ -54,10 +54,13 @@ struct App {
     discard: bool,
     /// Rows hold a text field for this map, in place of a button.
     texts: Option<HashMap<Key, String>>,
+    /// Rows hold a label in place of a button.
+    plain: bool,
     /// Request the focus for the widget of this row.
     focus: Option<Key>,
     name: fn(Key) -> String,
     out: Option<egui::FullOutput>,
+    last: Seen,
     delay: Duration,
 }
 
@@ -75,9 +78,11 @@ impl App {
             server: Server::new(rows),
             discard: false,
             texts: None,
+            plain: false,
             focus: None,
             name: |key| format!("Row {key}"),
             out: None,
+            last: Seen::default(),
             delay: Duration::MAX,
         }
     }
@@ -129,7 +134,7 @@ impl App {
         let ctx = self.ctx.clone();
         let mut seen = Seen::default();
         let mut discard = std::mem::take(&mut self.discard);
-        let (room, name) = (self.room, self.name);
+        let (room, name, plain) = (self.room, self.name, self.plain);
         let (store, texts, focus) = (&mut self.store, &mut self.texts, self.focus.take());
         let out = ctx.run_ui(raw, |ui| {
             // The clicks of all passes count, of the rest the last one.
@@ -151,6 +156,11 @@ impl App {
                     let (index, key) = (contents.index, *contents.key);
                     let row = row.sense(Sense::click()).show(|r| {
                         r.text(name(key));
+                        if plain {
+                            r.cell(|ui| ui.label("Text"));
+                            r.text("Text");
+                            return;
+                        }
                         r.cell(|ui| {
                             let widget = match texts {
                                 Some(texts) => {
@@ -188,6 +198,7 @@ impl App {
         }
         self.delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         self.out = Some(common::no_textures(out));
+        self.last = seen.clone();
         seen
     }
 
@@ -206,6 +217,22 @@ impl App {
             self.delay,
             self.store.error()
         );
+    }
+
+    /// Frames only when the table asks for one or the server has a message,
+    /// until neither does.
+    fn sleep_until_quiet(&mut self) -> Seen {
+        for _ in 0..200 {
+            let wake = (self.delay < Duration::MAX).then_some(self.time + self.delay.as_secs_f64());
+            let next = [wake, self.server.next_message()];
+            let Some(at) = next.into_iter().flatten().min_by(f64::total_cmp) else {
+                return self.last.clone();
+            };
+            self.time = at.max(self.time + FRAME);
+            self.receive();
+            self.show(vec![]);
+        }
+        panic!("no rest, {:?}", self.store.error());
     }
 
     fn requests(&self) -> usize {
@@ -372,9 +399,11 @@ fn pulse_stops_after_final() {
     // cubic-bezier(0.4, 0, 0.6, 1): at 1/4 of its time 0.129 of the way.
     assert!((i32::from(way[14]) - 239).abs() <= 2, "{way:?}");
     assert_eq!(app.delay, Duration::ZERO);
+    assert!(app.table_node().is_busy());
     let id = app.server.log[0].1.id;
     app.store.fail(id, RowFailure::Final("gone".into()));
     app.frame(vec![]);
+    assert!(!app.table_node().is_busy(), "nothing loads");
     assert_eq!(pulse(&mut app, 5), [255; 5]);
     assert_eq!(app.delay, Duration::MAX);
     assert_eq!(app.requests(), 1);
@@ -475,6 +504,36 @@ fn a_deleted_row_keeps_the_focus_and_its_text() {
     app.frame(vec![Event::Text("c".into())]);
     assert_eq!(app.texts.as_ref().expect("texts")[&304], "abc");
     assert_eq!(app.rest().place(), 300.0);
+}
+
+/// Nobody sees a deleted row again at its old place.
+#[test]
+fn a_deleted_row_with_the_focus_does_not_come_back() {
+    let mut app = App::at(5000, 300);
+    app.focus = Some(304);
+    app.frame(vec![]);
+    app.server.delete(app.time, 304..305);
+    app.rest();
+    app.store.scroll_to_index(3000);
+    assert_eq!(app.rest().focused, Some(304));
+    app.server.network.delay = 0.5..0.5;
+    app.store.scroll_to_index(300);
+    for _ in 0..60 {
+        let seen = app.frame(vec![]);
+        assert_eq!(seen.focused, Some(304));
+        assert!(seen.top_of(304) >= HEADER + VIEW - 0.05, "{:?}", seen.rows);
+    }
+    assert_eq!(app.rest().place(), 300.0);
+}
+
+#[test]
+fn a_slow_scroll_shows_no_placeholder() {
+    let mut app = App::at(5000, 500);
+    for frame in 0..600 {
+        app.frame(wheel(-10.0));
+        assert!(app.bars().is_empty(), "frame {frame}");
+    }
+    assert!(app.rest().place() > 600.0);
 }
 
 #[test]
@@ -689,6 +748,42 @@ fn a_column_of_widgets_stands_still_over_a_reset() {
     assert!(app.rest().second < before.second - 50.0);
 }
 
+/// All rows of a short list are new after a reset, so none beside the view was
+/// measured before.
+#[test]
+fn a_reset_to_a_short_list_moves_each_column_once() {
+    let mut app = App::new(1000);
+    app.texts = Some(HashMap::new());
+    app.name = |key| format!("A long name for row {key}");
+    app.rest();
+    let before = app.rest();
+    app.name = |key| format!("{key}");
+    app.server.rows.truncate(3);
+    app.store.reset();
+    let mut ways = vec![before.third];
+    for _ in 0..60 {
+        ways.push(app.frame(vec![]).third);
+    }
+    ways.dedup();
+    assert_eq!(ways.len(), 2, "{ways:?}");
+    assert!(ways[1] < ways[0] - 50.0, "{ways:?}");
+}
+
+/// What a cell with a label needs is known only after its first frame. The
+/// table asks for the next one, as a label does not.
+#[test]
+fn widths_after_a_reset_need_no_input() {
+    let mut app = App::new(1000).still();
+    app.plain = true;
+    app.name = |key| format!("A long name for row {key}");
+    let wide = app.rest().second;
+    app.name = |key| format!("{key}");
+    app.store.reset();
+    app.frame(vec![]);
+    let narrow = app.sleep_until_quiet().second;
+    assert!(narrow < wide - 50.0, "{narrow} {wide}");
+}
+
 #[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "call RemoteRows::scroll_to_index")]
@@ -820,6 +915,7 @@ fn a_duplicate_key_shows_a_still_placeholder() {
     assert!(!seen.rows.iter().any(|row| row.0 == 3));
     app.frame(vec![]);
     assert_eq!(app.delay, Duration::MAX);
+    assert!(!app.table_node().is_busy(), "nothing loads");
 }
 
 /// For a moment a row shows at its old and its new place.
@@ -855,6 +951,57 @@ fn a_key_that_shows_twice_has_two_ids() {
     assert_eq!(twice, 2, "{:?}", seen.rows);
     let ids: std::collections::HashSet<_> = seen.ids.iter().collect();
     assert_eq!(ids.len(), seen.rows.len());
+}
+
+/// The user clicks into a row that went up while it shows at its old and its
+/// new place. (One that went down does not: an answer has the first row in
+/// view, and so both places.)
+#[test]
+fn the_focus_stays_with_a_row_that_shows_twice() {
+    for copy in [0, 1] {
+        let mut app = App::at(1000, 300);
+        app.texts = Some(HashMap::new());
+        app.rest();
+        app.server.network.delay = 100.0..100.0;
+        let list = app.server.log[0].1.list;
+        let row = app.server.rows.remove(305);
+        app.server.rows.insert(302, row);
+        let change = RowChange {
+            count: 1000,
+            stale_from: Some(300),
+            rows: vec![],
+        };
+        app.store.changed(list, change);
+        let requests = app.requests();
+        while app.requests() == requests {
+            app.frame(vec![]);
+        }
+        // An answer that ends before the old place.
+        let window = RowWindow {
+            count: 1000,
+            first: 300,
+            anchor: Some(300),
+            rows: app.server.rows[300..303].to_vec(),
+        };
+        app.server.network.delay = 0.3..0.3;
+        app.store.answer(app.server.log[requests].1.id, window);
+        let seen = app.frame(vec![]);
+        let places = seen.rows.iter().filter(|row| row.1 == 305);
+        let places: Vec<_> = places.map(|row| row.2.center().y).collect();
+        assert_eq!(places.len(), 2, "{:?}", seen.rows);
+        let field = pos2(seen.second + 30.0, places[copy]);
+        app.frame(button(field, true));
+        app.frame(button(field, false));
+        app.frame(vec![Event::Text("ab".into())]);
+        for _ in 0..90 {
+            let seen = app.frame(vec![]);
+            assert_eq!(seen.focused, Some(305), "copy {copy}");
+        }
+        app.frame(vec![Event::Text("c".into())]);
+        assert_eq!(app.texts.as_ref().expect("texts")[&305], "abc");
+        let seen = app.frame(vec![]);
+        assert_eq!(seen.rows.iter().filter(|row| row.1 == 305).count(), 1);
+    }
 }
 
 /// A list of 8 rows of which `there` have arrived.

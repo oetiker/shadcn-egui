@@ -453,11 +453,15 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
     at the top.
 11. **Row identity.** The ids of the widgets in a row come from its key, never from
     its index: the focus stays with the record when rows move. The focused row
-    keeps its data until the focus leaves it.
+    keeps its data until the focus leaves it. Once an answer shows that it is not at
+    its last known index, it is drawn after the last row, never at that index. A row
+    that shows at its old place too keeps the focus in either.
 12. **Missing rows** show as placeholders: a bar per cell in the look of upstream's
     Skeleton (`cn-skeleton` recipe) with its pulse, which stands still under reduced
-    motion and while no request is due (after `Final` or `closed`). A public Skeleton component is not part of this work. The row
-    closure runs only for rows that are there.
+    motion and while no request is due (after `Final` or `closed`). The table is busy
+    for assistive technology only while a request is under way or due. A public
+    Skeleton component is not part of this work. The row closure runs only for rows
+    that are there.
 13. **Before the first answer** the count is unknown: the body shows placeholders
     for the height it has, and no vertical bar.
 14. An empty list (`count() == Some(0)`) shows what the app draws, for example one

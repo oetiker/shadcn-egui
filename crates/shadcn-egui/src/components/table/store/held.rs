@@ -77,6 +77,9 @@ pub(super) struct Held<T, K> {
     /// The key of the row that has the focus.
     focus: Option<K>,
     focused: Option<Focused<T, K>>,
+    /// That row is not at the last index known: an answer had another there, or
+    /// the list ends before it.
+    focus_lost: bool,
 }
 
 impl<T, K: Clone + Eq + Hash> Held<T, K> {
@@ -87,6 +90,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
             rows: HashMap::new(),
             focus: None,
             focused: None,
+            focus_lost: false,
         }
     }
 
@@ -166,7 +170,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         if let Some(Slot::Row { key, .. }) = self.slot(index) {
             return self.rows.get(key).map(|known| (key, &known.row));
         }
-        let focused = self.focused.as_ref().filter(|f| f.index == index);
+        let focused = (self.focused.as_ref()).filter(|f| f.index == index && !self.focus_lost);
         focused.map(|f| (&f.key, &f.row))
     }
 
@@ -174,6 +178,13 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     pub(super) fn place(&self, key: &K) -> Option<u64> {
         let at = self.rows.get(key)?.at;
         matches!(self.slot(at)?, Slot::Row { key: own, .. } if own == key).then_some(at)
+    }
+
+    /// Whether `index` is an old place of a row that is at its newest one too,
+    /// and whether the row has more than one place.
+    pub(super) fn places(&self, index: u64, key: &K) -> (bool, bool) {
+        let old = self.place(key).is_some_and(|newest| newest != index);
+        (old, self.rows.get(key).is_some_and(|known| known.slots > 1))
     }
 
     /// The row that has the focus: its index, or its last known one when it is
@@ -202,6 +213,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         {
             self.focused = None;
         }
+        self.focus_lost &= self.focus == key;
         self.focus = key;
     }
 
@@ -255,6 +267,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     pub(super) fn end_at(&mut self, count: u64) {
         self.cut(count);
         if let Some(focused) = &mut self.focused {
+            self.focus_lost |= focused.index >= count;
             focused.index = focused.index.min(count.saturating_sub(1));
         }
     }
@@ -289,6 +302,13 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         wanted: Range<u64>,
         drawn: Range<u64>,
     ) -> Stored {
+        if let Some((at, key, _)) = self.focused_row() {
+            let there = rows.iter().any(|row| row.0 == *key);
+            let answer = first..first.saturating_add(rows.len() as u64);
+            if there || answer.contains(&at) {
+                self.focus_lost = !there;
+            }
+        }
         self.trim(wanted.clone());
         let new = clip(new, wanted);
         let held = self.range();
@@ -378,6 +398,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         if self.focused.as_ref().is_some_and(|f| f.key == key) {
             self.focused = None;
         }
+        self.focus_lost &= self.focus.as_ref() != Some(&key);
         let slots = self.rows.get(&key).map_or(0, |known| known.slots) + 1;
         let known = Known {
             row,

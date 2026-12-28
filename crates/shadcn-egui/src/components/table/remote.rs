@@ -77,6 +77,9 @@ impl TableUi<'_> {
     ///             t.row().show(|r| r.cell_span(2, |ui| ui.label("No results.")));
     ///         }
     ///     });
+    /// if let Some(why) = invoices.error() {
+    ///     ui.label(why);
+    /// }
     /// for request in invoices.take_requests() {
     ///     // Send it to the server.
     /// #   let _ = request;
@@ -93,7 +96,8 @@ impl TableUi<'_> {
     /// A row in view keeps its place when others come or go above it, and the
     /// focus stays with its row, also out of view. A row that has the focus and is
     /// deleted from the list is drawn out of view with its last contents until
-    /// the focus leaves it. New rows at the top of the list glide into view as
+    /// the focus leaves it. When the row after the focused one is not loaded, Tab
+    /// goes on after the table. New rows at the top of the list glide into view as
     /// with [`TableUi::rows_by_key`]; [`RemoteRows::new_above`] counts those the
     /// user does not see. Use the `scroll_to_*` methods of the store in place of
     /// [`Table::scroll_to_row`](super::Table::scroll_to_row), which fails a
@@ -104,8 +108,15 @@ impl TableUi<'_> {
     /// (`style.animation_time == 0`), and assistive technology hears that the
     /// table is busy. Before the first answer they fill the body, and there is
     /// no scroll bar. A placeholder has no say in the width of an
-    /// automatic column. After [`RemoteRows::reset`] the columns keep their widths
-    /// until new rows are there, and are then measured again.
+    /// automatic column.
+    ///
+    /// The table does not say why rows are missing: when the bars stand still
+    /// after [`RowFailure::Final`](super::RowFailure::Final), only
+    /// [`RemoteRows::error`] tells the user, so show it. With
+    /// [`RemoteRows::is_loading`] the app can show that the store tries again.
+    ///
+    /// After [`RemoteRows::reset`] the columns keep their widths until new rows
+    /// are there, and are then measured again.
     pub fn remote_rows<T, K, R>(
         &mut self,
         rows: &mut RemoteRows<T, K>,
@@ -126,12 +137,25 @@ impl TableUi<'_> {
         let bars = opacity.filter(|_| frame.waiting).unwrap_or(1.0); // behaviour-ok: opaque
 
         let table = self.table.id;
-        let row_id = |key: &K| table.with(egui::util::hash(key));
         let store = &*rows;
-        let id_at = |index: u64| store.get(index).map(|(key, _)| row_id(key));
+        let had_focus = self.table.prev.body.focus_row;
+        // For a moment a row shows at its old place too, with other ids. One that
+        // got the focus there keeps those when only the new place is left.
+        let row_id = |index: u64, key: &K| {
+            let id = table.with(egui::util::hash(key));
+            let other = id.with("old place");
+            let (old, twice) = store.places(index, key);
+            let keeps = !twice && had_focus.is_some_and(|row| row.0 == other);
+            if old || keeps {
+                other
+            } else {
+                id
+            }
+        };
+        let id_at = |index: u64| store.get(index).map(|(key, _)| row_id(index, key));
         let focused = store.focused_row();
-        let focus_row = self.table.prev.body.focus_row.and_then(|(id, old)| {
-            let known = focused.filter(|(_, key, _)| row_id(key) == id);
+        let focus_row = had_focus.and_then(|(id, old)| {
+            let known = focused.filter(|(at, key, _)| row_id(*at, key) == id);
             let guess = old.saturating_add_signed(frame.shift);
             let mut places = [Some(guess), known.map(|row| row.0)].into_iter().flatten();
             let place = places.find(|&index| id_at(index) == Some(id));
@@ -149,7 +173,7 @@ impl TableUi<'_> {
             reset: frame.reset,
         };
         let key = |index: u64| match apart(index) {
-            Some((_, key, _)) => row_id(key),
+            Some((at, key, _)) => row_id(at, key),
             None => id_at(index).unwrap_or_else(|| table.with(("placeholder", index))),
         };
         let shown = show_body(self, body, key, |row, index| {
@@ -180,7 +204,8 @@ impl TableUi<'_> {
         };
         let wake = rows.end_frame(now, shown);
         // Asked again: the pass may have brought blank rows into view.
-        if self.table.window.placeholders && opacity.is_some() && rows.is_loading() {
+        self.table.window.placeholders &= rows.is_loading();
+        if self.table.window.placeholders && opacity.is_some() {
             ctx.request_repaint();
         }
         if let Some(seconds) = wake {

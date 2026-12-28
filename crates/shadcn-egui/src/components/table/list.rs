@@ -84,7 +84,7 @@ pub(super) struct Window {
     pub(super) moving: bool,
     /// The number of rows is not known yet, and `count` those in view.
     pub(super) endless: bool,
-    /// Placeholders are in view.
+    /// Placeholders are in view whose rows are still to come.
     pub(super) placeholders: bool,
     /// The widths are from before a reset ([`Stand::old_widths`]).
     pub(super) old_widths: bool,

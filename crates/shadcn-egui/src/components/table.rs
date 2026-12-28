@@ -797,8 +797,8 @@ impl TableUi<'_> {
     }
 
     /// The next row of the body: `t.row().show(|r| ..)`. In a table with
-    /// [`TableUi::rows`] or [`TableUi::remote_rows`] it may only stand in for an empty list («No
-    /// results.»).
+    /// [`TableUi::rows`] or [`TableUi::remote_rows`] it may only stand in for
+    /// an empty list («No results.»).
     pub fn row(&mut self) -> TableRow<'_> {
         debug_assert!(self.table.window.count == 0, "{}", list::MIXED);
         self.row_of(Part::Body)

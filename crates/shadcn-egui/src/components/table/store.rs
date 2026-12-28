@@ -552,6 +552,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         }
     }
 
+    /// See [`Held::places`].
+    pub(super) fn places(&self, index: u64, key: &K) -> (bool, bool) {
+        self.held.places(index, key)
+    }
+
     /// The row that has the focus, kept until the focus leaves it: its index, its
     /// key and its contents. Where nobody knows its place, the index is the last
     /// one known, and [`get`](Self::get) can give another row there.
