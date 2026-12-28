@@ -11,7 +11,7 @@
 //! list of wishes that could go out of date.
 //!
 //! The submodules: `messages` has the types that go to and from the server;
-//! `held` the rows; `news` what the server tells unasked, and what of it is
+//! `ask` what to ask for; `held` the rows; `news` what the server tells unasked, and what of it is
 //! newer than the answer under way; `place` the first row in view, which keeps
 //! its place on the screen when its index changes, and the glide at the top.
 //!
@@ -43,11 +43,13 @@
 //! and blank ones may wait for their timer. Else rows that never come would
 //! keep the others old for ever.
 
+mod ask;
 mod held;
 mod messages;
 mod news;
 mod place;
 
+use ask::{Ask, Limit, Target};
 use held::Held;
 pub use messages::{
     ListId, RequestId, RequestKind, RowAnchor, RowChange, RowFailure, RowRequest, RowWindow,
@@ -132,41 +134,6 @@ struct Due {
     reset: bool,
 }
 
-/// What a request is for.
-#[derive(Clone, Debug)]
-enum Target<K> {
-    /// Rows at their indices.
-    Rows,
-    /// A row the app wants to go to.
-    Goal(K),
-    /// The first row in view, which may have another index by now, and so many
-    /// rows before it: there can be more of them than its old index says.
-    Place { key: K, before: u64 },
-}
-
-/// Rows to ask for.
-#[derive(Clone, Debug)]
-struct Ask<K> {
-    /// For a goal, as many rows from 0 on: their place is not known.
-    rows: Range<u64>,
-    /// The row of `rows` to name in the request.
-    anchor: u64,
-    target: Target<K>,
-    /// The rows are there, but may have changed: it can wait.
-    again: bool,
-}
-
-impl<K> Ask<K> {
-    fn blank(rows: Range<u64>, anchor: u64) -> Self {
-        Self {
-            rows,
-            anchor,
-            target: Target::Rows,
-            again: false,
-        }
-    }
-}
-
 /// What the store does next.
 #[derive(Clone, Debug)]
 enum Turn<K> {
@@ -196,23 +163,6 @@ struct Run {
     excuses: u8,
     /// The rows loaded after the last answer.
     loaded: usize,
-}
-
-/// The most rows the server seems to send, from an answer cut short.
-///
-/// One such answer says little, so the first request that heeds it is
-/// followed by one that does not. Each time the same number comes again,
-/// twice as many heed it; a longer answer ends it.
-#[derive(Clone, Debug)]
-struct Limit {
-    rows: u64,
-    trust: u32,
-    /// The requests that heed it before the next that does not.
-    left: u32,
-}
-
-impl Limit {
-    const MOST_TRUST: u32 = 64;
 }
 
 /// The place of the view, to take its speed from.
@@ -744,177 +694,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     }
 }
 
-/// What to ask for, and what an answer is worth.
+/// What an answer is worth.
 impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
-    /// The rows to load on each side.
-    fn page(&self) -> u64 {
-        (self.page_size as u64).max(self.screen()).max(1)
-    }
-
-    /// The rows on the screen, a part of one as a whole.
-    fn screen(&self) -> u64 {
-        self.view.screen_rows.ceil() as u64
-    }
-
-    /// The drawn rows that are in the list.
-    fn drawn(&self) -> Range<u64> {
-        clip(self.view.drawn.clone(), 0..self.count.unwrap_or(u64::MAX))
-    }
-
-    /// The rows worth holding.
-    fn wanted(&self) -> Range<u64> {
-        clip(self.worth(self.drawn()), 0..self.count.unwrap_or(u64::MAX))
-    }
-
-    /// `drawn` and a page on each side, as if the list had no end.
-    fn worth(&self, drawn: Range<u64>) -> Range<u64> {
-        let page = self.page();
-        drawn.start.saturating_sub(page)..drawn.end.saturating_add(page)
-    }
-
-    /// The rows to read when those in view may have moved. The list may be longer
-    /// than its last count.
-    fn around(&self) -> Range<u64> {
-        self.worth(self.drawn())
-    }
-
-    /// The next rows to ask for: those the app wants to go to, then the first
-    /// that are blank on the screen, then those to read again on the screen,
-    /// then those beyond the nearer end of the held range, then those to read
-    /// again there. Blank rows that failed to come go after all of the screen.
-    fn need(&self) -> Option<Ask<K>> {
-        let page = self.page();
-        if let Some(Goal::Key(key)) = &self.goal {
-            return Some(Ask {
-                rows: 0..self.screen().saturating_add(1).saturating_add(page),
-                anchor: 0,
-                target: Target::Goal(key.clone()),
-                again: false,
-            });
-        }
-        let place = self.place_ask();
-        if self.list.is_none() {
-            if place.is_some() {
-                return place;
-            }
-            // The count is not known, or that of an older list.
-            let Range { start, end } = self.view.drawn;
-            let first = self.view.first.clamp(start, end);
-            let end = end.max(first.saturating_add(1)).saturating_add(page);
-            // `first` can be the last index there is.
-            return Some(Ask::blank(start..end, first.min(end - 1)));
-        }
-        let blank = self.blank();
-        // The place of the view comes before all, unless that fails.
-        let place_first = place.is_some() && self.failures == 0;
-        let old = place.or_else(|| self.old_on_screen());
-        let on_screen = |ask: &Ask<K>| overlap(&ask.rows, &self.drawn());
-        if place_first || self.blank_failed || !blank.as_ref().is_some_and(on_screen) {
-            return old.or(blank).or_else(|| self.old_near_screen());
-        }
-        blank
-    }
-
-    /// Up to a row that needs no reading, from `from` on.
-    fn until_loaded(&self, from: u64) -> Range<u64> {
-        let end = self.wanted().end;
-        from..self.held.first_loaded(from..end).unwrap_or(end)
-    }
-
-    /// The start of the last of `rows`, as many as the server sends: it cuts at
-    /// the end, and that would leave a gap to the rows that are there.
-    fn heeding_limit(&self, rows: &Range<u64>) -> u64 {
-        let limit = self.limit.as_ref().filter(|limit| limit.left > 0);
-        let most = limit.map_or(u64::MAX, |limit| limit.rows);
-        rows.start.max(rows.end.saturating_sub(most))
-    }
-
-    /// All rows are to be read again, or the first one in view has to be found
-    /// again above or below its place, and one answer may have them all. That
-    /// also shows whether a key is there twice.
-    fn all_at_once(&self) -> bool {
-        self.limit.is_none() && (self.held.all_stale() || self.first_is_stale())
-    }
-
-    /// The blank rows to ask for: the first on the screen, else those beyond
-    /// the nearer end of the held range.
-    fn blank(&self) -> Option<Ask<K>> {
-        let (drawn, wanted) = (self.drawn(), self.wanted());
-        let held = self.held.range();
-        let row = if held.contains(&drawn.start) {
-            held.end
-        } else {
-            drawn.start
-        };
-        if drawn.contains(&row) {
-            if self.all_at_once() {
-                return Some(Ask::blank(self.around(), row));
-            }
-            // From the first blank row on, so that an answer cut short fills
-            // the screen first. But a gap above held rows on the screen has to
-            // be closed from below.
-            let gap = row < held.start && held.start < drawn.end;
-            let start = if gap {
-                self.heeding_limit(&(row..held.start))
-            } else {
-                row
-            };
-            return Some(Ask::blank(start..self.until_loaded(row).end, start));
-        }
-        if held.is_empty() {
-            return None;
-        }
-        let before = held.start.checked_sub(1).filter(|&row| row >= wanted.start);
-        let after = Some(held.end).filter(|&row| row < wanted.end);
-        self.nearer(before, after)
-    }
-
-    /// The rows to read again on the screen.
-    fn old_on_screen(&self) -> Option<Ask<K>> {
-        let row = self.held.first_stale(self.drawn())?;
-        Some(self.again(Ask::blank(self.until_loaded(row), row)))
-    }
-
-    /// The rows to read again near the screen.
-    fn old_near_screen(&self) -> Option<Ask<K>> {
-        let (drawn, wanted) = (self.drawn(), self.wanted());
-        let before = self.held.last_stale(wanted.start..drawn.start);
-        let after = self.held.first_stale(drawn.end..wanted.end);
-        self.nearer(before, after).map(|ask| self.again(ask))
-    }
-
-    fn again(&self, ask: Ask<K>) -> Ask<K> {
-        let all = self.all_at_once().then(|| self.around());
-        Ask {
-            rows: all.unwrap_or(ask.rows),
-            again: true,
-            ..ask
-        }
-    }
-
-    /// Rows next to the screen, if fewer than a quarter of a page are between:
-    /// those of the nearer side.
-    fn nearer(&self, before: Option<u64>, after: Option<u64>) -> Option<Ask<K>> {
-        let drawn = self.drawn();
-        let page = self.page();
-        let few = |rows: &u64| rows.saturating_mul(4) < page;
-        let above = before
-            .map(|row| drawn.start.saturating_sub(row + 1))
-            .filter(few);
-        let below = after.map(|row| row.saturating_sub(drawn.end)).filter(few);
-        match (above, below) {
-            (Some(above), below) if below.is_none_or(|below| above < below) => {
-                let row = before?;
-                let start = self.wanted().start;
-                let far = self.held.last_loaded(start..row);
-                let rows = far.map_or(start, |row| row + 1)..row + 1;
-                Some(Ask::blank(self.heeding_limit(&rows)..rows.end, row))
-            }
-            (_, Some(_)) => after.map(|row| Ask::blank(self.until_loaded(row), row)),
-            _ => None,
-        }
-    }
-
     /// Stores the answer to `ask`. Whether it was of use.
     fn take(&mut self, kind: RequestKind, ask: Ask<K>, window: RowWindow<T, K>) -> bool {
         let took = self.take_rows(kind, ask, window);
@@ -994,26 +775,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         true
     }
 
-    /// Notes how many rows the server sent, and whether it had more of those
-    /// asked for.
-    fn learn_limit(&mut self, sent: u64, cut: bool) {
-        match &mut self.limit {
-            Some(limit) if cut && sent == limit.rows => {
-                limit.trust = (limit.trust * 2).min(Limit::MOST_TRUST);
-                limit.left = limit.trust;
-            }
-            limit if cut => {
-                *limit = Some(Limit {
-                    rows: sent,
-                    trust: 1,
-                    left: 1,
-                });
-            }
-            Some(limit) if sent <= limit.rows => limit.left = limit.left.saturating_sub(1),
-            limit => *limit = None,
-        }
-    }
-
     /// Whether the store asks on at once after an answer that it took, or
     /// pauses. The module's docs say why this ends.
     fn judge(&mut self, complete: bool, ask: &Ask<K>, useful: bool, list_changed: bool) {
@@ -1070,82 +831,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.outbox = None;
         self.error = Some(why);
         self.turn = Turn::Stopped;
-    }
-}
-
-/// The place of the view.
-impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
-    fn go(&mut self, goal: Goal<K>) {
-        self.key_not_found = false;
-        self.goal = Some(goal);
-        self.run = None;
-        self.reach_goal();
-    }
-
-    /// Goes to the goal, if its index and the count are known.
-    fn reach_goal(&mut self) {
-        let Some(count) = self.count else { return };
-        let index = match &self.goal {
-            Some(Goal::Index(index)) => *index,
-            Some(Goal::Last) => u64::MAX,
-            Some(Goal::Key(_)) | None => return,
-        };
-        self.goal = None;
-        if count > 0 {
-            self.jump(index.min(count - 1));
-        }
-    }
-
-    /// Tells the table to go to a row, and reckons with it from now on.
-    fn jump(&mut self, index: u64) {
-        self.due.scroll_to = Some(index);
-        self.due.glide_rows = 0;
-        self.glide = None;
-        self.above = self.above.min(index);
-        self.sample = None;
-        self.view_at(index);
-        self.keep_in_list(false);
-        self.run = None;
-    }
-
-    /// Takes the view to begin at `first`, as the table will show it.
-    fn view_at(&mut self, first: u64) {
-        let end = first.saturating_add(self.screen()).saturating_add(1);
-        self.view.first = first;
-        self.view.offset = 0.0;
-        self.view.drawn = first.saturating_sub(1)..end;
-    }
-
-    /// Whether a list of `count` rows reaches to the end of the view.
-    fn fits(&self, count: u64) -> bool {
-        // Only by a whole row: the table's place at the end may differ from
-        // this one by a rounding.
-        self.view.first <= count.saturating_sub(self.view.screen_rows.floor() as u64)
-    }
-
-    /// Moves the view up when the list ends above its lower edge, as the
-    /// table does. `with_rows`: nobody knows where the rows in view are now, so
-    /// they stay on the screen until they are read again.
-    fn keep_in_list(&mut self, with_rows: bool) {
-        let Some(count) = self.count else { return };
-        if !self.fits(count) {
-            let first = count.saturating_sub(self.screen());
-            if with_rows {
-                self.shift_by(diff(first, self.view.first));
-            } else {
-                self.view_at(first);
-            }
-            self.sample = None;
-        }
-    }
-
-    /// Takes a new count. `with_rows`: see [`Self::keep_in_list`].
-    fn set_count(&mut self, count: u64, with_rows: bool) {
-        self.count = Some(count);
-        self.reach_goal();
-        self.keep_in_list(with_rows && self.due.scroll_to.is_none());
-        self.held.end_at(count);
-        self.held.trim(self.wanted());
     }
 }
 

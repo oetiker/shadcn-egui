@@ -1,5 +1,6 @@
-//! The place of the first visible row: it stays where it is on the screen when
-//! its index changes, and new rows at the list's top glide into view.
+//! The place of the view: its first row stays where it is on the screen when
+//! its index changes, new rows at the list's top glide into view, and the app can
+//! send it elsewhere.
 
 use super::{reached, to_usize, Ask, Goal, RemoteRows, RowWindow, Target, EXCUSES};
 use crate::components::table::list::GLIDE;
@@ -32,7 +33,86 @@ pub(super) fn diff(a: u64, b: u64) -> i64 {
     }
 }
 
+/// Whether `window` has the row at `index`.
+fn covers<T, K>(window: &RowWindow<T, K>, index: u64) -> bool {
+    let past = window.first.saturating_add(window.rows.len() as u64);
+    (window.first..past.min(window.count)).contains(&index)
+}
+
 impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
+    pub(super) fn go(&mut self, goal: Goal<K>) {
+        self.key_not_found = false;
+        self.goal = Some(goal);
+        self.run = None;
+        self.reach_goal();
+    }
+
+    /// Goes to the goal, if its index and the count are known.
+    fn reach_goal(&mut self) {
+        let Some(count) = self.count else { return };
+        let index = match &self.goal {
+            Some(Goal::Index(index)) => *index,
+            Some(Goal::Last) => u64::MAX,
+            Some(Goal::Key(_)) | None => return,
+        };
+        self.goal = None;
+        if count > 0 {
+            self.jump(index.min(count - 1));
+        }
+    }
+
+    /// Tells the table to go to a row, and reckons with it from now on.
+    pub(super) fn jump(&mut self, index: u64) {
+        self.due.scroll_to = Some(index);
+        self.due.glide_rows = 0;
+        self.glide = None;
+        self.above = self.above.min(index);
+        self.sample = None;
+        self.view_at(index);
+        self.keep_in_list(false);
+        self.run = None;
+    }
+
+    /// Takes the view to begin at `first`, as the table will show it.
+    pub(super) fn view_at(&mut self, first: u64) {
+        let end = first.saturating_add(self.screen()).saturating_add(1);
+        self.view.first = first;
+        self.view.offset = 0.0;
+        self.view.drawn = first.saturating_sub(1)..end;
+    }
+
+    /// Whether a list of `count` rows reaches to the end of the view.
+    fn fits(&self, count: u64) -> bool {
+        // Only by a whole row: the table's place at the end may differ from
+        // this one by a rounding.
+        self.view.first <= count.saturating_sub(self.view.screen_rows.floor() as u64)
+    }
+
+    /// Moves the view up when the list ends above its lower edge, as the
+    /// table does. `with_rows`: nobody knows where the rows in view are now, so
+    /// they stay on the screen until they are read again.
+    fn keep_in_list(&mut self, with_rows: bool) {
+        let Some(count) = self.count else { return };
+        if !self.fits(count) {
+            let first = count.saturating_sub(self.screen());
+            if with_rows {
+                self.shift_by(diff(first, self.view.first));
+            } else {
+                self.view_at(first);
+            }
+            self.sample = None;
+        }
+    }
+
+    /// Takes a new count. `with_rows`: see [`Self::keep_in_list`].
+    pub(super) fn set_count(&mut self, count: u64, with_rows: bool) {
+        self.count = Some(count);
+        self.reach_goal();
+        self.keep_in_list(with_rows && self.due.scroll_to.is_none());
+        self.held.end_at(count);
+        self.held.trim(self.wanted());
+    }
+
     /// Whether the new rows at the top glide into view, or will in the next
     /// pass.
     pub(super) fn glides(&self) -> bool {
@@ -109,11 +189,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         for (index, key, _) in self.in_view().filter(|&(index, ..)| index >= first) {
             in_view.entry(key).or_insert(index);
         }
-        let sent = window.rows.len() as u64;
-        let covers = |index: u64| {
-            let past = window.first.saturating_add(sent);
-            (window.first..past.min(window.count)).contains(&index)
-        };
         let nearest = (window.first..window.count)
             .zip(&window.rows)
             .filter_map(|(new, (key, _))| Some((*in_view.get(key)?, new)))
@@ -123,43 +198,79 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             Some((index, new)) => Some(diff(new, index)),
             None => None,
         };
-        let ends_above = !self.fits(window.count);
-        // The view is about to go to the row that the app wants.
-        let goes = window.anchor.is_some()
-            && matches!((&ask.target, &self.goal), (Target::Goal(key), Some(Goal::Key(goal))) if key == goal);
-        match (&ask.target, landmark) {
-            // The user has moved the view on: other rows are to stay now.
-            (Target::Place { key, .. }, Some((_, now))) if key != now => Found::Elsewhere,
-            (Target::Place { .. }, Some(_)) => match (next, window.anchor) {
-                // The answer is cut short before the row.
-                (_, Some(at)) if at != ask.anchor && !covers(at) => {
-                    Found::Moved(diff(at, ask.anchor))
-                }
-                // The same, or it is gone: the next answer begins at the row.
-                (_, Some(at)) if at < window.count && sent > 0 && !covers(at) => Found::Elsewhere,
-                // It is gone, and one of the next takes over.
-                (Some(by), _) => Found::Moved(by),
-                // Else the row now in its place.
-                (None, Some(at)) => Found::Moved(diff(at, ask.anchor)),
-                (None, None) => Found::Gone,
-            },
+        match landmark {
+            Some(landmark) => self.find_by_key(ask, window, landmark, next),
+            None => self.find_by_index(window, first, next, old),
+        }
+    }
+
+    /// Where the rows in view are, when the answer does not have `landmark`,
+    /// which the server can find by its key. `next`: the way of the first one
+    /// after it that the answer has.
+    fn find_by_key(
+        &self,
+        ask: &Ask<K>,
+        window: &RowWindow<T, K>,
+        (first, now): (u64, &K),
+        next: Option<i64>,
+    ) -> Found {
+        let Target::Place { key, .. } = &ask.target else {
+            // The view is about to go to the row that the app wants.
+            let goes = window.anchor.is_some()
+                && matches!((&ask.target, &self.goal), (Target::Goal(key), Some(Goal::Key(goal))) if key == goal);
             // Its count would move the view, or its rows are in their place.
-            (_, Some(_)) if !goes && (ends_above || covers(first)) => Found::Elsewhere,
-            (_, Some(_)) => Found::Unknown,
-            // The server cannot say where the first one is. The next one tells
-            // it where the first one may have moved too.
-            (_, None) => match next {
-                Some(by) if covers(first) => Found::Moved(by),
-                // Else it may still be where it was, before or after the
-                // answer, and other rows came or went between the two.
-                Some(by)
-                    if (old || self.first_is_stale())
-                        && (window.first == 0 || first >= window.count) =>
-                {
-                    Found::Moved(by)
-                }
-                _ => Found::Unknown,
-            },
+            let moves = !self.fits(window.count) || covers(window, first);
+            return if moves && !goes {
+                Found::Elsewhere
+            } else {
+                Found::Unknown
+            };
+        };
+        if key != now {
+            // The user has moved the view on: other rows are to stay now.
+            return Found::Elsewhere;
+        }
+        match (next, window.anchor) {
+            // The answer is cut short before the row.
+            (_, Some(at)) if at != ask.anchor && !covers(window, at) => {
+                Found::Moved(diff(at, ask.anchor))
+            }
+            // The same, or it is gone: the next answer begins at the row.
+            (_, Some(at))
+                if at < window.count && !window.rows.is_empty() && !covers(window, at) =>
+            {
+                Found::Elsewhere
+            }
+            // It is gone, and one of the next takes over.
+            (Some(by), _) => Found::Moved(by),
+            // Else the row now in its place.
+            (None, Some(at)) => Found::Moved(diff(at, ask.anchor)),
+            (None, None) => Found::Gone,
+        }
+    }
+
+    /// Where the rows in view are, when the answer does not have the one at
+    /// `first`, and the server cannot say where it is. `next`: the way of the
+    /// first one after it that the answer has; that one tells where the first
+    /// one may have moved too.
+    fn find_by_index(
+        &self,
+        window: &RowWindow<T, K>,
+        first: u64,
+        next: Option<i64>,
+        old: bool,
+    ) -> Found {
+        match next {
+            Some(by) if covers(window, first) => Found::Moved(by),
+            // Else it may still be where it was, before or after the answer,
+            // and other rows came or went between the two.
+            Some(by)
+                if (old || self.first_is_stale())
+                    && (window.first == 0 || first >= window.count) =>
+            {
+                Found::Moved(by)
+            }
+            _ => Found::Unknown,
         }
     }
 
