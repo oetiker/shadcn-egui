@@ -766,10 +766,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
                 // Else the app wants to go elsewhere by now.
                 if self.goal.as_ref() == Some(&Goal::Key(key.clone())) {
                     // Near the list's end the goal is below the view's top. Held
-                    // rows above it that may have moved must not lead the view.
-                    let same = self.count == Some(window.count)
-                        && self.held.first_stale(self.held.range()).is_none();
-                    if found.is_some() && !same {
+                    // rows above it may have moved, also when nothing tells so
+                    // yet, and must not lead the view.
+                    if found.is_some() {
                         self.held.cut(0);
                     }
                     self.goal = found.map(Goal::Index);

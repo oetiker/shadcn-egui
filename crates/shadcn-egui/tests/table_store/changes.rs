@@ -1092,20 +1092,25 @@ fn scroll_to_key_keeps_the_row_with_the_focus() {
 }
 
 #[test]
-fn scroll_to_key_keeps_rows_that_are_right() {
-    // Held up to row 2970, and nothing changed: the rows from 2980 on that
-    // are held stay on the screen while the goal's own come.
-    let mut d = keyed(3000, 2865);
-    let end = *d.held().last().expect("rows");
-    assert!((2981..2999).contains(&end), "held to {end}");
-    d.store.scroll_to_key(2999);
-    while d.top < 2900.0 {
-        d.step(0.0);
+fn scroll_to_key_when_as_many_rows_came_as_went() {
+    // The count is the same, and the news comes after the answer: nothing
+    // tells the store that the rows held above the goal have moved.
+    for swapped in [1, 5, 30] {
+        for to in 2986..3000 {
+            let mut d = keyed(3000, 2865);
+            assert!(d.store.get(to.into()).is_none(), "{to} is held");
+            d.server.network.delay = 0.1..0.1;
+            let news = d.now + 0.2;
+            d.server.delete(news, 10..10 + swapped);
+            d.server.insert(news, 3000 - swapped, swapped as u32);
+            d.store.scroll_to_key(to);
+            d.rest();
+            let top = (f64::from(to) - swapped as f64).min(2980.0);
+            let case = format!("to {to}, {swapped} swapped");
+            assert_eq!((d.top, d.store.error()), (top, None), "{case}");
+            d.check_drawn();
+        }
     }
-    assert!((2980..=end).all(|row| d.store.get(row).is_some()));
-    d.rest();
-    assert_eq!(d.top, 2980.0);
-    d.check_drawn();
 }
 
 /// Where the view starts, whether the list is opened again, whether the app

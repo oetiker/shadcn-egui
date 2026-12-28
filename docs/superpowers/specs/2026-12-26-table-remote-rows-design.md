@@ -417,9 +417,9 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    taken whatever it tells of the rows in view. Near the list's end the app's row cannot
    stand at the top of the view, and a row above it would then be the one that keeps its
    place. So the held rows are dropped with that answer, but for the row that has the
-   focus, and those above the app's row are blank until the next answer. They stay when
-   nothing changed: none of them is to be read again, and `count` is the same. No request that fails makes a row count as
-   gone. A server must answer `anchor: None` for a key that is gone, not `Retry`: with
+   focus, and those above the app's row are blank until the next answer. This holds also
+   when `count` is the same, as rows may have come and gone that the store has not heard
+   of. No request that fails makes a row count as gone. A server must answer `anchor: None` for a key that is gone, not `Retry`: with
    `Retry` blank rows may stay blank and old rows old while `error()` is set, and the
    store asks again after its pauses of 1, 2, 4, up to 30 seconds.
 
