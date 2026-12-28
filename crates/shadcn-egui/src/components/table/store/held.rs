@@ -1,46 +1,67 @@
 //! The rows a store holds: one contiguous range, and the row that has the
-//! focus. The place of each key is known. When a key comes at a new index, the
-//! row at the old one is stale and stays on the screen until that place is read
-//! again; all else goes by the new one.
+//! focus. Each row is held once, by its key. When it comes at a new index, the
+//! old place is stale and shows it too, until that place is read again.
 
 use super::{clip, overlap, to_usize};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::ops::Range;
 
-/// A place in the held range. A stale one is shown until it is read again,
-/// as the list may have changed since.
+/// How good the contents of a place are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Age {
+    Loaded,
+    /// The list may have changed since: to be read again.
+    Stale,
+    /// Stale, and the server did not give it: not asked for until the other
+    /// rows on the screen had their turn.
+    Refused,
+}
+
+/// A place in the held range. It is shown until it is read again, also when
+/// the list may have changed since.
 #[derive(Clone, Debug)]
-enum Slot<T, K> {
-    Row {
-        key: K,
-        row: T,
-        stale: bool,
-    },
+enum Slot<K> {
+    /// The place of a row in `Held::rows`.
+    Row(K, Age),
     /// One answer had its key twice, and the row is held at the later index.
     /// Asking again would bring the same.
-    Double {
-        stale: bool,
-    },
+    Double(Age),
     /// Only while an answer is stored.
     Missing,
 }
 
-impl<T, K> Slot<T, K> {
-    /// Whether there is no use in asking for this place.
-    fn loaded(&self) -> bool {
-        matches!(
-            self,
-            Self::Row { stale: false, .. } | Self::Double { stale: false }
-        )
+impl<K> Slot<K> {
+    fn age(&self) -> Age {
+        match self {
+            Self::Row(_, age) | Self::Double(age) => *age,
+            Self::Missing => Age::Stale,
+        }
     }
 
-    fn mark_stale(&mut self) {
+    fn set_age(&mut self, to: Age) {
         match self {
-            Self::Row { stale, .. } | Self::Double { stale } => *stale = true,
+            Self::Row(_, age) | Self::Double(age) => *age = to,
             Self::Missing => {}
         }
     }
+
+    fn has(&self, key: &K) -> bool
+    where
+        K: Eq,
+    {
+        matches!(self, Self::Row(own, _) if own == key)
+    }
+}
+
+/// A row, and where it is.
+#[derive(Clone, Debug)]
+struct Known<T> {
+    row: T,
+    /// Its newest index, which may be out of the held range by now.
+    at: u64,
+    /// The slots that show it.
+    slots: usize,
 }
 
 /// What the rows of an answer did to the held ones.
@@ -66,9 +87,9 @@ struct Focused<T, K> {
 pub(super) struct Held<T, K> {
     /// The index of the first slot.
     start: u64,
-    slots: VecDeque<Slot<T, K>>,
-    /// The index of each key in `slots`, the newest where it is there twice.
-    places: HashMap<K, u64>,
+    slots: VecDeque<Slot<K>>,
+    /// The rows of `slots`, each once: an old place shows the newest contents.
+    rows: HashMap<K, Known<T>>,
     /// The key of the row that has the focus.
     focus: Option<K>,
     focused: Option<Focused<T, K>>,
@@ -79,7 +100,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         Self {
             start: 0,
             slots: VecDeque::new(),
-            places: HashMap::new(),
+            rows: HashMap::new(),
             focus: None,
             focused: None,
         }
@@ -88,7 +109,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     pub(super) fn clear(&mut self) {
         self.start = 0;
         self.slots.clear();
-        self.places.clear();
+        self.rows.clear();
         self.focused = None;
     }
 
@@ -100,69 +121,88 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         self.start..self.start + self.slots.len() as u64
     }
 
-    fn slot(&self, index: u64) -> Option<&Slot<T, K>> {
+    fn slot(&self, index: u64) -> Option<&Slot<K>> {
         self.slots.get(to_usize(index.checked_sub(self.start)?))
     }
 
-    /// Whether there are rows, and none of them is loaded.
-    pub(super) fn all_stale(&self) -> bool {
-        !self.is_empty() && !self.slots.iter().any(Slot::loaded)
+    fn age(&self, index: u64) -> Option<Age> {
+        self.slot(index).map(Slot::age)
     }
 
-    /// Whether there is no use in asking for this row.
-    pub(super) fn loaded(&self, index: u64) -> bool {
-        self.slot(index).is_some_and(Slot::loaded)
+    fn loaded(&self, index: u64) -> bool {
+        self.age(index) == Some(Age::Loaded)
+    }
+
+    fn stale(&self, index: u64) -> bool {
+        self.age(index) == Some(Age::Stale)
+    }
+
+    /// Whether there are rows, and all are to be read again.
+    pub(super) fn all_stale(&self) -> bool {
+        !self.is_empty() && self.slots.iter().all(|slot| slot.age() == Age::Stale)
     }
 
     /// The first held row of `rows` that is to be read again.
     pub(super) fn first_stale(&self, rows: Range<u64>) -> Option<u64> {
-        clip(rows, self.range()).find(|&row| !self.loaded(row))
+        clip(rows, self.range()).find(|&row| self.stale(row))
     }
 
     /// The last held row of `rows` that is to be read again.
     pub(super) fn last_stale(&self, rows: Range<u64>) -> Option<u64> {
-        clip(rows, self.range())
-            .rev()
-            .find(|&row| !self.loaded(row))
+        clip(rows, self.range()).rev().find(|&row| self.stale(row))
     }
 
-    /// The first loaded row of `rows`.
-    pub(super) fn first_loaded(&self, rows: Range<u64>) -> Option<u64> {
-        clip(rows, self.range()).find(|&row| self.loaded(row))
+    /// The first held row of `rows` that is not to be read again.
+    pub(super) fn first_settled(&self, rows: Range<u64>) -> Option<u64> {
+        clip(rows, self.range()).find(|&row| !self.stale(row))
     }
 
-    /// The last loaded row of `rows`.
-    pub(super) fn last_loaded(&self, rows: Range<u64>) -> Option<u64> {
-        clip(rows, self.range()).rev().find(|&row| self.loaded(row))
+    /// The last held row of `rows` that is not to be read again.
+    pub(super) fn last_settled(&self, rows: Range<u64>) -> Option<u64> {
+        clip(rows, self.range()).rev().find(|&row| !self.stale(row))
+    }
+
+    /// The server does not give this row: the others go first.
+    pub(super) fn refuse(&mut self, index: u64) {
+        if self.stale(index) {
+            self.slots[to_usize(index - self.start)].set_age(Age::Refused);
+        }
+    }
+
+    /// The refused rows are to be asked for again.
+    pub(super) fn forget_refusals(&mut self) {
+        for slot in &mut self.slots {
+            if slot.age() == Age::Refused {
+                slot.set_age(Age::Stale);
+            }
+        }
     }
 
     pub(super) fn loaded_rows(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.loaded()).count()
+        let ages = self.slots.iter().map(Slot::age);
+        ages.filter(|&age| age == Age::Loaded).count()
     }
 
     /// The row at `index`, also the focused one out of the range.
     pub(super) fn get(&self, index: u64) -> Option<(&K, &T)> {
-        if let Some(Slot::Row { key, row, .. }) = self.slot(index) {
-            return Some((key, row));
+        if let Some(Slot::Row(key, _)) = self.slot(index) {
+            return self.rows.get(key).map(|known| (key, &known.row));
         }
         let focused = self.focused.as_ref().filter(|f| f.index == index);
         focused.map(|f| (&f.key, &f.row))
     }
 
-    /// The index of a row in the range.
+    /// The newest index of a row, if it is in the range.
     pub(super) fn place(&self, key: &K) -> Option<u64> {
-        self.places.get(key).copied()
+        let at = self.rows.get(key)?.at;
+        self.slot(at)?.has(key).then_some(at)
     }
 
     pub(super) fn row_mut(&mut self, key: &K) -> Option<&mut T> {
         if let Some(focused) = self.focused.as_mut().filter(|f| f.key == *key) {
             return Some(&mut focused.row);
         }
-        let at = to_usize(self.places.get(key)? - self.start);
-        match self.slots.get_mut(at) {
-            Some(Slot::Row { row, .. }) => Some(row),
-            _ => None,
-        }
+        self.rows.get_mut(key).map(|known| &mut known.row)
     }
 
     /// The row with this key has the focus: it is kept also out of the range.
@@ -180,9 +220,8 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     /// Drops the rows from `index` on.
     pub(super) fn cut(&mut self, index: u64) {
         while self.range().end > index && !self.slots.is_empty() {
-            let last = self.range().end - 1;
             let slot = self.slots.pop_back();
-            self.release(last, slot);
+            self.release(slot);
         }
     }
 
@@ -191,7 +230,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         self.cut(wanted.end);
         while self.start < wanted.start && !self.slots.is_empty() {
             let slot = self.slots.pop_front();
-            self.release(self.start, slot);
+            self.release(slot);
             self.start += 1;
         }
     }
@@ -199,21 +238,28 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     /// Has the rows from `index` on read again.
     pub(super) fn mark_stale(&mut self, index: u64) {
         let from = to_usize(index.saturating_sub(self.start)).min(self.slots.len());
-        self.slots.range_mut(from..).for_each(Slot::mark_stale);
+        self.slots
+            .range_mut(from..)
+            .for_each(|slot| slot.set_age(Age::Stale));
     }
 
-    /// A row left the held range; the one that has the focus is kept.
-    fn release(&mut self, index: u64, slot: Option<Slot<T, K>>) {
-        let Some(Slot::Row { key, row, .. }) = slot else {
+    /// A slot is gone, and with the last one of its row the row; the one that
+    /// has the focus is kept.
+    fn release(&mut self, slot: Option<Slot<K>>) {
+        let Some(Slot::Row(key, _)) = slot else {
             return;
         };
-        if self.places.get(&key) != Some(&index) {
-            // The row is held at a newer index.
+        if let Some(known) = self.rows.get_mut(&key).filter(|known| known.slots > 1) {
+            known.slots -= 1;
             return;
         }
-        self.places.remove(&key);
-        if self.focus.as_ref() == Some(&key) {
-            self.focused = Some(Focused { index, key, row });
+        let known = self.rows.remove(&key);
+        if let Some(known) = known.filter(|_| self.focus.as_ref() == Some(&key)) {
+            self.focused = Some(Focused {
+                index: known.at,
+                key,
+                row: known.row,
+            });
         }
     }
 
@@ -301,29 +347,29 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         let at = |index: u64| to_usize(index - self.start);
         let here = at(index);
         let mut list_changed = false;
-        if let Some(old) = self.places.remove(&key).filter(|&old| old != index) {
+        if let Some(old) = self.place(&key).filter(|&old| old != index) {
             let place = &mut self.slots[at(old)];
             if answer.contains(&old) {
-                *place = Slot::Double { stale: false };
+                let before = std::mem::replace(place, Slot::Double(Age::Loaded));
+                self.release(Some(before));
             } else {
-                list_changed = place.loaded();
-                place.mark_stale();
+                list_changed = place.age() == Age::Loaded;
+                place.set_age(Age::Stale);
             }
         }
         let before = std::mem::replace(&mut self.slots[here], Slot::Missing);
-        // The row before with the same key was found by its place only.
-        if !matches!(&before, Slot::Row { key: old, .. } if *old == key) {
-            self.release(index, Some(before));
-        }
+        self.release(Some(before));
         if self.focused.as_ref().is_some_and(|f| f.key == key) {
             self.focused = None;
         }
-        self.places.insert(key.clone(), index);
-        self.slots[here] = Slot::Row {
-            key,
+        let slots = self.rows.get(&key).map_or(0, |known| known.slots) + 1;
+        let known = Known {
             row,
-            stale: false,
+            at: index,
+            slots,
         };
+        self.rows.insert(key.clone(), known);
+        self.slots[here] = Slot::Row(key, Age::Loaded);
         list_changed
     }
 }

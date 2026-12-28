@@ -380,8 +380,12 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    place, the newest: a row whose key comes at a new index stays on the screen at the
    old one until that place is read again. A key that comes again at an index
    where it was not held shows a change that nobody announced: all held rows are read
-   again, under the same limit of 250 ms. Rows that are blank do not wait for it. Only when one answer has a key twice is it a duplicate: the later row stays,
-   and the other place shows a placeholder that stands still, as nothing is due for it.
+   again, under the same limit of 250 ms. Rows that are blank do not wait for it.
+   A row that the server does not give holds back no old row on the screen: old rows
+   come before those off the screen and before blank ones that just failed to come,
+   and one that failed itself is passed over until the others had their turn. Blank
+   rows behind a blank one that never comes stay blank, as the store holds one range.
+   Only when one answer has a key twice is it a duplicate: the later row stays, and the other place shows a placeholder that stands still, as nothing is due for it.
 8. **No jump.** After a change the store asks at the first visible row, and that
    row keeps its place on the screen although its index changed. With
    `anchor_by_key` this holds always; when the row is gone, the next row that was on

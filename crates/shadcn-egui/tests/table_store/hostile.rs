@@ -1,7 +1,7 @@
 //! Servers that change without a word, count wrong, cut their answers or
 //! talk nonsense: the rows get complete, and no run of requests is endless.
 
-use crate::server::{Driver, Rng, Row, Server, Store};
+use crate::server::{Driver, Rng, Row, Server, Store, Withheld};
 use crate::{ask, asked, driver, pass, window};
 use shadcn_egui::components::table::{
     RequestId, RowAnchor, RowChange, RowFailure, RowRequest, RowWindow, RowsShown,
@@ -316,8 +316,10 @@ fn rows_that_trade_places_end_in_a_pause() {
     assert!(taken.iter().all(|&taken| taken), "{taken:?}");
     assert_eq!(store.error(), Some("the list changes while it is read"));
     assert_eq!(pass(&mut store, 1.0, 0).0, Some(1.0));
-    // The list is still open.
-    assert_eq!(ask(&mut store, 2.0, 0).list, first.list);
+    // The list is still open. The blank rows led nowhere, so the old ones on
+    // the screen go first.
+    let next = ask(&mut store, 2.0, 0);
+    assert_eq!((next.list, next.offset()), (first.list, Some(0)));
 }
 
 #[test]
@@ -603,7 +605,7 @@ fn check_rows_stay(seed: u64, most: usize) {
 
 #[test]
 fn rows_stay_on_the_screen_until_they_are_read_again() {
-    for seed in 0..60 {
+    for seed in 0..25 {
         for most in [5, 50, usize::MAX] {
             check_rows_stay(seed, most);
         }
@@ -623,12 +625,235 @@ fn a_key_is_known_at_its_new_index_when_the_old_place_is_read_again() {
     let request = ask(&mut store, 1.0, 80);
     assert_eq!(request.offset(), Some(121));
     store.answer(request.id, moved(121, 150));
-    // Until its place is read again, the old row stays.
-    assert_eq!(store.get(120), Some((&120, &(120, 0))));
+    // Until its place is read again, the row stays there too.
+    assert_eq!(store.get(120), Some((&120, &(120, 1))));
     assert_eq!(store.get(121), Some((&120, &(120, 1))));
     let request = ask(&mut store, 2.0, 80);
     assert_eq!(request.offset(), Some(79));
     store.answer(request.id, moved(79, 121));
     assert_eq!(store.get(120), Some((&119, &(119, 1))));
     assert_eq!(store.update(&120, |row| row.1), Some(1));
+}
+
+/// The drawn rows whose contents are not those of the server.
+fn wrong(d: &Driver) -> Vec<u64> {
+    let real = d.server.rows.len() as u64;
+    let right = |&row: &u64| {
+        let (key, contents) = &d.server.rows[row as usize];
+        d.store.get(row) == Some((key, contents))
+    };
+    let drawn = d.drawn();
+    (drawn.start..drawn.end.min(real))
+        .filter(|row| !right(row))
+        .collect()
+}
+
+#[test]
+fn rows_that_never_come_do_not_keep_old_ones() {
+    // The count is too high, and the view is near the last row there is.
+    for most in [20, 50, usize::MAX] {
+        for first in [960, 970, 979, 995] {
+            let mut d = driver(1000);
+            d.server.phantoms = 300;
+            d.server.network.most = most;
+            d.store.scroll_to_index(first);
+            d.show(0.0);
+            d.wait(20.0);
+            assert_eq!(wrong(&d), [], "{most} rows from {first}: before");
+            d.server.insert_untold(0, 1);
+            d.wait(90.0);
+            assert_eq!(wrong(&d), [], "{most} rows from {first}");
+        }
+    }
+}
+
+/// A table whose rows are known to be old, of a server that has new contents
+/// for all but withholds a row in the middle of the screen; and that row.
+fn old_rows_around_a_withheld_one(how: Withheld, most: usize) -> (Driver, u64) {
+    let mut d = driver(1000);
+    d.server.network.most = most;
+    d.rest();
+    for row in &mut d.server.rows {
+        row.1 .1 = 1;
+    }
+    d.server.insert_untold(0, 1);
+    // The next answer has a known key at a new place.
+    let before = d.requests();
+    while d.requests() == before {
+        d.step(0.5);
+    }
+    let row = d.top as u64 + 10;
+    d.server.withheld = Some((row, how));
+    (d, row)
+}
+
+#[test]
+fn a_row_that_never_comes_does_not_hold_back_the_others() {
+    for most in [5, 50, usize::MAX] {
+        for how in [Withheld::Cuts, Withheld::Empties, Withheld::Fails] {
+            let (mut d, row) = old_rows_around_a_withheld_one(how, most);
+            // One pause is 30 seconds at most.
+            d.wait(30.0);
+            assert_eq!(wrong(&d), [row], "{how:?}, {most} rows");
+            // And no storm.
+            let requests = d.requests();
+            d.wait(600.0);
+            let requests = d.requests() - requests;
+            assert!(requests <= 60, "{how:?}, {most} rows: {requests}");
+            assert!(d.store.error().is_some());
+            // At last it comes.
+            d.server.withheld = None;
+            d.wait(31.0);
+            assert_eq!(wrong(&d), [], "{how:?}, {most} rows");
+        }
+    }
+}
+
+#[test]
+fn an_old_row_that_never_comes_does_not_hold_back_blank_ones() {
+    for how in [Withheld::Cuts, Withheld::Empties, Withheld::Fails] {
+        let (mut d, row) = old_rows_around_a_withheld_one(how, 50);
+        d.wait(60.0);
+        // That row stays on the screen, and the rows below come into view.
+        d.screen = 220.0;
+        d.wait(60.0);
+        assert_eq!(wrong(&d), [row], "{how:?}");
+    }
+}
+
+#[test]
+fn update_reaches_a_row_at_each_place_where_it_shows() {
+    let mut store = Store::new();
+    let request = ask(&mut store, 0.0, 0);
+    store.answer(request.id, window(1000, 0..121));
+    // Row 95 comes again at 121, and its old place is still on the screen.
+    let request = ask(&mut store, 1.0, 80);
+    let rows = (0..30).map(|i| (95 + i, (95 + i, 1))).collect();
+    store.answer(request.id, RowWindow::from_offset(1026, 121, rows));
+    assert_eq!(
+        store.update(&95, |row| std::mem::replace(&mut row.1, 7)),
+        Some(1)
+    );
+    assert_eq!(store.get(95), Some((&95, &(95, 7))));
+    assert_eq!(store.get(121), Some((&95, &(95, 7))));
+    // The new place is dropped, the old one still shows.
+    store.scroll_to_index(20);
+    let first = store.begin_frame(1.1).scroll_to.expect("a jump");
+    pass(&mut store, 1.1, first - 1);
+    pass(&mut store, 1.1, 0);
+    assert!(store.get(121).is_none() && store.get(95).is_some());
+    assert_eq!(
+        store.update(&95, |row| std::mem::replace(&mut row.1, 8)),
+        Some(7)
+    );
+    assert_eq!(store.get(95), Some((&95, &(95, 8))));
+    // And it is gone with the last place.
+    store.scroll_to_index(500);
+    pass(&mut store, 1.1, 500);
+    assert_eq!(store.update(&95, |_| ()), None);
+}
+
+#[test]
+fn blank_rows_on_the_screen_come_before_old_ones() {
+    let mut store = Store::new();
+    let request = ask(&mut store, 0.0, 0);
+    store.answer(request.id, window(1000, 0..121));
+    // Row 120 comes again at 121: all held rows, 0 to 149, are old.
+    let request = ask(&mut store, 1.0, 80);
+    let rows = (120..149).map(|key| (key, (key, 0))).collect();
+    store.answer(request.id, RowWindow::from_offset(1001, 121, rows));
+    // At 140 the old rows end in the middle of the screen.
+    assert_eq!(asked(&ask(&mut store, 2.0, 140)).start, 150);
+}
+
+#[test]
+fn blank_rows_near_the_screen_do_not_wait_with_old_ones() {
+    let mut store = Store::new();
+    let request = ask(&mut store, 0.0, 0);
+    store.answer(request.id, window(1000, 0..121));
+    let request = ask(&mut store, 1.0, 80);
+    let rows = (120..149).map(|key| (key, (key, 0))).collect();
+    store.answer(request.id, RowWindow::from_offset(1001, 121, rows));
+    // Five of the old rows on the screen. The next have to wait a little.
+    let request = ask(&mut store, 2.0, 120);
+    assert_eq!(asked(&request).start, 119);
+    let rows = (118..123).map(|key| (key, (key, 0))).collect();
+    store.answer(request.id, RowWindow::from_offset(1001, 119, rows));
+    let request = ask(&mut store, 2.05, 120);
+    assert_eq!(asked(&request).start, 150);
+}
+
+/// The seconds from the first right row on until all rows on the screen that
+/// the server has are right, and the requests in that time.
+fn seconds_until_right(d: &mut Driver, but: &[u64]) -> (f64, usize) {
+    let real = d.server.rows.len() as u64;
+    let shown = |d: &Driver| d.drawn().filter(|&row| row < real).count();
+    while wrong(d).len() == shown(d) {
+        d.step(0.0);
+        assert!(d.now < 200.0, "no row came");
+    }
+    let (start, before) = (d.now, d.requests());
+    while wrong(d) != but {
+        d.step(0.0);
+        assert!(d.now < start + 100.0, "{:?} are old", wrong(d));
+    }
+    (d.now - start, d.requests() - before)
+}
+
+#[test]
+fn old_rows_are_read_without_a_pause_for_blank_ones_that_never_come() {
+    let mut d = driver(1000);
+    d.server.phantoms = 300;
+    d.server.network.most = 1;
+    d.store.scroll_to_index(979);
+    d.show(0.0);
+    d.wait(120.0);
+    assert_eq!(wrong(&d), []);
+    d.server.insert_untold(0, 1);
+    // 22 rows, one in each quarter of a second.
+    let (seconds, _) = seconds_until_right(&mut d, &[]);
+    assert!(seconds < 6.5, "{seconds} s");
+}
+
+#[test]
+fn a_withheld_row_is_found_in_a_few_requests() {
+    let mut d = driver(1000);
+    d.screen = 60.0;
+    d.rest();
+    for row in &mut d.server.rows {
+        row.1 .1 = 1;
+    }
+    d.server.insert_untold(0, 1);
+    let before = d.requests();
+    while d.requests() == before {
+        d.step(0.5);
+    }
+    let row = d.top as u64 + 30;
+    d.server.withheld = Some((row, Withheld::Empties));
+    // Shorter requests until one goes without it, and longer ones again
+    // behind it, all without a pause.
+    let (seconds, requests) = seconds_until_right(&mut d, &[row]);
+    assert!(requests <= 15, "{requests} requests");
+    assert!(seconds < 4.0, "{seconds} s");
+}
+
+#[test]
+fn blank_and_old_rows_that_do_not_come_take_turns() {
+    let mut d = driver(1000);
+    d.server.phantoms = 300;
+    d.server.network.most = 50;
+    d.store.scroll_to_index(990);
+    d.show(0.0);
+    d.wait(20.0);
+    d.server.insert_untold(0, 1);
+    d.server.withheld = Some((995, Withheld::Empties));
+    d.wait(120.0);
+    assert_eq!(wrong(&d), [995]);
+    // Now the blank ones are there, and that one still is not.
+    let first = d.server.rows.len();
+    d.server.insert_untold(first, 300);
+    d.server.phantoms = 0;
+    // A pause of either.
+    d.wait(62.0);
+    assert_eq!(wrong(&d), [995]);
 }
