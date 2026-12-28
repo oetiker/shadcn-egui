@@ -1048,6 +1048,66 @@ fn scroll_to_arrives_after_rows_went_at_the_end() {
     }
 }
 
+#[test]
+fn scroll_to_key_in_the_last_screen() {
+    // The goal is below the view and cannot stand at its top. The rows above
+    // it are rows held from before, at places that are out of date.
+    let most = [usize::MAX, 50];
+    let early = [true, false];
+    for (gone, from) in [(1, 2865), (30, 2850)] {
+        for (most, early) in most.into_iter().flat_map(|m| early.map(|e| (m, e))) {
+            for to in 2980..3000 {
+                let mut d = keyed(3000, from);
+                d.server.network.most = most;
+                d.server.network.delay = 0.1..0.1;
+                d.server.delete(d.now, 10..10 + gone);
+                if !early {
+                    d.wait(0.12);
+                }
+                d.store.scroll_to_key(to);
+                d.rest();
+                let case = format!("to {to}, {gone} gone, {most} rows, early {early}");
+                let end = 3000.0 - gone as f64 - 20.0;
+                assert_eq!((d.top, d.store.error()), (end, None), "{case}");
+                d.check_drawn();
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_to_key_keeps_the_row_with_the_focus() {
+    let mut d = keyed(3000, 2850);
+    d.focus_on(Some(2860));
+    d.server.delete(d.now, 10..40);
+    d.store.scroll_to_key(2984);
+    while d.top < 2900.0 {
+        d.step(0.0);
+        assert_eq!(d.store.update(&2860, |row| row.0), Some(2860));
+    }
+    d.rest();
+    assert_eq!(d.store.update(&2860, |row| row.0), Some(2860));
+    assert_eq!(d.top, 2950.0);
+    d.check_drawn();
+}
+
+#[test]
+fn scroll_to_key_keeps_rows_that_are_right() {
+    // Held up to row 2970, and nothing changed: the rows from 2980 on that
+    // are held stay on the screen while the goal's own come.
+    let mut d = keyed(3000, 2865);
+    let end = *d.held().last().expect("rows");
+    assert!((2981..2999).contains(&end), "held to {end}");
+    d.store.scroll_to_key(2999);
+    while d.top < 2900.0 {
+        d.step(0.0);
+    }
+    assert!((2980..=end).all(|row| d.store.get(row).is_some()));
+    d.rest();
+    assert_eq!(d.top, 2980.0);
+    d.check_drawn();
+}
+
 /// Where the view starts, whether the list is opened again, whether the app
 /// is faster than the news of the change, the most rows in an answer, and
 /// how far up the goal is.

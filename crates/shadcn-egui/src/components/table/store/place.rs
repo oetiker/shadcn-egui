@@ -190,8 +190,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// Looks for the rows in view in an answer.
     pub(super) fn find_place(&self, ask: &Ask<K>, window: &RowWindow<T, K>) -> Found {
         if let (Target::Goal(key), Some(_)) = (&ask.target, window.anchor) {
-            // The view leaves for the app's row, which is the one to keep from
-            // now on: where the rows in view went does not matter.
+            // The view leaves for the app's row: where the rows in view went does
+            // not matter, and those that may have moved are dropped.
             if self.goal.as_ref() == Some(&Goal::Key(key.clone())) {
                 return Found::Unknown;
             }
