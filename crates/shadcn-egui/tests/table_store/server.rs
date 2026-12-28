@@ -58,6 +58,8 @@ pub struct Network {
     pub drops: f64,
     /// The share of the requests that fail with `Retry`.
     pub fails: f64,
+    /// Each request with this number fails with `Retry`; 0 for none.
+    pub fails_each: usize,
 }
 
 #[derive(Clone)]
@@ -82,6 +84,7 @@ impl Server {
                 most: usize::MAX,
                 drops: 0.0,
                 fails: 0.0,
+                fails_each: 0,
             },
             rng: Rng::new(1),
             log: Vec::new(),
@@ -105,7 +108,10 @@ impl Server {
         if self.rng.chance(self.network.drops) {
             return;
         }
-        let message = if self.rng.chance(self.network.fails) {
+        let message = if self.rng.chance(self.network.fails)
+            || (self.network.fails_each > 0
+                && self.log.len().is_multiple_of(self.network.fails_each))
+        {
             Message::Failed(request.id, RowFailure::Retry("server down".into()))
         } else {
             Message::Answer(request.id, self.window(&request))

@@ -1,31 +1,45 @@
 //! The rows a store holds: one contiguous range, and the row that has the
-//! focus. Each key is held once, and its place is known.
+//! focus. The place of each key is known. When a key comes at a new index, the
+//! row at the old one is stale and stays on the screen until that place is read
+//! again; all else goes by the new one.
 
-use super::{clip, to_usize};
+use super::{clip, overlap, to_usize};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::ops::Range;
 
-/// A place in the held range.
+/// A place in the held range. A stale one is shown until it is read again,
+/// as the list may have changed since.
 #[derive(Clone, Debug)]
 enum Slot<T, K> {
     Row {
         key: K,
         row: T,
-        /// The list may have changed since: shown until it is read again.
         stale: bool,
     },
-    /// To be read: only while an answer is stored, or where the row's key
-    /// came with another index.
-    Missing,
     /// One answer had its key twice, and the row is held at the later index.
-    /// Asking again would bring the same, so it counts as loaded.
-    Double,
+    /// Asking again would bring the same.
+    Double {
+        stale: bool,
+    },
+    /// Only while an answer is stored.
+    Missing,
 }
 
 impl<T, K> Slot<T, K> {
+    /// Whether there is no use in asking for this place.
     fn loaded(&self) -> bool {
-        matches!(self, Self::Row { stale: false, .. } | Self::Double)
+        matches!(
+            self,
+            Self::Row { stale: false, .. } | Self::Double { stale: false }
+        )
+    }
+
+    fn mark_stale(&mut self) {
+        match self {
+            Self::Row { stale, .. } | Self::Double { stale } => *stale = true,
+            Self::Missing => {}
+        }
     }
 }
 
@@ -53,7 +67,7 @@ pub(super) struct Held<T, K> {
     /// The index of the first slot.
     start: u64,
     slots: VecDeque<Slot<T, K>>,
-    /// The index of each row in `slots`.
+    /// The index of each key in `slots`, the newest where it is there twice.
     places: HashMap<K, u64>,
     /// The key of the row that has the focus.
     focus: Option<K>,
@@ -100,30 +114,16 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         self.slot(index).is_some_and(Slot::loaded)
     }
 
-    /// The first row of `rows` to ask for.
-    pub(super) fn first_missing(&self, rows: Range<u64>) -> Option<u64> {
-        // A row out of the held range is missing: no walk over those.
-        let held = self.range();
-        if !held.contains(&rows.start) {
-            return (!rows.is_empty()).then_some(rows.start);
-        }
-        let end = rows.end.min(held.end);
-        (rows.start..end)
-            .find(|&row| !self.loaded(row))
-            .or((end < rows.end).then_some(end))
+    /// The first held row of `rows` that is to be read again.
+    pub(super) fn first_stale(&self, rows: Range<u64>) -> Option<u64> {
+        clip(rows, self.range()).find(|&row| !self.loaded(row))
     }
 
-    /// The last row of `rows` to ask for.
-    pub(super) fn last_missing(&self, rows: Range<u64>) -> Option<u64> {
-        let held = self.range();
-        if rows.is_empty() || !held.contains(&(rows.end - 1)) {
-            return rows.end.checked_sub(1).filter(|_| !rows.is_empty());
-        }
-        let start = rows.start.max(held.start);
-        (start..rows.end)
+    /// The last held row of `rows` that is to be read again.
+    pub(super) fn last_stale(&self, rows: Range<u64>) -> Option<u64> {
+        clip(rows, self.range())
             .rev()
             .find(|&row| !self.loaded(row))
-            .or((rows.start < start).then(|| start - 1))
     }
 
     /// The first loaded row of `rows`.
@@ -196,11 +196,21 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         }
     }
 
+    /// Has the rows from `index` on read again.
+    pub(super) fn mark_stale(&mut self, index: u64) {
+        let from = to_usize(index.saturating_sub(self.start)).min(self.slots.len());
+        self.slots.range_mut(from..).for_each(Slot::mark_stale);
+    }
+
     /// A row left the held range; the one that has the focus is kept.
     fn release(&mut self, index: u64, slot: Option<Slot<T, K>>) {
         let Some(Slot::Row { key, row, .. }) = slot else {
             return;
         };
+        if self.places.get(&key) != Some(&index) {
+            // The row is held at a newer index.
+            return;
+        }
         self.places.remove(&key);
         if self.focus.as_ref() == Some(&key) {
             self.focused = Some(Focused { index, key, row });
@@ -225,10 +235,8 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         if takes && !self.slots.is_empty() {
             joins = new.start <= held.end && held.start <= new.end;
             if !joins {
-                // Two ranges and room for one: that with more of the screen.
-                let here = clip(new.clone(), drawn.clone());
-                let there = clip(held, drawn.clone()).filter(|&row| self.loaded(row));
-                takes = here.end - here.start > there.count() as u64;
+                // Two ranges and room for one. Rows on the screen stay.
+                takes = !overlap(&held, &drawn) && overlap(&new, &drawn);
                 if takes {
                     self.cut(0);
                 }
@@ -271,13 +279,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         if list_changed {
             // Those of this answer too: where the server has the key at two
             // places, only an answer with both can tell.
-            for slot in &mut self.slots {
-                match slot {
-                    Slot::Row { stale, .. } => *stale = true,
-                    Slot::Double => *slot = Slot::Missing,
-                    Slot::Missing => {}
-                }
-            }
+            self.mark_stale(0);
         }
         Stored {
             useful,
@@ -292,18 +294,21 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         }
     }
 
-    /// Puts a row at a held index. A key is held once: at its new index.
-    /// `answer` is where the rows are that came with this one. Whether the key
-    /// shows that the list changed: it was loaded at an index outside.
+    /// Puts a row at a held index. `answer` is where the rows are that came with
+    /// this one. Whether the key shows that the list changed: it was loaded at
+    /// an index outside.
     pub(super) fn put(&mut self, index: u64, key: K, row: T, answer: Range<u64>) -> bool {
         let at = |index: u64| to_usize(index - self.start);
         let here = at(index);
         let mut list_changed = false;
         if let Some(old) = self.places.remove(&key).filter(|&old| old != index) {
-            let twice = answer.contains(&old);
-            let old = &mut self.slots[at(old)];
-            list_changed = !twice && old.loaded();
-            *old = if twice { Slot::Double } else { Slot::Missing };
+            let place = &mut self.slots[at(old)];
+            if answer.contains(&old) {
+                *place = Slot::Double { stale: false };
+            } else {
+                list_changed = place.loaded();
+                place.mark_stale();
+            }
         }
         let before = std::mem::replace(&mut self.slots[here], Slot::Missing);
         // The row before with the same key was found by its place only.

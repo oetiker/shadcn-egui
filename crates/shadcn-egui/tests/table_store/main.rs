@@ -386,7 +386,7 @@ fn rule4_a_list_that_shrinks_with_each_answer_ends_in_a_pause() {
 }
 
 #[test]
-fn rule4_of_two_ranges_that_with_more_of_the_screen_stays() {
+fn rule4_rows_on_the_screen_stay_when_others_do_not_join_them() {
     let mut store = Store::new();
     let request = ask(&mut store, 0.0, 0);
     store.answer(request.id, window(1000, 0..5));
@@ -397,12 +397,17 @@ fn rule4_of_two_ranges_that_with_more_of_the_screen_stays() {
     assert!(store.get(0).is_some() && store.get(10).is_none());
     pass(&mut store, 1.0, 0);
     let request = ask(&mut store, 2.0, 0);
-    assert!(store.answer(request.id, window(1000, 10..20)));
-    assert!(store.get(0).is_none() && store.get(10).is_some());
+    // Also if there are more of them.
+    assert!(!store.answer(request.id, window(1000, 10..20)));
+    assert!(store.get(0).is_some() && store.get(10).is_none());
+    pass(&mut store, 2.0, 0);
+    let request = ask(&mut store, 4.0, 0);
+    assert!(store.answer(request.id, window(1000, 5..121)));
+    assert_eq!(pass(&mut store, 4.0, 0), (None, None));
 }
 
 #[test]
-fn reopen_keeps_the_rows_until_the_answer_and_none_after_it() {
+fn reopen_keeps_the_rows_until_they_are_read_again() {
     let mut d = at(1000, 300);
     let old = d.server.rows.clone();
     for row in &mut d.server.rows {
@@ -419,7 +424,7 @@ fn reopen_keeps_the_rows_until_the_answer_and_none_after_it() {
         );
     }
     d.wait(0.06);
-    for index in d.held() {
+    for index in 299..349 {
         assert_eq!(
             d.store.get(index).map(|row| row.1 .1),
             Some(1),

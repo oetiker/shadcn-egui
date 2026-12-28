@@ -26,8 +26,14 @@
 //! rows are loaded than before needs an excuse.
 //!
 //! A new run begins when the user, the app or a change moves things, or
-//! after a pause. The pauses grow from failure to failure, until nothing is
-//! missing.
+//! after a pause. The pauses after runs that did not settle grow until nothing
+//! is missing, also when their answers bring rows. Those after requests that
+//! failed are counted on their own, and an answer with a missing row ends
+//! them.
+//!
+//! Rows that are there but may have changed are asked for every
+//! [`AGAIN`] seconds at most, also while the user moves the view and so
+//! begins new runs. Blank rows do not wait for that.
 
 mod held;
 mod messages;
@@ -45,6 +51,9 @@ const PAGE: usize = 100;
 const FAST: f64 = 2.0; // behaviour-ok: a speed
 /// The seconds from the last fast movement to the next request.
 const QUIET: f64 = 0.15; // behaviour-ok: a time
+/// The least seconds between two requests for rows that are there, but may
+/// have changed.
+const AGAIN: f64 = 0.25; // behaviour-ok: a time
 /// The longest a movement took, in seconds: after a rest the last frame is
 /// long ago, the movement is not.
 const STEP: f64 = 0.1; // behaviour-ok: a time
@@ -120,6 +129,8 @@ struct Ask<K> {
     /// The row of `rows` to name in the request.
     anchor: u64,
     key: Option<K>,
+    /// The rows are there, but may have changed: it can wait.
+    again: bool,
 }
 
 /// What the store does next.
@@ -133,9 +144,11 @@ enum Turn<K> {
         ask: Ask<K>,
         since: f64,
     },
-    /// Asks again at this time. `None`: the pause has not begun, as a failure
-    /// comes without the time.
-    Pause(Option<f64>),
+    /// Pauses for so many seconds from the next pass on, as a failure comes
+    /// without the time.
+    Failed(f64),
+    /// Asks again at this time.
+    Pause(f64),
     /// Asks nothing until `reset` or `reopen`.
     Stopped,
 }
@@ -250,13 +263,17 @@ pub struct RemoteRows<T, K = String> {
     outbox: Option<RowRequest<K>>,
     limit: Option<Limit>,
 
-    /// The failures since nothing was missing.
+    /// The failures since an answer with a missing row.
     failures: u32,
+    /// The runs that ended with a pause since nothing was missing.
+    unsettled: u32,
     error: Option<String>,
     key_not_found: bool,
     /// `None`: the next request begins one.
     run: Option<Run>,
 
+    /// When rows that were there were last asked for again.
+    last_again: Option<f64>,
     /// `None` after a jump, which has no speed.
     sample: Option<Sample>,
     /// When the user last moved the view fast.
@@ -293,9 +310,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             outbox: None,
             limit: None,
             failures: 0,
+            unsettled: 0,
             error: None,
             key_not_found: false,
             run: None,
+            last_again: None,
             sample: None,
             last_fast: None,
         }
@@ -360,7 +379,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             return;
         }
         // Task 9: rows from `stale_from` on stay on the screen until they are
-        // read again, every 250 ms at most, and the count waits for them.
+        // read again (`Held::mark_stale`; `last_again` has the time of the
+        // last such request), and the count waits for them.
         if let Some(from) = change.stale_from {
             self.held.cut(from);
         }
@@ -404,6 +424,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.outbox = None;
         self.limit = None;
         self.failures = 0;
+        self.unsettled = 0;
         self.error = None;
         self.key_not_found = false;
         self.run = None;
@@ -462,7 +483,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     pub fn is_loading(&self) -> bool {
         match self.turn {
             Turn::Idle => self.need().is_some(),
-            Turn::UnderWay { .. } | Turn::Pause(_) => true,
+            Turn::UnderWay { .. } | Turn::Failed(_) | Turn::Pause(_) => true,
             Turn::Stopped => false,
         }
     }
@@ -518,15 +539,19 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         let at = match self.turn {
             Turn::Stopped => return None,
             Turn::UnderWay { since, .. } => since + TIMEOUT,
-            Turn::Pause(until) => until?,
+            // `tick` has begun the pause.
+            Turn::Failed(pause) => now + pause,
+            Turn::Pause(until) => until,
             Turn::Idle => {
                 let ask = self.need()?;
-                match self.last_fast.map(|at| at + QUIET) {
-                    Some(quiet) if !reached(now, quiet) => quiet,
-                    _ => {
-                        self.send(now, ask);
-                        now + TIMEOUT
-                    }
+                let quiet = self.last_fast.map(|at| at + QUIET);
+                let again = self.last_again.filter(|_| ask.again).map(|at| at + AGAIN);
+                let from = quiet.into_iter().chain(again).fold(now, f64::max);
+                if reached(now, from) {
+                    self.send(now, ask);
+                    now + TIMEOUT
+                } else {
+                    from
                 }
             }
         };
@@ -541,12 +566,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             }
         }
         match self.turn {
-            Turn::Pause(None) => {
-                let doublings = self.failures.saturating_sub(1).min(5);
-                let pause = f64::from(1u32 << doublings).min(LONGEST_PAUSE);
-                self.turn = Turn::Pause(Some(now + pause));
-            }
-            Turn::Pause(Some(until)) if reached(now, until) => self.turn = Turn::Idle,
+            Turn::Failed(pause) => self.turn = Turn::Pause(now + pause),
+            Turn::Pause(until) if reached(now, until) => self.turn = Turn::Idle,
             _ => {}
         }
     }
@@ -593,6 +614,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             Some(_) => RequestKind::Move,
             None => RequestKind::Open,
         };
+        if ask.key.is_none() && overlap(&ask.rows, &self.held.range()) {
+            self.last_again = Some(now);
+        }
         if self.run.is_none() {
             // An answer to `Open` takes the place of all rows.
             let loaded = match kind {
@@ -663,12 +687,14 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     }
 
     /// The next rows to ask for: those the app wants to go to, then the first
-    /// that are missing on the screen, then the nearer end of the held range.
+    /// that are blank on the screen, then those beyond the nearer end of the
+    /// held range, then those to read again.
     fn need(&self) -> Option<Ask<K>> {
         let ask = |rows: Range<u64>, anchor| Ask {
             rows,
             anchor,
             key: None,
+            again: false,
         };
         let page = self.page();
         if let Some(Goal::Key(key)) = &self.goal {
@@ -676,6 +702,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
                 rows: 0..self.screen().saturating_add(1).saturating_add(page),
                 anchor: 0,
                 key: Some(key.clone()),
+                again: false,
             });
         }
         if self.list.is_none() {
@@ -687,7 +714,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             return Some(ask(start..end, first.min(end - 1)));
         }
         let (drawn, wanted) = (self.drawn(), self.wanted());
-        // Up to a row that is there.
+        let held = self.held.range();
+        // Up to a row that needs no reading.
         let until = |from: u64| {
             let end = self.held.first_loaded(from..wanted.end);
             from..end.unwrap_or(wanted.end)
@@ -699,40 +727,67 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             let most = limit.map_or(u64::MAX, |limit| limit.rows);
             rows.start.max(rows.end.saturating_sub(most))
         };
-        if let Some(row) = self.held.first_missing(drawn.clone()) {
-            if self.held.all_stale() && self.limit.is_none() {
-                // In one answer, which shows whether a key is there twice.
+        // All in one answer, which shows whether a key is there twice.
+        let whole = self.held.all_stale() && self.limit.is_none();
+
+        let row = if held.contains(&drawn.start) {
+            held.end
+        } else {
+            drawn.start
+        };
+        if drawn.contains(&row) {
+            if whole {
                 return Some(ask(wanted, row));
             }
-            // From the first missing row on, so that an answer cut short
-            // fills the screen first. But a gap above the held rows has to
-            // be closed from below, as those above the screen.
-            let rows = until(row);
-            let above = row < self.held.range().start && rows.end < wanted.end;
-            let start = if above { heeding_limit(&rows) } else { row };
-            return Some(ask(start..rows.end, start));
+            // From the first blank row on, so that an answer cut short fills
+            // the screen first. But a gap above held rows on the screen has to
+            // be closed from below.
+            let gap = row < held.start && held.start < drawn.end;
+            let start = if gap {
+                heeding_limit(&(row..held.start))
+            } else {
+                row
+            };
+            return Some(ask(start..until(row).end, start));
         }
-        if self.held.is_empty() {
+        if held.is_empty() {
             return None;
         }
-        // The loaded rows next to the screen, if they are fewer than a
-        // quarter of a page and the list has more.
-        let few = |rows: u64| rows.saturating_mul(4) < page;
-        let after = (self.held)
-            .first_missing(drawn.end..wanted.end)
-            .filter(|row| few(row - drawn.end));
-        let before = (self.held)
-            .last_missing(wanted.start..drawn.start)
-            .filter(|row| few(drawn.start - 1 - row));
-        match (before, after) {
-            (Some(row), after) if after.is_none_or(|a| drawn.start - 1 - row < a - drawn.end) => {
-                let far = self.held.last_loaded(wanted.start..row);
-                let rows = far.map_or(wanted.start, |row| row + 1)..row + 1;
-                Some(ask(heeding_limit(&rows)..rows.end, row))
+
+        // Rows next to the screen, if fewer than a quarter of a page are
+        // between: those of the nearer side.
+        let nearer = |before: Option<u64>, after: Option<u64>| {
+            let few = |rows: &u64| rows.saturating_mul(4) < page;
+            let above = before
+                .map(|row| drawn.start.saturating_sub(row + 1))
+                .filter(few);
+            let below = after.map(|row| row.saturating_sub(drawn.end)).filter(few);
+            match (above, below) {
+                (Some(above), below) if below.is_none_or(|below| above < below) => {
+                    let row = before?;
+                    let far = self.held.last_loaded(wanted.start..row);
+                    let rows = far.map_or(wanted.start, |row| row + 1)..row + 1;
+                    Some(ask(heeding_limit(&rows)..rows.end, row))
+                }
+                (_, Some(_)) => after.map(|row| ask(until(row), row)),
+                _ => None,
             }
-            (_, Some(row)) => Some(ask(until(row), row)),
-            _ => None,
+        };
+        let before = held.start.checked_sub(1).filter(|&row| row >= wanted.start);
+        let after = Some(held.end).filter(|&row| row < wanted.end);
+        if let Some(ask) = nearer(before, after) {
+            return Some(ask);
         }
+
+        let old = match self.held.first_stale(drawn.clone()) {
+            Some(row) => ask(until(row), row),
+            None => nearer(
+                self.held.last_stale(wanted.start..drawn.start),
+                self.held.first_stale(drawn.end..wanted.end),
+            )?,
+        };
+        let old = if whole { ask(wanted, old.anchor) } else { old };
+        Some(Ask { again: true, ..old })
     }
 
     /// Stores the answer to `ask`. Whether it was of use.
@@ -757,10 +812,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
         let new = window.first..window.first.saturating_add(sent).min(window.count);
         if kind == RequestKind::Open {
-            // The rows of the older list go, unless this answer is a failure.
+            // The rows are those of the older list, unless this answer is a
+            // failure.
             let drawn = self.drawn();
             if overlap(&new, &drawn) || !overlap(&ask.rows, &drawn) {
-                self.held.cut(0);
+                self.held.mark_stale(0);
             }
         }
         let (wanted, drawn) = (self.wanted(), self.drawn());
@@ -773,8 +829,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             self.retry(kind, NOTHING_NEW);
             return false;
         }
-        let progress = stored.useful && !stored.list_changed;
-        self.judge(next.is_none(), progress);
+        self.judge(next.is_none(), stored.useful, stored.list_changed);
         true
     }
 
@@ -800,30 +855,32 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
     /// Whether the store asks on at once after an answer that it took, or
     /// pauses. The module's docs say why this ends.
-    fn judge(&mut self, complete: bool, progress: bool) {
+    fn judge(&mut self, complete: bool, useful: bool, list_changed: bool) {
         let loaded = self.held.loaded_rows();
         // Without a run the view has moved since the request.
         let run = self.run.as_mut();
-        let progress = progress && run.as_ref().is_none_or(|run| loaded > run.loaded);
-        if complete || progress {
+        if complete || useful {
             self.error = None;
+            self.failures = 0;
         }
         if complete {
-            self.failures = 0;
+            self.unsettled = 0;
         }
         let Some(run) = run else { return };
         if complete {
             self.run = None;
             return;
         }
-        run.loaded = loaded;
         run.left = run.left.saturating_sub(1);
+        let progress = useful && !list_changed && loaded > run.loaded;
         let excused = progress || run.excuses > 0;
         if !progress {
             run.excuses = run.excuses.saturating_sub(1);
         }
+        run.loaded = loaded;
         if run.left == 0 || !excused {
-            self.pause(UNSETTLED);
+            self.unsettled = self.unsettled.saturating_add(1);
+            self.pause(self.unsettled, UNSETTLED);
         }
     }
 
@@ -831,15 +888,17 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         if kind == RequestKind::Open {
             self.list = None;
         }
-        self.pause(why);
+        self.failures = self.failures.saturating_add(1);
+        self.pause(self.failures, why);
     }
 
-    fn pause(&mut self, why: impl Into<String>) {
+    /// Pauses after the `nth` failure of its sort in a row.
+    fn pause(&mut self, nth: u32, why: impl Into<String>) {
         self.outbox = None;
         self.run = None;
-        self.failures = self.failures.saturating_add(1);
         self.error = Some(why.into());
-        self.turn = Turn::Pause(None);
+        let doublings = nth.saturating_sub(1).min(5);
+        self.turn = Turn::Failed(f64::from(1u32 << doublings).min(LONGEST_PAUSE));
     }
 
     fn stop(&mut self, why: String) {

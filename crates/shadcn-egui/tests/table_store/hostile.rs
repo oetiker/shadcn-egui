@@ -19,11 +19,9 @@ fn rest_soon(d: &mut Driver, what: &str) {
     d.rest();
     let requests = d.requests() - requests;
     assert!(requests <= most, "{what}: {requests} requests");
-    assert!(
-        d.now - now < 0.06 * most as f64,
-        "{what}: {} s",
-        d.now - now
-    );
+    // A quarter of a second between two of them, but no pause.
+    let least = 0.31 * requests as f64 + 0.1;
+    assert!(d.now - now < least, "{what}: {} s", d.now - now);
     d.check_no_blank();
 }
 
@@ -110,15 +108,16 @@ fn untold_changes_at_random_leave_no_hole() {
 
 /// Plays a table of `screen` rows, which stands still at the list's end, against
 /// `answer` without any time in between; the requests until the store pauses
-/// or has all it wants.
+/// or has all it wants. Shorter waits than a pause take no part.
 fn run(
     store: &mut Store,
-    now: f64,
+    mut now: f64,
     screen: f32,
     mut answer: impl FnMut(&RowRequest<u32>) -> RowWindow<Row, u32>,
 ) -> usize {
     let mut top = 0.0_f64;
-    for requests in 0..3000 {
+    let mut requests = 0;
+    while requests < 3000 {
         let frame = store.begin_frame(now);
         let end = frame.count.map_or(0.0, |n| n as f64 - f64::from(screen));
         top = frame
@@ -136,10 +135,15 @@ fn run(
             user_input: false,
             focus: None,
         };
-        store.end_frame(now, shown);
+        let wake = store.end_frame(now, shown);
         let Some(request) = store.take_requests().pop() else {
-            return requests;
+            match wake {
+                Some(wake) if wake < 0.5 => now += wake,
+                _ => return requests,
+            }
+            continue;
         };
+        requests += 1;
         let window = answer(&request);
         store.answer(request.id, window);
     }
@@ -249,9 +253,11 @@ fn one_row_in_each_answer_fills_the_screen() {
     assert_eq!(d.held().len(), WANTED);
     d.server.network.most = 1;
     d.store.reopen();
-    d.show(0.0);
-    d.wait(0.9);
-    assert_eq!((d.store.is_loading(), d.store.error()), (false, None));
+    let (now, before) = (d.now, d.requests());
+    d.rest();
+    // They wait for each other, but there is no pause.
+    assert!(d.now - now < 0.26 * (d.requests() - before) as f64);
+    d.check_drawn();
 }
 
 /// The requests for a scroll of 1000 rows upwards, when the first of them
@@ -498,4 +504,131 @@ fn a_key_that_is_gone_from_its_row_is_asked_for_by_key() {
     d.rest();
     assert_eq!(d.top, 705.0);
     d.check_drawn();
+}
+
+/// The seconds for a scroll of 1000 rows, 20 in a second, of a user who
+/// waits for blank rows, while each third request fails.
+fn seconds_with_failures(most: usize, down: bool) -> f64 {
+    let mut d = driver(3000);
+    d.store.scroll_to_index(if down { 500 } else { 1500 });
+    d.rest();
+    d.server.network.most = most;
+    d.server.network.fails_each = 3;
+    let (start, from) = (d.now, d.top);
+    let rows = if down { 1.0 } else { -1.0 } / 3.0;
+    while (d.top - from).abs() < 1000.0 {
+        let blank = d.drawn().any(|row| d.store.get(row).is_none());
+        d.step(if blank { 0.0 } else { rows });
+        assert!(d.now - start < 200.0, "{most} rows, down {down}: {}", d.top);
+    }
+    d.now - start
+}
+
+#[test]
+fn rule5_an_answer_with_rows_ends_the_row_of_failures() {
+    // The scroll itself takes 50 seconds. At a limit of 5 rows the 1000 rows
+    // take 200 requests, and each other one a second after a failure.
+    let up = seconds_with_failures(20, false);
+    let down = seconds_with_failures(5, true);
+    println!("{up} s, {down} s");
+    assert!(up < 65.0, "{up} s");
+    assert!(down < 130.0, "{down} s");
+}
+
+#[test]
+fn rule7_untold_changes_are_read_again_every_250_ms_at_most() {
+    let mut d = driver(5000);
+    d.server.network.most = 50;
+    d.rest();
+    let before = d.requests();
+    // For a minute 10 rows per second, and a new row at the top each 0.3 s.
+    for frame in 0..3600 {
+        if frame % 18 == 0 {
+            d.server.insert_untold(0, 1);
+        }
+        d.step(1.0 / 6.0);
+        d.check_no_blank();
+    }
+    // Four in each of the 60 seconds, and those for the 600 rows that came
+    // into view, 25 at least by each.
+    let requests = d.requests() - before;
+    assert!(
+        requests <= 4 * 60 + 600 / 25,
+        "{requests} requests in a minute"
+    );
+    // Rows that are only old wait, blank ones do not.
+    d.rest();
+    d.server.insert_untold(0, 1);
+    for jump in 1..=5 {
+        d.store.scroll_to_index(1000 + jump * 300);
+        d.show(0.0);
+        // The answer under way and the one for this place.
+        d.wait(0.12);
+        d.check_no_blank();
+    }
+}
+
+/// Plays 40 rounds of scrolls and untold changes of the list, and checks in
+/// each frame that no row on the screen which had contents lost them.
+fn check_rows_stay(seed: u64, most: usize) {
+    let mut rng = Rng::new(seed);
+    let mut d = driver(1000);
+    d.screen = 60.0;
+    d.server.network.most = most;
+    d.store.scroll_to_index(400);
+    d.rest();
+    let mut had: Vec<u64> = d.drawn().collect();
+    for round in 0..40 {
+        let at = rng.below(d.server.rows.len() as u64 - 40) as usize;
+        match rng.below(4) {
+            0 => d.server.insert_untold(at, 1 + rng.below(30) as u32),
+            1 => drop(d.server.rows.drain(at..at + 1 + rng.below(30) as usize)),
+            2 => d.store.reopen(),
+            _ => {}
+        }
+        let speed = rng.unit() * 3.0 - 1.5;
+        for _ in 0..20 {
+            d.step(speed);
+            let shown = |row: &u64| d.store.get(*row).is_some();
+            let lost = had
+                .iter()
+                .find(|row| d.drawn().contains(row) && !shown(row));
+            assert_eq!(lost, None, "seed {seed}, {most} rows, round {round}");
+            had = d.drawn().filter(shown).collect();
+        }
+    }
+    d.rest();
+    d.check_no_blank();
+}
+
+#[test]
+fn rows_stay_on_the_screen_until_they_are_read_again() {
+    for seed in 0..60 {
+        for most in [5, 50, usize::MAX] {
+            check_rows_stay(seed, most);
+        }
+    }
+}
+
+#[test]
+fn a_key_is_known_at_its_new_index_when_the_old_place_is_read_again() {
+    let mut store = Store::new();
+    let request = ask(&mut store, 0.0, 0);
+    store.answer(request.id, window(1000, 0..121));
+    // One row more at the top: row 120 is now at 121, and the server sends 29.
+    let moved = |first: u32, end: u32| {
+        let rows = (first..end).map(|at| (at - 1, (at - 1, 1))).collect();
+        RowWindow::from_offset(1001, u64::from(first), rows)
+    };
+    let request = ask(&mut store, 1.0, 80);
+    assert_eq!(request.offset(), Some(121));
+    store.answer(request.id, moved(121, 150));
+    // Until its place is read again, the old row stays.
+    assert_eq!(store.get(120), Some((&120, &(120, 0))));
+    assert_eq!(store.get(121), Some((&120, &(120, 1))));
+    let request = ask(&mut store, 2.0, 80);
+    assert_eq!(request.offset(), Some(79));
+    store.answer(request.id, moved(79, 121));
+    assert_eq!(store.get(120), Some((&119, &(119, 1))));
+    assert_eq!(store.update(&120, |row| row.1), Some(1));
 }
