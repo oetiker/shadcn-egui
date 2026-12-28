@@ -60,6 +60,7 @@ pub struct Network {
     pub fails: f64,
 }
 
+#[derive(Clone)]
 pub struct Server {
     pub rows: Vec<(Key, Row)>,
     pub network: Network,
@@ -153,10 +154,15 @@ impl Server {
 
     /// Puts `n` new rows at `at` and tells the open list.
     pub fn insert(&mut self, now: f64, at: usize, n: u32) {
+        self.insert_untold(at, n);
+        self.moved(now, at);
+    }
+
+    /// Puts `n` new rows at `at`, as a server that tells nobody.
+    pub fn insert_untold(&mut self, at: usize, n: u32) {
         let new = self.next_key..self.next_key + n;
         self.next_key += n;
         self.rows.splice(at..at, new.map(|key| (key, (key, 0))));
-        self.moved(now, at);
     }
 
     /// Takes rows out and tells the open list.
@@ -200,6 +206,7 @@ const MOST_FRAMES: u32 = 100_000;
 const MOST_REQUESTS: usize = 2_000;
 
 /// The table in front of a store, with time and a user.
+#[derive(Clone)]
 pub struct Driver {
     pub store: Store,
     pub server: Server,
@@ -276,7 +283,7 @@ impl Driver {
         }
     }
 
-    fn pass(&mut self, rows: f64) {
+    pub fn pass(&mut self, rows: f64) {
         let frame = self.store.begin_frame(self.now);
         let screen = f64::from(self.screen);
         // Before the first answer there is nothing to scroll.
@@ -292,7 +299,8 @@ impl Driver {
         let shown = RowsShown {
             first: first_row,
             offset: (self.top - first) as f32,
-            drawn: first_row.saturating_sub(1)..(below + 1).min(frame.count.unwrap_or(u64::MAX)),
+            drawn: first_row.saturating_sub(1)
+                ..(below.saturating_add(1)).min(frame.count.unwrap_or(u64::MAX)),
             screen_rows: self.screen,
             user_input: rows != 0.0,
             focus: self.focus,
@@ -355,6 +363,12 @@ impl Driver {
         (0..count)
             .filter(|&i| self.store.get(i).is_some())
             .collect()
+    }
+
+    /// Checks that each drawn row has contents, if not the newest.
+    pub fn check_no_blank(&self) {
+        let blank = self.drawn().find(|&row| self.store.get(row).is_none());
+        assert_eq!((blank, self.store.error()), (None, None));
     }
 
     /// Checks that the drawn rows are those of the server.

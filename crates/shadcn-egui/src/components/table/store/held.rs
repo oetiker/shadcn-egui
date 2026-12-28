@@ -9,20 +9,34 @@ use std::ops::Range;
 /// A place in the held range.
 #[derive(Clone, Debug)]
 enum Slot<T, K> {
-    Row(K, T),
-    /// Not read yet: only while an answer is stored.
+    Row {
+        key: K,
+        row: T,
+        /// The list may have changed since: shown until it is read again.
+        stale: bool,
+    },
+    /// To be read: only while an answer is stored, or where the row's key
+    /// came with another index.
     Missing,
-    /// Its key came with another index: to be read again.
-    Moved,
-    /// The server has its key at another index too, where the row is held.
+    /// One answer had its key twice, and the row is held at the later index.
     /// Asking again would bring the same, so it counts as loaded.
     Double,
 }
 
 impl<T, K> Slot<T, K> {
     fn loaded(&self) -> bool {
-        matches!(self, Self::Row(..) | Self::Double)
+        matches!(self, Self::Row { stale: false, .. } | Self::Double)
     }
+}
+
+/// What the rows of an answer did to the held ones.
+pub(super) struct Stored {
+    /// They brought a row that was missing on the screen or next to the held
+    /// ones.
+    pub(super) useful: bool,
+    /// A key of theirs was held at an index they do not have. So the list
+    /// changed, and all held rows are to be read again.
+    pub(super) list_changed: bool,
 }
 
 /// The row that has the focus, while it is out of the held range.
@@ -76,9 +90,50 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         self.slots.get(to_usize(index.checked_sub(self.start)?))
     }
 
+    /// Whether there are rows, and none of them is loaded.
+    pub(super) fn all_stale(&self) -> bool {
+        !self.is_empty() && !self.slots.iter().any(Slot::loaded)
+    }
+
     /// Whether there is no use in asking for this row.
     pub(super) fn loaded(&self, index: u64) -> bool {
         self.slot(index).is_some_and(Slot::loaded)
+    }
+
+    /// The first row of `rows` to ask for.
+    pub(super) fn first_missing(&self, rows: Range<u64>) -> Option<u64> {
+        // A row out of the held range is missing: no walk over those.
+        let held = self.range();
+        if !held.contains(&rows.start) {
+            return (!rows.is_empty()).then_some(rows.start);
+        }
+        let end = rows.end.min(held.end);
+        (rows.start..end)
+            .find(|&row| !self.loaded(row))
+            .or((end < rows.end).then_some(end))
+    }
+
+    /// The last row of `rows` to ask for.
+    pub(super) fn last_missing(&self, rows: Range<u64>) -> Option<u64> {
+        let held = self.range();
+        if rows.is_empty() || !held.contains(&(rows.end - 1)) {
+            return rows.end.checked_sub(1).filter(|_| !rows.is_empty());
+        }
+        let start = rows.start.max(held.start);
+        (start..rows.end)
+            .rev()
+            .find(|&row| !self.loaded(row))
+            .or((rows.start < start).then(|| start - 1))
+    }
+
+    /// The first loaded row of `rows`.
+    pub(super) fn first_loaded(&self, rows: Range<u64>) -> Option<u64> {
+        clip(rows, self.range()).find(|&row| self.loaded(row))
+    }
+
+    /// The last loaded row of `rows`.
+    pub(super) fn last_loaded(&self, rows: Range<u64>) -> Option<u64> {
+        clip(rows, self.range()).rev().find(|&row| self.loaded(row))
     }
 
     pub(super) fn loaded_rows(&self) -> usize {
@@ -87,7 +142,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
 
     /// The row at `index`, also the focused one out of the range.
     pub(super) fn get(&self, index: u64) -> Option<(&K, &T)> {
-        if let Some(Slot::Row(key, row)) = self.slot(index) {
+        if let Some(Slot::Row { key, row, .. }) = self.slot(index) {
             return Some((key, row));
         }
         let focused = self.focused.as_ref().filter(|f| f.index == index);
@@ -105,7 +160,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         }
         let at = to_usize(self.places.get(key)? - self.start);
         match self.slots.get_mut(at) {
-            Some(Slot::Row(_, row)) => Some(row),
+            Some(Slot::Row { row, .. }) => Some(row),
             _ => None,
         }
     }
@@ -143,7 +198,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
 
     /// A row left the held range; the one that has the focus is kept.
     fn release(&mut self, index: u64, slot: Option<Slot<T, K>>) {
-        let Some(Slot::Row(key, row)) = slot else {
+        let Some(Slot::Row { key, row, .. }) = slot else {
             return;
         };
         self.places.remove(&key);
@@ -153,8 +208,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     }
 
     /// Stores the rows of an answer, which are at `new` and begin at `first`, as
-    /// far as they are worth it. Whether they brought a row that was missing
-    /// on the screen or next to the held ones.
+    /// far as they are worth it.
     pub(super) fn store(
         &mut self,
         first: u64,
@@ -162,7 +216,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         new: Range<u64>,
         wanted: Range<u64>,
         drawn: Range<u64>,
-    ) -> bool {
+    ) -> Stored {
         self.trim(wanted.clone());
         let new = clip(new, wanted);
         let held = self.range();
@@ -184,7 +238,10 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
             for (index, (key, row)) in (first..=u64::MAX).zip(rows) {
                 self.refresh_focused(index, key, row);
             }
-            return false;
+            return Stored {
+                useful: false,
+                list_changed: false,
+            };
         }
         if self.slots.is_empty() {
             self.start = new.start;
@@ -197,6 +254,7 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
             self.slots.push_back(Slot::Missing);
         }
         let mut filled = Vec::new();
+        let mut list_changed = false;
         for (index, (key, row)) in (first..=u64::MAX).zip(rows) {
             if !new.contains(&index) {
                 self.refresh_focused(index, key, row);
@@ -205,10 +263,26 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
             if !self.loaded(index) {
                 filled.push(index);
             }
-            self.put(index, key, row, new.clone());
+            list_changed |= self.put(index, key, row, new.clone());
         }
         // A key that came twice may have emptied its first place again.
-        (filled.into_iter()).any(|row| self.loaded(row) && (joins || drawn.contains(&row)))
+        let useful =
+            (filled.into_iter()).any(|row| self.loaded(row) && (joins || drawn.contains(&row)));
+        if list_changed {
+            // Those of this answer too: where the server has the key at two
+            // places, only an answer with both can tell.
+            for slot in &mut self.slots {
+                match slot {
+                    Slot::Row { stale, .. } => *stale = true,
+                    Slot::Double => *slot = Slot::Missing,
+                    Slot::Missing => {}
+                }
+            }
+        }
+        Stored {
+            useful,
+            list_changed,
+        }
     }
 
     /// New contents for the focused row, from rows that are not held.
@@ -219,28 +293,32 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     }
 
     /// Puts a row at a held index. A key is held once: at its new index.
-    /// `answer` is where the rows are that came with this one.
-    pub(super) fn put(&mut self, index: u64, key: K, row: T, answer: Range<u64>) {
+    /// `answer` is where the rows are that came with this one. Whether the key
+    /// shows that the list changed: it was loaded at an index outside.
+    pub(super) fn put(&mut self, index: u64, key: K, row: T, answer: Range<u64>) -> bool {
         let at = |index: u64| to_usize(index - self.start);
         let here = at(index);
-        if let Some(&old) = self.places.get(&key).filter(|&&old| old != index) {
-            // This place was read again as its key had moved, and now the key
-            // is back: the server has it twice. Without this the two places
-            // would take it from each other for ever.
-            let twice = answer.contains(&old) || matches!(self.slots[here], Slot::Moved);
-            let old = at(old);
-            self.slots[old] = if twice { Slot::Double } else { Slot::Moved };
+        let mut list_changed = false;
+        if let Some(old) = self.places.remove(&key).filter(|&old| old != index) {
+            let twice = answer.contains(&old);
+            let old = &mut self.slots[at(old)];
+            list_changed = !twice && old.loaded();
+            *old = if twice { Slot::Double } else { Slot::Missing };
         }
-        self.places.remove(&key);
         let before = std::mem::replace(&mut self.slots[here], Slot::Missing);
         // The row before with the same key was found by its place only.
-        if !matches!(&before, Slot::Row(old, _) if *old == key) {
+        if !matches!(&before, Slot::Row { key: old, .. } if *old == key) {
             self.release(index, Some(before));
         }
         if self.focused.as_ref().is_some_and(|f| f.key == key) {
             self.focused = None;
         }
         self.places.insert(key.clone(), index);
-        self.slots[here] = Slot::Row(key, row);
+        self.slots[here] = Slot::Row {
+            key,
+            row,
+            stale: false,
+        };
+        list_changed
     }
 }

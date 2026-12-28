@@ -1,6 +1,7 @@
 //! `RemoteRows` against a fake server, without a `Ui`: the rules of the design
 //! "Table with remote rows", section 4.3.
 
+mod hostile;
 mod server;
 
 use server::{Driver, Message, Rng, Row, Server, Store};
@@ -382,40 +383,6 @@ fn rule4_a_list_that_shrinks_with_each_answer_ends_in_a_pause() {
     });
     assert!(requests <= 5, "{requests} requests");
     assert!(store.error().is_some() && store.is_loading());
-}
-
-#[test]
-fn rule4_rows_that_trade_places_end_in_a_pause() {
-    let mut store = Store::new();
-    let request = ask(&mut store, 0.0, 0);
-    store.answer(request.id, window(1000, 0..10));
-    // The key of row 8 comes again further down, so row 8 is missing.
-    let mut keys: Vec<u32> = (0..121).collect();
-    keys[12] = 8;
-    let request = ask(&mut store, 1.0, 0);
-    let rows = keys[10..].iter().map(|&key| (key, (key, 0))).collect();
-    assert!(store.answer(request.id, RowWindow::from_offset(1000, 10, rows)));
-    // From now on each answer has the missing row, but gives the row next to
-    // it the key of the one after that, up and down the screen.
-    let (mut fresh, mut down) = (5000, true);
-    let requests = until_pause(&mut store, 0, |request| {
-        let at = request.offset().expect("an index") as usize;
-        assert_eq!(request.limit(), Some(1));
-        down = if down { at + 2 <= 20 } else { at < 2 };
-        let (next, far) = if down {
-            (at + 1, at + 2)
-        } else {
-            (at - 1, at - 2)
-        };
-        fresh += 1;
-        keys[at] = fresh;
-        keys[next] = keys[far];
-        let first = at.min(next);
-        let rows = keys[first..first + 2].iter().map(|&key| (key, (key, 0)));
-        RowWindow::from_offset(1000, first as u64, rows.collect())
-    });
-    assert!((3..=5).contains(&requests), "{requests} requests");
-    assert!(store.error().is_some());
 }
 
 #[test]

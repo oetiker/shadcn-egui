@@ -1,0 +1,501 @@
+//! Servers that change without a word, count wrong, cut their answers or
+//! talk nonsense: the rows get complete, and no run of requests is endless.
+
+use crate::server::{Driver, Rng, Row, Server, Store};
+use crate::{ask, asked, driver, pass, window};
+use shadcn_egui::components::table::{
+    RequestId, RowAnchor, RowChange, RowFailure, RowRequest, RowWindow, RowsShown,
+};
+
+/// The rows worth holding with 20 rows on the screen: these, one on each
+/// side and a page on each side.
+const WANTED: usize = 222;
+
+/// Rests, and checks that the screen got complete soon and without a pause.
+fn rest_soon(d: &mut Driver, what: &str) {
+    // A page and more from a server with a limit of 10 rows.
+    let most = if d.server.network.most < 50 { 30 } else { 8 };
+    let (now, requests) = (d.now, d.requests());
+    d.rest();
+    let requests = d.requests() - requests;
+    assert!(requests <= most, "{what}: {requests} requests");
+    assert!(
+        d.now - now < 0.06 * most as f64,
+        "{what}: {} s",
+        d.now - now
+    );
+    d.check_no_blank();
+}
+
+#[test]
+fn rows_inserted_untold_leave_no_hole() {
+    for most in [10, 50, usize::MAX] {
+        for n in [1, 3, 30] {
+            let mut d = driver(1000);
+            d.server.network.most = most;
+            d.rest();
+            d.server.insert_untold(0, n);
+            for step in 0..150 {
+                d.step(1.0);
+                rest_soon(&mut d.clone(), &format!("{n} rows, {most}, {step}"));
+            }
+        }
+    }
+    // The held rows were found to be old, so all are read again.
+    let mut d = driver(1000);
+    d.rest();
+    d.server.insert_untold(0, 1);
+    d.store.scroll_to_index(80);
+    rest_soon(&mut d, "a jump");
+    d.check_drawn();
+}
+
+#[test]
+fn the_place_of_a_double_key_is_read_again_with_the_others() {
+    let mut d = driver(1000);
+    d.server.network.most = 50;
+    d.server.rows[7].0 = 5;
+    d.rest();
+    assert_eq!(d.store.get(5), None);
+    // The server puts it right, which a change of the list brings to light.
+    d.server.rows[7].0 = 7;
+    d.server.insert_untold(20, 1);
+    d.scroll(1.5, 1.0);
+    rest_soon(&mut d, "further down");
+    d.store.scroll_to_first();
+    rest_soon(&mut d, "back");
+    d.check_drawn();
+}
+
+#[test]
+fn rows_deleted_untold_leave_no_hole() {
+    for most in [10, 50, usize::MAX] {
+        for n in [1, 3, 30] {
+            let mut d = driver(1000);
+            d.server.network.most = most;
+            d.store.scroll_to_index(600);
+            d.rest();
+            d.server.rows.drain(..n);
+            for step in 0..150 {
+                d.step(-1.0);
+                rest_soon(&mut d.clone(), &format!("{n} rows, {most}, {step}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn untold_changes_at_random_leave_no_hole() {
+    for seed in 0..60 {
+        println!("seed {seed}");
+        let mut rng = Rng::new(seed);
+        let mut d = driver(2000);
+        d.rest();
+        for _ in 0..200 {
+            for _ in 0..6 {
+                d.step(rng.unit() * 0.8 - 0.2);
+            }
+            if rng.chance(0.03) {
+                let at = rng.below(d.server.rows.len() as u64) as usize;
+                if rng.chance(0.5) {
+                    d.server.insert_untold(at, 1);
+                } else {
+                    d.server.rows.remove(at);
+                }
+            }
+        }
+        rest_soon(&mut d, "at rest");
+    }
+}
+
+/// Plays a table of `screen` rows, which stands still at the list's end, against
+/// `answer` without any time in between; the requests until the store pauses
+/// or has all it wants.
+fn run(
+    store: &mut Store,
+    now: f64,
+    screen: f32,
+    mut answer: impl FnMut(&RowRequest<u32>) -> RowWindow<Row, u32>,
+) -> usize {
+    let mut top = 0.0_f64;
+    for requests in 0..3000 {
+        let frame = store.begin_frame(now);
+        let end = frame.count.map_or(0.0, |n| n as f64 - f64::from(screen));
+        top = frame
+            .scroll_to
+            .map_or(top, |row| row as f64)
+            .min(end)
+            .max(0.0);
+        let first = top.floor();
+        let below = (top + f64::from(screen)).ceil() as u64 + 1;
+        let shown = RowsShown {
+            first: first as u64,
+            offset: (top - first) as f32,
+            drawn: (first as u64).saturating_sub(1)..below.min(frame.count.unwrap_or(below)),
+            screen_rows: screen,
+            user_input: false,
+            focus: None,
+        };
+        store.end_frame(now, shown);
+        let Some(request) = store.take_requests().pop() else {
+            return requests;
+        };
+        let window = answer(&request);
+        store.answer(request.id, window);
+    }
+    panic!("no pause after 3000 requests");
+}
+
+/// One row with a key of its own.
+fn one(count: u64, index: u64, key: &mut u32) -> RowWindow<Row, u32> {
+    *key += 1;
+    RowWindow::from_offset(count, index, vec![(*key, (*key, 0))])
+}
+
+#[test]
+fn a_shrinking_list_ends_in_a_pause() {
+    for screen in [20.0, 20.5] {
+        for (start, step) in [(1_000_000, 40), (1_000_000, 1), (1 << 50, 1 << 20)] {
+            let (mut store, mut key, mut count) = (Store::new(), 0, start);
+            run(&mut store, 0.0, screen, |_| window(start, 0..121));
+            store.scroll_to_last();
+            let requests = run(&mut store, 1.0, screen, |_| {
+                count -= step;
+                one(count, count - 1, &mut key)
+            });
+            assert!(requests <= 5, "{requests} at {screen}, {step}");
+            assert!(store.error().is_some() && store.is_loading());
+        }
+    }
+}
+
+#[test]
+fn a_growing_list_ends() {
+    let (mut store, mut key, mut count) = (Store::new(), 0, 1);
+    // Each answer has the row that was missing, and tells of one more.
+    let requests = run(&mut store, 0.0, 20.0, |request| {
+        count += 1;
+        one(count, request.offset().expect("an index"), &mut key)
+    });
+    assert!(requests <= WANTED + 5, "{requests}");
+}
+
+#[test]
+fn a_list_that_shrinks_and_grows_ends_in_a_pause() {
+    let (mut store, mut key, mut long) = (Store::new(), 0, false);
+    run(&mut store, 0.0, 20.0, |_| window(1000, 0..121));
+    store.scroll_to_index(500);
+    let requests = run(&mut store, 1.0, 20.0, |request| {
+        long = !long;
+        let at = request.offset().expect("an index");
+        one(if long { 1000 } else { at + 1 }, at, &mut key)
+    });
+    assert!(requests <= WANTED + 5, "{requests}");
+}
+
+#[test]
+fn a_run_costs_one_request_per_missing_row_at_most() {
+    let (mut store, mut key, mut good) = (Store::new(), 0, 0);
+    run(&mut store, 0.0, 20.0, |_| window(1000, 0..121));
+    store.scroll_to_index(500);
+    // One row at a time, and shortly before all are there a key that comes
+    // again, so that all are read once more.
+    let requests = run(&mut store, 1.0, 20.0, |request| {
+        good += 1;
+        if good % 71 == 0 {
+            key -= 1;
+        }
+        let rows = asked(request);
+        let at = if rows.start < 499 {
+            rows.end - 1
+        } else {
+            rows.start
+        };
+        one(1000, at, &mut key)
+    });
+    // Three excuses alone would allow four times 71.
+    assert!((150..=WANTED + 3).contains(&requests), "{requests}");
+    assert!(store.error().is_some());
+}
+
+#[test]
+fn a_gap_at_the_top_of_the_screen_is_closed_from_below() {
+    // 11 rows are missing above the held ones, and the server sends 10.
+    let mut d = driver(1000);
+    d.server.network.most = 10;
+    d.store.scroll_to_index(600);
+    d.rest();
+    let start = d.held()[0];
+    d.store.scroll_to_index(start - 10);
+    rest_soon(&mut d, "a jump");
+    d.check_drawn();
+}
+
+#[test]
+fn one_row_in_each_answer_fills_the_screen() {
+    let mut d = driver(1000);
+    d.server.network.most = 1;
+    d.server.network.delay = 0.001..0.001;
+    d.store.scroll_to_index(500);
+    d.show(0.0);
+    d.wait(0.9);
+    // Without a pause, which would take a second.
+    d.check_drawn();
+    assert_eq!((d.store.is_loading(), d.store.error()), (false, None));
+    // The same when all rows of an older list are there.
+    d.server.network.most = usize::MAX;
+    d.store.reopen();
+    d.rest();
+    assert_eq!(d.held().len(), WANTED);
+    d.server.network.most = 1;
+    d.store.reopen();
+    d.show(0.0);
+    d.wait(0.9);
+    assert_eq!((d.store.is_loading(), d.store.error()), (false, None));
+}
+
+/// The requests for a scroll of 1000 rows upwards, when the first of them
+/// has an answer of `short` rows and the others of at most `most`.
+fn upwards(short: usize, most: usize) -> usize {
+    let mut d = driver(5000);
+    d.server.network.most = most;
+    d.store.scroll_to_index(4000);
+    d.rest();
+    let before = d.requests();
+    while d.top > 3000.0 {
+        d.server.network.most = if d.requests() == before { short } else { most };
+        d.step(-0.25);
+    }
+    d.rest();
+    d.check_drawn();
+    assert_eq!(d.store.error(), None);
+    d.requests() - before
+}
+
+#[test]
+fn one_short_answer_is_soon_forgotten() {
+    let normal = upwards(usize::MAX, usize::MAX);
+    assert!(normal <= 16, "{normal}");
+    for short in [1, 5, 50] {
+        let requests = upwards(short, usize::MAX);
+        assert!(
+            requests <= normal + 3,
+            "{short} rows: {requests}, not {normal}"
+        );
+    }
+    // A true limit: 20 requests are the least.
+    let limited = upwards(50, 50);
+    assert!(limited <= 35, "{limited}");
+}
+
+#[test]
+fn rows_that_trade_places_end_in_a_pause() {
+    let mut store = Store::new();
+    let first = ask(&mut store, 0.0, 0);
+    store.answer(first.id, window(1000, 0..10));
+    let mut fresh = 5000;
+    // The rows are of use, so each answer is taken. But after some new rows,
+    // the key of the last one comes again at the next index.
+    let mut taken = Vec::new();
+    while let Some(request) = pass(&mut store, 1.0, 0).1 {
+        let at = asked(&request).start;
+        let rows = match at.checked_sub(1).and_then(|last| store.get(last)) {
+            Some((&key, _)) => vec![(key, (key, 0))],
+            None => (0..5).map(|i| (fresh + i, (0, 0))).collect(),
+        };
+        fresh += 5;
+        taken.push(store.answer(request.id, RowWindow::from_offset(1000, at, rows)));
+        assert!(taken.len() < 20, "no pause");
+    }
+    assert!(taken.iter().all(|&taken| taken), "{taken:?}");
+    assert_eq!(store.error(), Some("the list changes while it is read"));
+    assert_eq!(pass(&mut store, 1.0, 0).0, Some(1.0));
+    // The list is still open.
+    assert_eq!(ask(&mut store, 2.0, 0).list, first.list);
+}
+
+#[test]
+fn key_not_found_is_told_until_the_view_moves() {
+    let not_found = Some("the key was not found");
+    let search = || {
+        let mut d = Driver::new(Store::new().anchor_by_key(true), Server::new(1000));
+        // Also when the list opens with it, and rows follow.
+        d.store.scroll_to_key(5000);
+        d.rest();
+        d.check_drawn();
+        assert_eq!(d.store.error(), not_found);
+        d
+    };
+    let mut d = search();
+    d.step(1.0);
+    assert_eq!(d.store.error(), None);
+    let mut d = search();
+    d.store.reopen();
+    assert_eq!(d.store.error(), None);
+}
+
+#[test]
+fn rule3_fast_in_a_repeated_pass() {
+    let mut d = driver(100_000);
+    d.rest();
+    let before = d.requests();
+    for _ in 0..30 {
+        d.now += 1.0 / 60.0;
+        d.pass(0.0);
+        d.pass(500.0);
+        assert!(d.store.take_requests().is_empty(), "at {}", d.top);
+    }
+    d.rest();
+    d.check_drawn();
+    assert_eq!(d.requests(), before + 2);
+}
+
+#[test]
+fn a_page_without_end_costs_no_time() {
+    let (done, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut store = Store::new().page_size(usize::MAX);
+        for (now, first) in [(0.0, 0), (1.0, 50), (2.0, 100)] {
+            let request = ask(&mut store, now, 0);
+            assert_eq!(request.offset(), Some(u64::from(first)));
+            store.answer(request.id, window(u64::MAX - 1, first..first + 50));
+        }
+        done.send(()).expect("the test waits");
+    });
+    // A walk over all rows of the list would take years.
+    let wait = std::time::Duration::from_secs(10);
+    end.recv_timeout(wait).expect("no walk over the list");
+}
+
+#[test]
+fn a_key_at_two_far_places_is_found_out() {
+    // The server's limit keeps the two out of one answer.
+    let mut d = driver(1000);
+    d.server.network.most = 20;
+    d.server.rows[110] = (70, (70, 77));
+    d.store.scroll_to_index(80);
+    d.wait(600.0);
+    let first = d.requests();
+    d.wait(600.0);
+    // No storm: a pause of 30 seconds after each attempt at all rows, which
+    // takes this server some 15 answers.
+    let later = d.requests() - first;
+    assert!(later <= 320, "{later} requests in ten minutes");
+}
+
+/// A small version of the review's hostile driver: no panic, bounded runs
+/// and rows, and right rows once the server is good again.
+#[test]
+fn nonsense_then_a_good_server() {
+    const SCREENS: [f32; 5] = [1.0, 0.0, 20.0, 20.5, 60.3];
+    for seed in 0..200 {
+        println!("seed {seed}");
+        let mut rng = Rng::new(seed);
+        let page = [0, 1, 7, 100, 100, 100][rng.below(6) as usize];
+        let by_key = rng.chance(0.5);
+        let store = Store::new().page_size(page).anchor_by_key(by_key);
+        let mut d = Driver::new(store, Server::new(rng.below(3000) as u32));
+        d.screen = SCREENS[rng.below(5) as usize];
+        let rows = page.max(d.screen.ceil() as usize).max(1);
+        let odd = |rng: &mut Rng, near: u64| match rng.below(8) {
+            0 => 0,
+            1 => u64::MAX - rng.below(4),
+            2 => rng.below(300),
+            3 => u64::MAX / 2,
+            _ => near.saturating_add(rng.below(60)).saturating_sub(30),
+        };
+        let mut ids: Vec<RequestId> = Vec::new();
+        let mut last: Option<RowRequest<u32>> = None;
+        let mut in_a_row = 0;
+        for _ in 0..300 {
+            let step = [0.0, 0.016, 0.2, 0.2, rng.unit() * 90.0][rng.below(5) as usize];
+            d.now += step;
+            let mut moved = true;
+            match rng.below(40) {
+                0 => d.store.scroll_to_index(odd(&mut rng, 1000)),
+                1 => d.store.scroll_to_last(),
+                2 if by_key => d.store.scroll_to_key(rng.below(400) as u32),
+                3 => d.store.reset(),
+                4 => d.store.reopen(),
+                5 => d.focus = Some(rng.below(400) as u32),
+                6 => d.focus = None,
+                _ => moved = false,
+            }
+            let scroll = if rng.chance(0.1) {
+                rng.unit() * 133.0 - 60.0
+            } else {
+                0.0
+            };
+            d.pass(scroll);
+            d.pass(0.0);
+            if let Some(request) = d.store.take_requests().pop() {
+                in_a_row = if moved || scroll != 0.0 {
+                    1
+                } else {
+                    in_a_row + 1
+                };
+                assert!(
+                    in_a_row <= 2 * rows + 70,
+                    "seed {seed}: {in_a_row} requests"
+                );
+                ids.push(request.id);
+                last = Some(request);
+            }
+            let Some(request) = &last else { continue };
+            let near = request.offset().unwrap_or(d.drawn().start);
+            let keys = 1 + rng.below(400);
+            let new = 0..rng.below(130);
+            let answer = RowWindow {
+                count: odd(&mut rng, near.saturating_add(100)),
+                first: odd(&mut rng, near),
+                anchor: rng.chance(0.5).then(|| odd(&mut rng, near)),
+                rows: new.map(|_| (rng.below(keys) as u32, (0, 1))).collect(),
+            };
+            match rng.below(12) {
+                0 => {
+                    let id = ids[rng.below(ids.len() as u64) as usize];
+                    let count = d.store.count();
+                    let taken = d.store.answer(id, answer);
+                    assert!(id == request.id || !taken && d.store.count() == count);
+                }
+                1 => d.store.fail(request.id, RowFailure::Retry("down".into())),
+                2 if rng.chance(0.05) => d.store.closed(request.list, "closed"),
+                3 => {
+                    let change = RowChange {
+                        count: odd(&mut rng, near),
+                        stale_from: rng.chance(0.5).then(|| odd(&mut rng, near)),
+                        rows: vec![(odd(&mut rng, near), rng.below(400) as u32, (0, 2))],
+                    };
+                    d.store.changed(request.list, change);
+                    in_a_row = 0;
+                }
+                4 => {}
+                _ => {
+                    d.store.answer(request.id, answer);
+                }
+            }
+        }
+        d.server.network.most = [50, 200, usize::MAX][rng.below(3) as usize];
+        d.focus = None;
+        d.store.reopen();
+        rest_soon(&mut d, &format!("seed {seed}"));
+        if !d.drawn().is_empty() {
+            d.check_drawn();
+        }
+    }
+}
+
+#[test]
+fn a_key_that_is_gone_from_its_row_is_asked_for_by_key() {
+    // Untold changes and key anchors: the jump lands on the row itself.
+    let mut d = Driver::new(Store::new().anchor_by_key(true), Server::new(1000));
+    d.rest();
+    d.server.insert_untold(0, 5);
+    d.store.scroll_to_key(700);
+    d.step(0.0);
+    let anchor = &d.last_request().anchor;
+    assert!(matches!(anchor, RowAnchor::Key { key: 700, .. }));
+    d.rest();
+    assert_eq!(d.top, 705.0);
+    d.check_drawn();
+}

@@ -358,8 +358,12 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    Fewer rows than asked are fine: the next request starts at the first drawn row
    that is missing, with `before = 0`, so the screen fills first. An answer is a
    failure when it brings no row that is missing on the screen or joins the held
-   range, although such rows exist. So it cannot loop. An answer for a place the
-   user has left is no failure.
+   range, although such rows exist. An answer for a place the
+   user has left is no failure. While the view stands still, the store takes three
+   answers after which no more rows are loaded than before (a list that changes, an
+   answer cut short); the next such answer is a failure with its pause, also when it
+   brought rows. And in any case it asks without a pause at most once per missing row,
+   and three times more. So it cannot loop.
 5. **Failures.** `Retry` asks again after 1, 2, 4, up to 30 seconds. No answer
    within 30 seconds counts as `Retry`. `Final` and `closed` stop all requests until
    `reset` or `reopen`. `error()` gives the text; the app shows it.
@@ -373,7 +377,10 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    arrives while a request is under way, its pushed rows are laid over that
    answer by key, and only the rows from `stale_from` on are read once more. The
    app therefore need not keep answers and changes in order. A key is held once:
-   storing it at a new index removes the old copy.
+   storing it at a new index removes the old copy. A key that comes again at an index
+   where it was not held shows a change that nobody announced: all held rows are read
+   again. Only when one answer has a key twice is it a duplicate: the later row stays,
+   and the other place shows a placeholder that stands still, as nothing is due for it.
 8. **No jump.** After a change the store asks at the first visible row, and that
    row keeps its place on the screen although its index changed. With
    `anchor_by_key` this holds always; when the row is gone, the next row that was on
