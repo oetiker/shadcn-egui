@@ -132,11 +132,13 @@ impl Game {
         {
             return "new rows at the top";
         }
-        // Rule 8: the answer does not have the row. By key this is right at the
+        // Rule 8: the answer does not have the row, or the row that is gone was
+        // not in its reach either. By key this is right at the
         // list's top, where the request names index 0, and where the first row
         // is gone: the first one that is left can be out of the answer.
         let index = (before.top + first.1).round() as u64;
-        let read = answered(row.0) && d.answered.iter().any(|row| row.0 == index);
+        let covered = d.answered.iter().any(|row| row.0 == index);
+        let read = answered(row.0) && (!gone || covered);
         let by_index = !self.by_key || gone || before.top == 0.0 && d.focus.is_none();
         if by_index && !read {
             let end = (d.store.count().unwrap_or(0) as f64 - f64::from(d.screen)).max(0.0);

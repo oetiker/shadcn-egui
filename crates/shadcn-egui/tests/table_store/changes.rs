@@ -1,7 +1,7 @@
 //! Rules 7 to 10: what the server tells unasked, the place of the view, new
 //! rows at the top, a new connection.
 
-use crate::server::{Driver, Key, Server, Store};
+use crate::server::{Driver, Key, Rng, Server, Store};
 use crate::{ask, asked, at, pass, window};
 use shadcn_egui::components::table::{RequestKind, RowAnchor, RowChange, RowRequest};
 
@@ -144,8 +144,42 @@ fn rule7_a_waiting_count_comes_also_when_the_rows_left_the_screen() {
     d.store.changed(list, change(990, Some(510), &[]));
     d.show(0.0);
     assert_eq!(d.store.count(), Some(1000));
-    d.scroll(-1.5, 1.0);
+    while d.store.count() == Some(1000) {
+        assert!(d.top > 400.0, "the count never came");
+        d.step(-0.5);
+    }
     assert_eq!(d.store.count(), Some(990));
+    // It came at the end of the pass, so the table has yet to show it.
+    assert_eq!(d.frame.and_then(|frame| frame.count), Some(1000));
+    assert_eq!(d.wake, Some(d.now));
+}
+
+#[test]
+fn rule7_an_unknown_row_at_a_held_index_has_the_rows_read_again() {
+    let mut d = at(1000, 300);
+    // The server has another row there, and nobody told that rows moved.
+    d.server.insert_untold(310, 1);
+    d.server.edit(d.now, 310);
+    d.rest();
+    let key = d.server.rows[310].0;
+    assert_eq!(d.store.get(310).map(|row| *row.0), Some(key));
+    let drawn = d.drawn().map(|i| d.store.get(i).map(|row| *row.0));
+    let server = d.drawn().map(|i| Some(d.server.rows[i as usize].0));
+    assert!(drawn.eq(server));
+}
+
+#[test]
+fn rule8_changes_faster_than_the_answers() {
+    for mut d in [at(5000, 2000), keyed(5000, 2000)] {
+        d.server.network.delay = 0.8..0.8;
+        let row = d.first().expect("a row");
+        for i in 0..2000 {
+            d.server.insert(d.now, 0, 1);
+            d.now += 0.01;
+            d.show(0.0);
+            assert!(d.shows_at(row), "change {i}, top {}", d.top);
+        }
+    }
 }
 
 #[test]
@@ -225,31 +259,132 @@ fn rule8_index_anchor_up_to_100() {
 }
 
 #[test]
+fn rule8_index_anchor_finds_a_row_that_moved_up() {
+    // It went up by 3 and the one after the next down by 1, so that one does
+    // not tell where it is.
+    for most in [usize::MAX, 50] {
+        let mut d = at(1000, 300);
+        d.server.network.most = most;
+        // The store hears of the limit.
+        d.store.scroll_to_index(600);
+        d.rest();
+        d.store.scroll_to_index(300);
+        d.rest();
+        let row = d.first().expect("a row");
+        d.server.delete(d.now, 285..288);
+        d.server.insert(d.now, 299, 4);
+        rest_at(&mut d, row);
+        assert_eq!(d.top, 297.0);
+    }
+}
+
+#[test]
+fn rule8_index_anchor_reaches_half_an_answer_and_half_a_screen() {
+    // With answers of 50 rows and 20 on the screen.
+    for rows in [1, 10, 34] {
+        for insert in [true, false] {
+            let mut d = at(3000, 100);
+            d.server.network.most = 50;
+            d.store.scroll_to_index(1000);
+            d.rest();
+            let row = d.first().expect("a row");
+            if insert {
+                d.server.insert(d.now, 500, rows);
+            } else {
+                d.server.delete(d.now, 500..500 + rows as usize);
+            }
+            rest_at(&mut d, row);
+        }
+    }
+}
+
+#[test]
+fn rule8_index_anchor_with_small_changes_and_a_server_limit() {
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut d = at(3000, 100);
+        d.server.network.most = 50;
+        d.server.network.delay = [0.05..0.05, 0.4..0.4][seed as usize % 2].clone();
+        d.store.scroll_to_index(500);
+        d.rest();
+        let requests = d.requests();
+        for _ in 0..1800 {
+            if rng.chance(0.025) {
+                let (top, n) = (d.top as u64, 1 + rng.below(6));
+                // Above the view, in it, or below.
+                let at = match rng.below(3) {
+                    0 => rng.below(top),
+                    1 => top + rng.below(20),
+                    _ => top + 25 + rng.below(500),
+                } as usize;
+                if rng.chance(0.5) {
+                    d.server.insert(d.now, at, n as u32);
+                } else {
+                    d.server.delete(d.now, at..at + n as usize);
+                }
+            }
+            let top = d.top as u64;
+            let rows = (top..top + 20).filter_map(|i| Some((*d.store.get(i)?.0, (i - top) as f64)));
+            let rows: Vec<_> = rows.collect();
+            d.step(0.0);
+            let there = |key: Key| {
+                let mut drawn = d.drawn().filter_map(|i| d.store.get(i));
+                d.server.rows.iter().any(|row| row.0 == key) || drawn.any(|row| *row.0 == key)
+            };
+            let row = rows.into_iter().find(|row| there(row.0));
+            let row = row.expect("a row that is left");
+            assert!(d.shows_at(row), "seed {seed}: {row:?} left, top {}", d.top);
+        }
+        let requests = d.requests() - requests;
+        assert!(requests <= 85, "seed {seed}: {requests} requests in 30 s");
+        d.rest();
+        d.check_drawn();
+    }
+}
+
+#[test]
 fn rule8_row_gone_next_one_takes_over() {
     for mut d in [at(1000, 300), keyed(1000, 300)] {
         d.server.delete(d.now, 295..303);
         rest_at(&mut d, (303, 3.0));
         assert_eq!(d.top, 292.0);
     }
-    // The server cannot tell where the row was, and the others are far away.
+    // The server cannot tell where the row was, or gives back the index of the
+    // request, and the others are far away.
     let mut d = keyed(1000, 300);
-    d.server.knows_place = false;
-    d.server.delete(d.now, 300..302);
-    d.server.insert(d.now, 0, 10_000);
-    rest_at(&mut d, (302, 2.0));
+    for knows_place in [true, false] {
+        d = keyed(1000, 300);
+        d.server.knows_place = knows_place;
+        d.server.delete(d.now, 300..302);
+        d.server.insert(d.now, 0, 10_000);
+        rest_at(&mut d, (302, 2.0));
+    }
     // None of the rows is left: the table stays at its index.
     let top = d.top as usize;
     d.server.delete(d.now, top - 5..top + 40);
     d.rest();
     d.check_drawn();
     assert_eq!(d.store.error(), None);
-    // One that gives a place is asked once.
+    // One that gives back the index may not know better: two more rows are
+    // tried.
     let mut d = keyed(1000, 300);
     d.server.delete(d.now, 260..340);
     let requests = d.requests();
     d.rest();
-    assert_eq!((d.top, d.requests() - requests), (300.0, 1));
+    assert_eq!((d.top, d.requests() - requests), (300.0, 3));
     d.check_drawn();
+    // One that gives another place knows it, and is asked once.
+    let (mut store, first) = keyed_store();
+    store.changed(first.list, change(1500, Some(0), &[]));
+    let request = ask(&mut store, 1.0, 300);
+    let mut answer = window(1500, 699..922);
+    for (key, _) in &mut answer.rows {
+        *key += 5000;
+    }
+    answer.anchor = Some(800);
+    assert!(store.answer(request.id, answer));
+    assert_eq!(store.begin_frame(1.1).shift, 500);
+    assert_eq!(pass(&mut store, 2.0, 800), (None, None));
 }
 
 #[test]
@@ -263,6 +398,32 @@ fn rule7_an_old_count_does_not_move_the_view() {
     d.store.changed(list, change(1000, None, &[(5, 5, 1)]));
     rest_at(&mut d, row);
     assert_eq!((d.top, d.store.count()), (1030.0, Some(1050)));
+}
+
+#[test]
+fn rule7_an_older_answer_does_not_take_back_a_count() {
+    let mut store = Store::new();
+    let request = ask(&mut store, 0.0, 865);
+    store.answer(request.id, window(1000, 845..1000));
+    let request = ask(&mut store, 1.0, 865);
+    // Rows come at the end during the request, and the user goes there.
+    store.changed(request.list, change(1031, Some(1000), &[]));
+    assert_eq!(store.count(), Some(1031));
+    store.scroll_to_index(985);
+    pass(&mut store, 1.1, 985);
+    store.answer(request.id, window(1000, 745..845));
+    assert_eq!(store.begin_frame(1.2).shift, 0);
+    assert_eq!(store.count(), Some(1031));
+
+    // One that waits for the rows is not shown: that of the answer is taken.
+    let mut store = Store::new();
+    let request = ask(&mut store, 0.0, 300);
+    store.answer(request.id, window(1000, 200..422));
+    store.changed(request.list, change(950, Some(0), &[]));
+    let request = ask(&mut store, 1.0, 300);
+    store.changed(request.list, change(940, Some(0), &[]));
+    store.answer(request.id, window(950, 200..422));
+    assert_eq!(store.count(), Some(950));
 }
 
 #[test]
@@ -347,6 +508,25 @@ fn rule8_100_deleted_above_near_the_end() {
     }
 }
 
+#[test]
+fn rule9_a_glide_gives_no_new_requests() {
+    // The list grows with each request, and each answer has 3 rows. A run
+    // that began anew in each frame of a glide would never pause.
+    let mut d = at(3000, 0);
+    d.server.network.most = 3;
+    d.store.reset();
+    let start = d.requests();
+    let mut seen = start;
+    for _ in 0..600 {
+        d.step(0.0);
+        if d.requests() > seen {
+            seen = d.requests();
+            d.server.insert_untold(0, 3);
+        }
+    }
+    assert!(seen - start <= 60, "{} requests in 10 s", seen - start);
+}
+
 /// Lets a glide end; its places. It may take half a second from its start.
 fn glide(d: &mut Driver) -> Vec<f64> {
     let mut places = Vec::new();
@@ -384,6 +564,15 @@ fn rule9_new_rows_at_the_top() {
     let joined = glide(&mut d);
     assert!(joined.windows(2).any(|two| two[1] > two[0]));
 
+    // None is new above the view while it follows the top, whatever the clock's
+    // rounding says about the end of a glide.
+    let mut d = keyed(1000, 0);
+    for frame in 0..3600 {
+        d.server.insert(d.now, 0, 1 + u32::from(frame % 3 > 0));
+        d.step(0.0);
+        assert_eq!(d.store.new_above(), 0, "frame {frame}, top {}", d.top);
+    }
+
     // A list shorter than the screen has no way to glide.
     let mut d = at(5, 0);
     d.server.insert(d.now, 0, 2);
@@ -403,6 +592,12 @@ fn rule9_new_above_counts_away_from_the_top() {
         d.server.insert(d.now, 0, 3);
         rest_at(&mut d, row);
         assert_eq!(d.store.new_above(), 8);
+        // Rows deleted above count against them.
+        d.server.delete(d.now, 100..103);
+        rest_at(&mut d, row);
+        assert_eq!(d.store.new_above(), 5);
+        d.server.insert(d.now, 0, 3);
+        rest_at(&mut d, row);
         while d.top > 6.0 {
             d.step(-0.5);
         }

@@ -320,10 +320,15 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// Default `false`: all requests name an index.
     ///
     /// With keys the first row in view keeps its place however far it moves in
-    /// the list. With an index the answer must have it: that holds for up to
-    /// 100 rows inserted or deleted above it between two answers, and for fewer
-    /// when the server sends less than it is asked for. Beyond that the table
-    /// stays at its index.
+    /// the list. When it is deleted, the next one takes over; when the server
+    /// then tells no place, or only gives back the index of the request, the
+    /// first three rows in view are tried.
+    ///
+    /// With an index the answer must have a row of the screen: that holds for up
+    /// to 100 rows inserted or deleted above it between two answers. When the
+    /// server sends fewer rows than it is asked for, it holds for fewer than half
+    /// of what it sends and half a screen: 34 with 50 rows in an answer and 20 on
+    /// the screen. Beyond that the table stays at its index.
     pub fn anchor_by_key(mut self, yes: bool) -> Self {
         self.by_key = yes;
         self
@@ -399,7 +404,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     pub fn reset(&mut self) {
         self.held.clear();
         self.count = None;
-        self.above = 0;
         self.goal = None;
         self.jump(0);
         self.due = Due {
@@ -500,7 +504,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// that calls [`scroll_to_first`](Self::scroll_to_first). 0 at the top,
     /// where new rows glide into view.
     ///
-    /// It counts the rows by which the first one in view moved down. When that
+    /// It is the number of rows by which the first one in view moved down, so
+    /// rows deleted above it count against the new ones: 5 new and 3 deleted
+    /// give 2. When that
     /// one was not found, as with index anchors after more than 100 new rows,
     /// it takes the growth of [`count`](Self::count), an estimate.
     pub fn new_above(&self) -> u64 {
@@ -543,8 +549,21 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     #[doc(hidden)]
     pub fn end_frame(&mut self, now: f64, shown: RowsShown<K>) -> Option<f64> {
         let due = std::mem::take(&mut self.due);
+        let count = self.count;
         self.tick(now);
         self.look(now, shown, due.glide_rows);
+        let wake = self.go_on(now);
+        // The table has yet to show a count that was taken just now.
+        if self.count == count {
+            wake
+        } else {
+            Some(0.0)
+        }
+    }
+
+    /// Asks for rows if it is time to. Gives the seconds until it is, or until
+    /// the request under way is too old.
+    fn go_on(&mut self, now: f64) -> Option<f64> {
         let at = match self.turn {
             Turn::Stopped => return None,
             Turn::UnderWay { since, .. } => since + TIMEOUT,
@@ -712,7 +731,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         // The app has not even sent it, but knows the answer.
         self.outbox = None;
         let opens = kind == RequestKind::Open;
-        let found = self.find_place(&ask, &window, opens);
+        let found = self.find_place(&ask, &window);
         match (&ask.target, window.anchor) {
             (Target::Rows, _) | (Target::Place { .. }, None) => {}
             (Target::Place { before, .. }, Some(at)) => {
@@ -744,7 +763,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
                 // one of them by its key.
                 self.held.mark_stale(0);
                 if self.place_ask().is_some() {
-                    self.blank_failed = true;
                     self.judge(false, &ask, false, true);
                     return true;
                 }
@@ -752,7 +770,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             }
             Found::Unknown => self.place_lost(&window),
         }
-        self.set_count(window.count, !known);
+        let count = self.news.count_of_answer(window.count, self.count);
+        self.set_count(count, !known);
         self.news.count_taken();
         self.lay_over(window.first, &mut window.rows);
 
@@ -763,10 +782,10 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         }
         let (wanted, drawn) = (self.wanted(), self.drawn());
         let stored = (self.held).store(window.first, window.rows, new, wanted, drawn);
-        // Rows were missing that this request asked for, and still are, and
-        // nothing explains it.
+        // Rows were missing that this request asked for, and still are, although
+        // the list has them, and nothing explains it.
         let next = self.need();
-        let same = (next.iter().chain(&self.blank())).any(|next| overlap(&next.rows, &ask.rows));
+        let same = (next.iter().chain(&self.blank())).any(|next| overlap(&next.rows, &there));
         if same && !stored.useful && !cut {
             self.retry(kind, &ask, NOTHING_NEW);
             return false;

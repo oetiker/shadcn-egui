@@ -2,7 +2,7 @@
 //! its index changes, new rows at the list's top glide into view, and the app can
 //! send it elsewhere.
 
-use super::{reached, to_usize, Ask, Goal, RemoteRows, RowWindow, Target, EXCUSES};
+use super::{to_usize, Ask, Goal, RemoteRows, RowWindow, Target, EXCUSES};
 use crate::components::table::list::GLIDE;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -14,8 +14,8 @@ const TOP: f32 = 0.02; // behaviour-ok: float tolerance
 pub(super) enum Found {
     /// They are so many rows further down.
     Moved(i64),
-    /// The server does not have the row asked for by its key, and cannot tell
-    /// where it was.
+    /// The server does not have the row asked for by its key, and does not seem
+    /// to know where it was.
     Gone,
     /// They are not where they were, or the view would have to move, and the
     /// server can find them by key.
@@ -176,9 +176,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         })
     }
 
-    /// Looks for the rows in view in an answer. `old`: they are from an older
-    /// list.
-    pub(super) fn find_place(&self, ask: &Ask<K>, window: &RowWindow<T, K>, old: bool) -> Found {
+    /// Looks for the rows in view in an answer.
+    pub(super) fn find_place(&self, ask: &Ask<K>, window: &RowWindow<T, K>) -> Found {
         let landmark = self.landmark();
         // Those before the landmark are gone.
         let first = landmark.or_else(|| self.in_view().next().map(|(at, key, _)| (at, key)));
@@ -200,7 +199,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         };
         match landmark {
             Some(landmark) => self.find_by_key(ask, window, landmark, next),
-            None => self.find_by_index(window, first, next, old),
+            None => self.find_by_index(window, first, next),
         }
     }
 
@@ -215,12 +214,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         next: Option<i64>,
     ) -> Found {
         let Target::Place { key, .. } = &ask.target else {
-            // The view is about to go to the row that the app wants.
-            let goes = window.anchor.is_some()
-                && matches!((&ask.target, &self.goal), (Target::Goal(key), Some(Goal::Key(goal))) if key == goal);
             // Its count would move the view, or its rows are in their place.
             let moves = !self.fits(window.count) || covers(window, first);
-            return if moves && !goes {
+            return if moves {
                 Found::Elsewhere
             } else {
                 Found::Unknown
@@ -243,9 +239,10 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             }
             // It is gone, and one of the next takes over.
             (Some(by), _) => Found::Moved(by),
-            // Else the row now in its place.
-            (None, Some(at)) => Found::Moved(diff(at, ask.anchor)),
-            (None, None) => Found::Gone,
+            // Else the row now in its place. A server that gives back the index of
+            // the request may only say that it cannot tell.
+            (None, Some(at)) if at != ask.anchor => Found::Moved(diff(at, ask.anchor)),
+            (None, _) => Found::Gone,
         }
     }
 
@@ -253,23 +250,12 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// `first`, and the server cannot say where it is. `next`: the way of the
     /// first one after it that the answer has; that one tells where the first
     /// one may have moved too.
-    fn find_by_index(
-        &self,
-        window: &RowWindow<T, K>,
-        first: u64,
-        next: Option<i64>,
-        old: bool,
-    ) -> Found {
+    fn find_by_index(&self, window: &RowWindow<T, K>, first: u64, next: Option<i64>) -> Found {
         match next {
             Some(by) if covers(window, first) => Found::Moved(by),
             // Else it may still be where it was, before or after the answer,
             // and other rows came or went between the two.
-            Some(by)
-                if (old || self.first_is_stale())
-                    && (window.first == 0 || first >= window.count) =>
-            {
-                Found::Moved(by)
-            }
+            Some(by) if window.first == 0 || first >= window.count => Found::Moved(by),
             _ => Found::Unknown,
         }
     }
@@ -347,7 +333,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         let place = self.view.first as f64 + f64::from(self.view.offset);
         // A press on the rows holds them.
         let held = glide_rows == 0 && before.is_some_and(|before| place >= before);
-        let over = self.glide.is_some_and(|start| reached(now, start + GLIDE));
+        // As the table reckons it: with a tolerance the store would end the glide
+        // a frame before it.
+        let over = self.glide.is_some_and(|start| now - start >= GLIDE);
         let stopped = self.view.user_input || self.view.focus.is_some();
         if stopped || held || over {
             self.glide = None;

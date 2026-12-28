@@ -374,9 +374,11 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    them and asks again, at most every 250 ms, however many changes come. A
    change's `count` counts only with the next answer when `stale_from` is set, so
    nothing moves before the rows are known. When no held row on the screen is stale,
-   no request follows and it counts at once. Without `stale_from` nothing moved:
+   no request follows and it counts at once; the answer to a request from before the
+   change then does not take it back to a smaller one. Without `stale_from` nothing moved:
    the pushed rows replace the held ones, no request follows, and `count` is not
-   looked at, as one that differs is older than the last answer. A pushed row with
+   looked at, as one that differs is older than the last answer. For rows added at
+   the end `stale_from` is therefore the index of the first new one. A pushed row with
    an unknown key, at an index where another row is held, has the rows from there
    on read again. When a change
    arrives while a request is under way, its pushed rows are laid over that
@@ -394,17 +396,28 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    and the other place shows a placeholder that stands still, as nothing is due for it.
 8. **No jump.** After a change the store asks at the first visible row, and that
    row keeps its place on the screen although its index changed. With
-   `anchor_by_key` this holds always; when the row is gone, the next row that was on
-   the screen takes over, else the row now in its place. A server that answers
-   `anchor: None` is asked for the next two rows by key, each after 250 ms; one that
-   gives a place is not asked again. An answer that has other rows in the place of those
-   in view, or a `count` that would move the view, is not taken; a request by key
-   follows. With index anchors it holds while the row is still inside
-   the answer, so up to about 100 rows inserted above between two answers, and fewer
-   when the server cuts its answers, after `reopen` (it reads from the first visible row
-   on) and when the request was for a gap elsewhere. When an answer covers the row's old
-   index without the row, the next row in the answer takes over;
-   beyond that the table stays at its index. The docs say so.
+   `anchor_by_key` this holds however far the row moved. When the row is gone, the
+   next row that was on the screen takes over, else the row now in its place. A server
+   that answers `anchor: None`, or gives back the `index` of the request (section 4.2),
+   may not know that place: when no row of the screen is in its answer, it is asked for
+   the next two rows by key, each after 250 ms, and then the table stays at its index.
+   One that gives another place is not asked again. An answer that has other rows in the
+   place of those in view, or a `count` that would move the view, is not taken; a
+   request by key follows.
+
+   With index anchors it holds while a row of the screen is still inside the answer.
+   The request begins a page before the first visible row, so that is up to about 100
+   rows inserted or deleted above between two answers. When the server cuts its answers,
+   the store asks for the rows so that those the screen does not need are half before the
+   first visible row and half after the screen. It then holds for a move, up or down, of
+   less than half an answer and half a screen: 34 rows with 50 in an answer and 20 on the
+   screen, 59 with 100. An answer smaller than the screen has one row before the first
+   visible one, and holds for a move down of less than the answer less that row. More
+   rows than that cannot be told from other rows, as an answer cannot span them: the
+   table then stays at its index. It holds for fewer after `reopen`, which reads from
+   the first visible row on, and when the request was for a gap elsewhere. When an answer
+   covers the row's old index without the row, the next row in the answer takes over. The
+   docs say so.
 9. **New rows at the top.** When the table stands at its first row, new rows are
    loaded and added out of sight, then the table glides to them within 0.5 s, at
    most one screen of them, so the user
@@ -412,8 +425,9 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    ends the glide; under reduced motion the table goes there at once. Away
    from the top, or with the focus in a row, nothing moves and `new_above()`
    counts the new rows until the user reaches them, for a button of the app
-   that calls `scroll_to_first`. The number is the rows by which the first visible row
-   moved down; when it was not found, the growth of `count`, an estimate. At the top
+   that calls `scroll_to_first`. The number is how far the first
+   visible row moved down, so what was deleted above it is taken off: 5 new rows and 3
+   deleted give 2. When the row was not found, it is the growth of `count`, an estimate. At the top
    the request names index 0, also with key anchors.
 10. **Reconnect.** `reopen` keeps the rows on the screen and opens again at the first
     visible one. `reset` (another query, sort or filter) drops all rows and starts

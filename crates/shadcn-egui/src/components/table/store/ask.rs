@@ -90,7 +90,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.worth(self.drawn())
     }
 
-    /// The next rows to ask for: those the app wants to go to, then the first
+    /// The next rows to ask for: those the app wants to go to, then the first one
+    /// in view if its key can tell where it went, then the first
     /// that are blank on the screen, then those to read again on the screen,
     /// then those beyond the nearer end of the held range, then those to read
     /// again there. Blank rows that failed to come go after all of the screen.
@@ -104,11 +105,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
                 again: false,
             });
         }
-        let place = self.place_ask();
+        // Else an answer could show other rows in the place of those in view.
+        if let Some(place) = self.place_ask() {
+            return Some(place);
+        }
         if self.list.is_none() {
-            if place.is_some() {
-                return place;
-            }
             // The count is not known, or that of an older list.
             let Range { start, end } = self.view.drawn;
             let first = self.view.first.clamp(start, end);
@@ -117,11 +118,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             return Some(Ask::blank(start..end, first.min(end - 1)));
         }
         let blank = self.blank();
-        // The place of the view comes before all, unless that fails.
-        let place_first = place.is_some() && self.failures == 0;
-        let old = place.or_else(|| self.old_on_screen());
         let on_screen = |ask: &Ask<K>| overlap(&ask.rows, &self.drawn());
-        if place_first || self.blank_failed || !blank.as_ref().is_some_and(on_screen) {
+        if self.blank_failed || !blank.as_ref().is_some_and(on_screen) {
+            let old = self.old_on_screen();
             return old.or(blank).or_else(|| self.old_near_screen());
         }
         blank
@@ -141,11 +140,10 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         rows.start.max(rows.end.saturating_sub(most))
     }
 
-    /// All rows are to be read again, or the first one in view has to be found
-    /// again above or below its place, and one answer may have them all. That
-    /// also shows whether a key is there twice.
+    /// All rows are to be read again, and one answer may have them all. That also
+    /// shows whether a key is there twice.
     fn all_at_once(&self) -> bool {
-        self.limit.is_none() && (self.held.all_stale() || self.first_is_stale())
+        self.limit.is_none() && self.held.all_stale()
     }
 
     /// The blank rows to ask for: the first on the screen, else those beyond
@@ -159,9 +157,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             drawn.start
         };
         if drawn.contains(&row) {
-            if self.all_at_once() {
-                return Some(Ask::blank(self.around(), row));
-            }
             // From the first blank row on, so that an answer cut short fills
             // the screen first. But a gap above held rows on the screen has to
             // be closed from below.
@@ -183,8 +178,32 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
     /// The rows to read again on the screen.
     fn old_on_screen(&self) -> Option<Ask<K>> {
+        if self.first_is_stale() {
+            let (rows, anchor) = self.around_first();
+            return Some(self.again(Ask::blank(rows, anchor)));
+        }
         let row = self.held.first_stale(self.drawn())?;
         Some(self.again(Ask::blank(self.until_loaded(row), row)))
+    }
+
+    /// The rows to read when the first one in view may have moved and only its
+    /// old index can tell the server where it was, and the row to name.
+    ///
+    /// The row may be above or below that index by now. Of an answer that the
+    /// server cuts, what the screen does not need is half before the row and
+    /// half after the screen. So the row, or another one of the screen, is found
+    /// after a move of less than half an answer and half a screen, either way.
+    fn around_first(&self) -> (Range<u64>, u64) {
+        let Range { start, end } = self.around();
+        let first = self.view.first;
+        let Some(limit) = &self.limit else {
+            return (start..end, first);
+        };
+        // At least one, as the row before the first is laid out too, but never
+        // so many that the row itself is cut off.
+        let spare = limit.rows.saturating_sub(self.screen()) / 2;
+        let before = spare.max(1).min(limit.rows.saturating_sub(1));
+        (start.max(first.saturating_sub(before))..end, first)
     }
 
     /// The rows to read again near the screen.

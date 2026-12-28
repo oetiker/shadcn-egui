@@ -131,10 +131,12 @@ impl<T, K> RowWindow<T, K> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowChange<T, K = String> {
     /// The rows in the whole list now. Not looked at without `stale_from`, as
-    /// then it is the same as before.
+    /// then it is the same as before. So a row added at the end needs
+    /// `stale_from` too.
     pub count: u64,
-    /// From this index on rows may have moved. `None` when only the contents
-    /// of `rows` changed.
+    /// From this index on rows may have moved. For rows added at the end it is
+    /// the index of the first new one. `None` when only the contents of `rows`
+    /// changed.
     pub stale_from: Option<u64>,
     /// Rows with their new contents: index, key, row.
     pub rows: Vec<(u64, K, T)>,

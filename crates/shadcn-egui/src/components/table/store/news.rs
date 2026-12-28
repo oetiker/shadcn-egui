@@ -2,7 +2,7 @@
 //! An answer and a change can overtake each other, so what comes during a
 //! request counts for its answer too.
 
-use super::{RemoteRows, RequestKind, RowChange, Turn};
+use super::{RemoteRows, RowChange, Turn};
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -18,6 +18,8 @@ pub(super) struct News<T, K> {
     /// The count of the last change, until it is shown or an answer has a
     /// newer one.
     count: Option<u64>,
+    /// That count is shown.
+    count_shown: bool,
 }
 
 impl<T, K> News<T, K> {
@@ -27,6 +29,7 @@ impl<T, K> News<T, K> {
             stale_from: None,
             rows: HashMap::new(),
             count: None,
+            count_shown: false,
         }
     }
 
@@ -35,6 +38,14 @@ impl<T, K> News<T, K> {
         self.since_request = false;
         self.stale_from = None;
         self.rows.clear();
+    }
+
+    /// The count to take for that of an answer. When one of a change that came
+    /// since the request is shown already, the answer may have an older one: a
+    /// list that ends too early would move the view.
+    pub(super) fn count_of_answer(&self, answer: u64, shown: Option<u64>) -> u64 {
+        let newer = shown.filter(|_| self.since_request && self.count_shown);
+        newer.map_or(answer, |shown| shown.max(answer))
     }
 
     /// The count of an answer was taken.
@@ -60,6 +71,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             // that differs is older than the last answer.
             self.news.since_request |= under_way;
             self.news.count = Some(change.count);
+            self.news.count_shown = false;
         }
         for (index, key, row) in change.rows {
             let held = self.held.row_mut(&key);
@@ -117,16 +129,10 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// read again: then it comes with their answer, so that nothing moves
     /// before.
     pub(super) fn show_count(&mut self) {
-        let opens = matches!(
-            self.turn,
-            Turn::UnderWay {
-                kind: RequestKind::Open,
-                ..
-            }
-        );
-        let waits = opens || self.count.is_none() || self.held.first_stale(self.drawn()).is_some();
+        let waits = self.count.is_none() || self.held.first_stale(self.drawn()).is_some();
         if let Some(count) = self.news.count.filter(|_| !waits) {
             // The answer under way may still have the count from before.
+            self.news.count_shown = true;
             if !self.news.since_request {
                 self.news.count = None;
             }

@@ -631,8 +631,9 @@ fn a_key_is_known_at_its_new_index_when_the_old_place_is_read_again() {
     assert_eq!(store.get(120), Some((&120, &(120, 1))));
     assert_eq!(store.get(121), Some((&120, &(120, 1))));
     let request = ask(&mut store, 2.0, 80);
-    assert_eq!(request.offset(), Some(79));
-    store.answer(request.id, moved(79, 121));
+    // Four rows more than the screen has, above it: the first may have gone up.
+    assert_eq!(request.offset(), Some(76));
+    store.answer(request.id, moved(76, 121));
     assert_eq!(store.get(120), Some((&119, &(119, 1))));
     assert_eq!(store.update(&120, |row| row.1), Some(1));
 }
@@ -722,11 +723,11 @@ fn blank_rows_near_the_screen_do_not_wait_with_old_ones() {
     let request = ask(&mut store, 1.0, 80);
     let rows = (120..149).map(|key| (key, (key, 0))).collect();
     store.answer(request.id, RowWindow::from_offset(1001, 121, rows));
-    // Five of the old rows on the screen. The next have to wait a little.
+    // Seven of the old rows. The next have to wait a little.
     let request = ask(&mut store, 2.0, 120);
-    assert_eq!(asked(&request).start, 119);
-    let rows = (118..123).map(|key| (key, (key, 0))).collect();
-    store.answer(request.id, RowWindow::from_offset(1001, 119, rows));
+    assert_eq!(asked(&request).start, 116);
+    let rows = (115..122).map(|key| (key, (key, 0))).collect();
+    store.answer(request.id, RowWindow::from_offset(1001, 116, rows));
     // The first row in view was one of them: the held rows moved with it.
     let request = ask(&mut store, 2.05, 121);
     assert_eq!(asked(&request).start, 151);
@@ -781,7 +782,7 @@ fn blank_and_old_rows_that_do_not_come_take_turns() {
         store.answer(request.id, window(1001, 0..0));
         now += pass(&mut store, now, 140).0.expect("a pause");
     }
-    assert_eq!(starts, [150, 139, 150, 139]);
+    assert_eq!(starts, [150, 136, 150, 136]);
 
     // Once blank rows came, they go first again: 5 come, and the key of the
     // last one shows that all rows are old.
