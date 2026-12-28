@@ -403,15 +403,15 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    the next two rows by key, each after 250 ms, and then the table stays at its index.
    One that gives another place is not asked again. An answer that has other rows in the
    place of those in view, or a `count` that would move the view, is not taken; a
-   request by key follows. After a request by key failed, blank rows on the screen are
-   read by index next, so that a server that fails for a key that is gone does not keep
-   them blank. When that answer has other rows in the place of those in view, or ends
-   above them while they may have moved, it is not taken: the row whose key failed counts
-   as gone, and the next key has its turn, as above. So while blank rows are on the
-   screen, one failed request is enough for a row to count as gone: rows inserted between
-   it and the next one then move it, and after three such rows the table stays at its
-   index. A server must answer `anchor: None` for a key that is gone, not `Retry`: else
-   old rows can stay on the screen, with the error.
+   request by key follows. Nor is an answer by index that begins above the first visible
+   row while that row may have moved: it would put rows from another place before it.
+   This needs no failure, only a change during the request. So while the row is due to
+   be found by its key, no such request is sent, and blank rows laid out above the row
+   come with the request by key; after an answer that was not taken, the row is found
+   first, which is every 250 ms at most. No request that fails makes a row count as
+   gone. A server must answer `anchor: None` for a key that is gone, not `Retry`: with
+   `Retry` blank rows may stay blank and old rows old while `error()` is set, and the
+   store asks again after its pauses of 1, 2, 4, up to 30 seconds.
 
    With index anchors it holds while a row of the screen is still inside the answer.
    The request begins a page before the first visible row, so that is up to about 100

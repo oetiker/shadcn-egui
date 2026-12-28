@@ -43,8 +43,6 @@ impl Game {
         network.most = [20, 50, usize::MAX, usize::MAX][rng.below(4) as usize];
         network.drops = [0.0, 0.02][rng.below(2) as usize];
         network.fails = [0.0, 0.05][rng.below(2) as usize];
-        // Not drawn, so that the other seeds stay as they are.
-        network.fails_gone = by_key && seed.is_multiple_of(4);
         server.knows_place = rng.chance(0.5);
         Self {
             d: Driver::new(Store::new().anchor_by_key(by_key), server),
@@ -146,10 +144,6 @@ impl Game {
         let index = (before.top + first.1).round() as u64;
         let covered = d.answered.iter().any(|row| row.0 == index);
         let read = answered(row.0) && (!gone || covered);
-        let next_kept = || {
-            let next = before.rows.iter().find(|row| answered(row.0));
-            next.is_some_and(|&row| self.stays(row, rows).is_some())
-        };
         let by_index = !self.by_key || gone || before.top == 0.0 && d.focus.is_none();
         if by_index && !read {
             let end = (d.store.count().unwrap_or(0) as f64 - f64::from(d.screen)).max(0.0);
@@ -163,14 +157,10 @@ impl Game {
             if (d.top - same).abs() <= way + 1e-3 {
                 return "not in the answer, same index";
             }
-            if next_kept() {
+            let next = before.rows.iter().find(|row| answered(row.0));
+            if next.is_some_and(|&row| self.stays(row, rows).is_some()) {
                 return "not in the answer, next one kept";
             }
-        }
-        // Rule 8: the server failed for the key, then gave other rows at the
-        // place, so the row counts as gone.
-        if !read && d.server.failed_keys.contains(&row.0) && next_kept() {
-            return "key failed, next one kept";
         }
         panic!(
             "{row:?} left its place at {} s, top {} after {}",
@@ -299,20 +289,7 @@ impl Game {
         {
             // Each lost answer costs half a minute, also one asked for before.
             let lost = 31.0 * (self.d.server.lost - lost + 2) as f64;
-            // The pauses for some keys that are gone, one after the other.
-            let gone = if self.d.server.network.fails_gone {
-                300.0
-            } else {
-                0.0
-            };
-            if next - start >= REST.max(lost).max(gone) {
-                // Rows that are gone are asked for again and again where the
-                // server fails for them.
-                assert!(self.d.server.network.fails_gone, "no rest");
-                assert_eq!(self.d.blank(), None, "blank at rest");
-                *self.tally.entry("no rest, key gone").or_default() += 1;
-                return;
-            }
+            assert!(next - start < REST.max(lost), "no rest");
             self.d.now = self.d.now.max(next);
             self.frame(0.0);
         }

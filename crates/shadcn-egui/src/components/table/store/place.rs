@@ -153,22 +153,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             .map(|(index, key, _)| (index, key))
     }
 
-    /// An answer by index has other rows in the place of those in view. When the
-    /// last request by key failed for the first of them, that row counts as gone,
-    /// as a server may fail for each key that it does not have. Then the next key
-    /// has its turn. Whether none is left.
-    pub(super) fn give_up_key(&mut self) -> bool {
-        let failed = self
-            .landmark()
-            .filter(|&(_, key)| Some(key) == self.failed_key.as_ref());
-        let Some((index, _)) = failed else {
-            return false;
-        };
-        self.held.mark_gone(index);
-        self.blank_failed = true;
-        self.landmark().is_none()
-    }
-
     /// The request that finds the first row in view again, if it may have
     /// moved and the server can find it by its key.
     pub(super) fn place_ask(&self) -> Option<Ask<K>> {
@@ -178,9 +162,18 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             return None;
         }
         // An answer cut short is to have this row, so that it is not asked
-        // for in vain.
-        let cut = opens || self.limit.as_ref().is_some_and(|limit| limit.left > 0);
-        let before = if cut { 0 } else { self.page() + 1 };
+        // for in vain. Blank rows laid out above it come with it: an answer
+        // by index would not be taken for them.
+        let limit = self.limit.as_ref().filter(|limit| limit.left > 0);
+        let drawn = self.drawn().start;
+        let before = match limit {
+            _ if opens => 0,
+            Some(limit) if drawn < self.held.range().start => anchor
+                .saturating_sub(drawn)
+                .min(limit.rows.saturating_sub(1)),
+            Some(_) => 0,
+            None => self.page() + 1,
+        };
         Some(Ask {
             rows: anchor.saturating_sub(before)..self.around().end.max(anchor + 1),
             anchor,
@@ -231,9 +224,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     ) -> Found {
         let Target::Place { key, .. } = &ask.target else {
             // Its count would move the view, its rows are in their place, or it
-            // is cut above rows that may have moved: it would put rows from
-            // elsewhere before them.
-            let above = window.first < first && !self.held.loaded(first);
+            // begins above rows that may have moved: it would put rows from
+            // elsewhere before them. Not so the answer for the app's row.
+            let above = matches!(ask.target, Target::Rows)
+                && window.first < first
+                && !self.held.loaded(first);
             let moves = !self.fits(window.count) || covers(window, first) || above;
             return if moves {
                 Found::Elsewhere

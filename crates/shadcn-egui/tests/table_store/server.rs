@@ -83,8 +83,6 @@ pub struct Server {
     last_change: f64,
     /// The answers lost so far.
     pub lost: usize,
-    /// The keys that a request failed for.
-    pub failed_keys: Vec<Key>,
     /// The number of the last request whose answer got lost.
     last_lost: Option<usize>,
     next_key: Key,
@@ -110,7 +108,6 @@ impl Server {
             queue: Vec::new(),
             last_change: 0.0,
             lost: 0,
-            failed_keys: Vec::new(),
             last_lost: None,
             next_key: rows,
         }
@@ -143,9 +140,6 @@ impl Server {
             || (self.network.fails_each > 0
                 && self.log.len().is_multiple_of(self.network.fails_each))
         {
-            if let RowAnchor::Key { key, .. } = &request.anchor {
-                self.failed_keys.push(*key);
-            }
             Message::Failed(request.id, RowFailure::Retry("server down".into()))
         } else {
             Message::Answer(request.id, self.window(&request))

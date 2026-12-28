@@ -1,7 +1,7 @@
 //! Rules 7 to 10: what the server tells unasked, the place of the view, new
 //! rows at the top, a new connection.
 
-use crate::server::{Driver, Key, Rng, Server, Store};
+use crate::server::{Driver, Key, Rng, Server, Store, FRAME};
 use crate::{ask, asked, at, pass, window};
 use shadcn_egui::components::table::{RequestKind, RowAnchor, RowChange, RowRequest};
 
@@ -528,12 +528,16 @@ fn rule9_a_glide_gives_no_new_requests() {
 }
 
 #[test]
-fn rule8_blank_rows_come_although_no_key_is_found() {
+fn rule8_a_server_that_fails_for_keys_that_are_gone() {
     // The rows from 850 to 1200 go, and the server fails for each of their
-    // keys. The user goes on to where the held rows end, below or above, and
-    // the app may open the list again or look for a row that is gone.
-    for (rows, most) in [(110, usize::MAX), (-110, usize::MAX), (110, 20), (-110, 20)] {
+    // keys, where it should answer that it has no place for them. The user
+    // stays, or goes on to where the held rows end, below or above, and the
+    // app may open the list again or look for a row that is gone. Rows may
+    // then stay blank or old. But the store keeps its pauses, and all is right
+    // once the server answers as it should.
+    for (rows, most) in [(0, usize::MAX), (110, usize::MAX), (-110, 20), (110, 20)] {
         for then in ["nothing", "reopen", "a key"] {
+            let case = format!("{rows} rows on, {most} in an answer, {then}");
             let mut d = keyed(3000, 1000);
             d.server.network.fails_gone = true;
             d.server.network.most = most;
@@ -545,10 +549,128 @@ fn rule8_blank_rows_come_although_no_key_is_found() {
                 "a key" => d.store.scroll_to_key(1190),
                 _ => {}
             }
-            assert!(d.blank().is_some());
+            let before = d.requests();
             d.wait(120.0);
-            let blank = d.blank();
-            assert_eq!(blank, None, "{rows} rows on, {most} in an answer, {then}");
+            let gone = |key: &Key| (850..1200).contains(key);
+            let log = &d.server.log[before..];
+            for two in log.windows(2) {
+                let failed = matches!(&two[0].1.anchor, RowAnchor::Key { key, .. } if gone(key));
+                let pause = two[1].0 - two[0].0;
+                assert!(
+                    !failed || pause >= 1.0,
+                    "{case}: next request after {pause} s"
+                );
+            }
+            assert!(log.len() <= 30, "{case}: {} requests", log.len());
+            d.server.network.fails_gone = false;
+            d.rest();
+            d.check_drawn();
+            let error = (then == "a key").then_some("the key was not found");
+            assert_eq!((d.blank(), d.store.error()), (None, error), "{case}");
+        }
+    }
+}
+
+#[test]
+fn rule8_a_request_above_old_rows_is_not_sent_again_and_again() {
+    // Ten rows a second come at the top, the server sends 50 rows at most, and
+    // the user has gone 40 rows up. An answer by index for rows above the view
+    // is not taken once the list has changed. So the first row is found by its
+    // key before the next one, every 250 ms at most, and each of these lets
+    // one such answer go to waste at most.
+    for (delay, rate, most) in [(0.1, 10.0, 121), (0.1, 5.0, 241), (0.05, 30.0, 241)] {
+        let mut d = Driver::new(Store::new().anchor_by_key(true), Server::new(3000));
+        d.server.network.most = 50;
+        d.server.network.delay = delay..delay;
+        d.rest();
+        d.store.scroll_to_index(1000);
+        d.rest();
+        let mut due = 0.0;
+        let mut frame = |d: &mut Driver, rows: f64| {
+            due += rate * FRAME;
+            while due >= 1.0 {
+                d.server.insert(d.now, 0, 1);
+                due -= 1.0;
+            }
+            d.step(rows);
+        };
+        for at in 0..240 {
+            let up = (120..180).contains(&at);
+            frame(&mut d, if up { -40.0 / 60.0 } else { 0.0 });
+        }
+        let (before, row) = (d.requests(), d.first().expect("a row"));
+        for _ in 0..1800 {
+            frame(&mut d, 0.0);
+            assert!(d.shows_at(row), "{row:?} left its place, top {}", d.top);
+        }
+        let requests = d.requests() - before;
+        assert!(requests <= most, "{delay} s, {rate} a second: {requests}");
+    }
+}
+
+#[test]
+fn rule8_an_answer_from_above_does_not_take_the_place_after_a_change() {
+    // The user has gone up past the held rows, and the blank rows are asked for
+    // by index. A row comes at the top before the answer does: its rows are
+    // one further up than the store takes them to be.
+    for most in [usize::MAX, 50, 5] {
+        let mut d = keyed(3000, 1000);
+        d.server.network.most = most;
+        d.server.network.delay = 0.2..0.2;
+        let first = d.held()[0];
+        d.step((first - 3) as f64 - d.top);
+        let row = (first as Key, 3.0);
+        assert!(d.blank().is_some() && d.shows_at(row));
+        assert!(matches!(d.last_request().anchor, RowAnchor::Index(_)));
+        d.server.insert(d.now, 0, 1);
+        rest_at_with_blanks(&mut d, row);
+    }
+}
+
+/// As `rest_at`, but rows may be blank on the way.
+fn rest_at_with_blanks(d: &mut Driver, row: (Key, f64)) {
+    for _ in 0..180 {
+        d.step(0.0);
+        assert!(d.shows_at(row), "{row:?} left its place, top {}", d.top);
+    }
+    d.rest();
+    assert!(d.shows_at(row));
+    d.check_drawn();
+}
+
+#[test]
+fn rule8_blank_rows_above_come_while_the_list_changes() {
+    // The user has gone up past the held rows. No answer by index is taken for
+    // the blank rows while the first held row may have moved, and with ten new
+    // rows a second it always may: they come with that row, by its key.
+    for (most, up) in [(20, 18), (50, 10), (5, 3)] {
+        let mut d = keyed(3000, 1000);
+        d.server.network.most = most;
+        d.server.network.delay = 0.2..0.2;
+        let frame = |d: &mut Driver, at: usize, rows: f64| {
+            if at.is_multiple_of(6) {
+                d.server.insert(d.now, 0, 1);
+            }
+            d.step(rows);
+        };
+        for at in 0..120 {
+            frame(&mut d, at, 0.0);
+        }
+        let first = d.held()[0];
+        let rows = (first - up) as f64 - d.top;
+        frame(&mut d, 120, rows);
+        let row = (
+            d.store.get(first).map(|row| *row.0).expect("held"),
+            up as f64,
+        );
+        assert!(d.blank().is_some() && d.shows_at(row));
+        for at in 121..1920 {
+            frame(&mut d, at, 0.0);
+            assert!(d.shows_at(row), "{most} rows: {row:?} left its place");
+            assert!(
+                at < 180 || d.blank().is_none(),
+                "{most} rows: blank at {at}"
+            );
         }
     }
 }
@@ -804,6 +926,37 @@ fn scroll_to_first_last_index_key() {
     d.rest();
     assert_eq!(d.top, 0.0);
     d.check_drawn();
+}
+
+#[test]
+fn scroll_to_key_goes_up_while_the_held_rows_are_old() {
+    // Right after `reopen`, or after a change: the answer begins above the
+    // rows on the screen, and it is for the app's row, not for them.
+    for then in ["reopen", "a change"] {
+        for most in [usize::MAX, 50] {
+            let mut d = keyed(3000, 1000);
+            d.server.network.most = most;
+            let before = d.requests();
+            if then == "reopen" {
+                d.store.reopen();
+            } else {
+                // The store hears of it while the request is under way.
+                d.server.insert(d.now, 0, 5);
+                d.wait(0.045);
+            }
+            d.store.scroll_to_key(100);
+            for _ in 0..600 {
+                if d.first() == Some((100, 0.0)) {
+                    break;
+                }
+                d.step(0.0);
+            }
+            assert_eq!(d.first(), Some((100, 0.0)), "{then}, {most} rows");
+            assert_eq!(d.requests() - before, 2, "{then}, {most} rows");
+            d.rest();
+            d.check_drawn();
+        }
+    }
 }
 
 #[test]

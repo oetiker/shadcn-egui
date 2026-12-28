@@ -41,8 +41,7 @@
 //! begins new runs. Blank rows do not wait for that. The exception: after a
 //! request for blank rows failed, old rows on the screen have the next turn,
 //! and blank ones may wait for their timer. Else rows that never come would
-//! keep the others old for ever. In the same way blank rows on the screen have
-//! the next turn after a request by key failed.
+//! keep the others old for ever.
 
 mod ask;
 mod held;
@@ -267,9 +266,6 @@ pub struct RemoteRows<T, K = String> {
     /// The last failure was that of blank rows: old rows on the screen have
     /// their turn first.
     blank_failed: bool,
-    /// The key of the last request for the first row in view, if it failed and no
-    /// answer was of use since.
-    failed_key: Option<K>,
     /// `None` after a jump, which has no speed.
     sample: Option<Sample>,
     /// When the user last moved the view fast.
@@ -315,7 +311,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             run: None,
             last_again: None,
             blank_failed: false,
-            failed_key: None,
             sample: None,
             last_fast: None,
         }
@@ -327,8 +322,10 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// With keys the first row in view keeps its place however far it moves in
     /// the list. When it is deleted, the next one takes over; when the server
     /// then tells no place, or only gives back the index of the request, the
-    /// first three rows in view are tried. While blank rows are on the screen, a
-    /// row also counts as deleted after one failed request for its key.
+    /// first three rows in view are tried. A request that fails never makes a row
+    /// count as deleted: for a key that is gone the server must answer
+    /// [`RowWindow::anchor`] `None`, else blank rows may stay blank and old rows
+    /// old while [`error`](Self::error) is set.
     ///
     /// With an index the answer must have a row of the screen: that holds for up
     /// to 100 rows inserted or deleted above it between two answers. When the
@@ -435,7 +432,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.error = None;
         self.key_not_found = false;
         self.blank_failed = false;
-        self.failed_key = None;
         self.run = None;
     }
 
@@ -587,8 +583,12 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
                 let mut from = self.last_fast.map_or(now, |at| at + QUIET);
                 let again = self.last_again.map_or(now, |at| at + AGAIN);
                 if ask.again && !reached(now, again) {
-                    // Blank rows need not wait for old ones that do.
-                    match self.blank().filter(|_| !self.blank_failed) {
+                    // Blank rows need not wait for old ones that do. But an
+                    // answer that begins above the first row in view is not
+                    // taken while that row is due to be found by its key.
+                    let place = matches!(ask.target, Target::Place { .. });
+                    let above = |blank: &Ask<K>| place && blank.rows.start < ask.anchor;
+                    match (self.blank()).filter(|blank| !self.blank_failed && !above(blank)) {
                         Some(blank) => ask = blank,
                         None => from = from.max(again),
                     }
@@ -742,10 +742,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             // The rows held are those of the older list.
             self.held.mark_stale(0);
         }
-        let mut found = self.find_place(&ask, &window);
-        if matches!((&found, &ask.target), (Found::Elsewhere, Target::Rows)) && self.give_up_key() {
-            found = self.find_place(&ask, &window);
-        }
+        let found = self.find_place(&ask, &window);
         match (&ask.target, window.anchor) {
             (Target::Rows, _) | (Target::Place { .. }, None) => {}
             (Target::Place { before, .. }, Some(at)) => {
@@ -813,7 +810,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         if complete || useful {
             self.error = None;
             self.failures = 0;
-            self.failed_key = None;
         }
         if complete {
             self.unsettled = 0;
@@ -844,17 +840,12 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             self.list = None;
         }
         self.failures = self.failures.saturating_add(1);
-        match &ask.target {
-            Target::Place { key, .. } => self.failed_key = Some(key.clone()),
-            Target::Goal(_) => self.failed_key = None,
-            Target::Rows => {}
-        }
         self.pause(self.failures, ask, why);
     }
 
     /// Pauses after the `nth` failure of its sort in a row.
     fn pause(&mut self, nth: u32, ask: &Ask<K>, why: impl Into<String>) {
-        self.blank_failed = matches!(ask.target, Target::Rows) && !ask.again;
+        self.blank_failed = !ask.again;
         self.outbox = None;
         self.run = None;
         self.error = Some(why.into());

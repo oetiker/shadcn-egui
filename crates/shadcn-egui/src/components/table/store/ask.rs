@@ -95,15 +95,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// that are blank on the screen, then those to read again on the screen,
     /// then those beyond the nearer end of the held range, then those to read
     /// again there. Blank rows that failed to come go after all of the screen.
-    /// When a request by key failed, blank rows on the screen do not wait for the
-    /// next one like it.
     pub(super) fn need(&self) -> Option<Ask<K>> {
         let page = self.page();
-        let blank = self.blank();
-        let on_screen = (blank.as_ref()).is_some_and(|ask| overlap(&ask.rows, &self.drawn()));
-        // Else a server that fails for a key that is gone keeps them blank.
-        let key_failed = on_screen && self.failures > 0 && !self.blank_failed;
-        if let Some(Goal::Key(key)) = self.goal.as_ref().filter(|_| !key_failed) {
+        if let Some(Goal::Key(key)) = &self.goal {
             return Some(Ask {
                 rows: 0..self.screen().saturating_add(1).saturating_add(page),
                 anchor: 0,
@@ -112,10 +106,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             });
         }
         // Else an answer could show other rows in the place of those in view.
-        if !(key_failed && self.failed_key.is_some()) {
-            if let Some(place) = self.place_ask() {
-                return Some(place);
-            }
+        if let Some(place) = self.place_ask() {
+            return Some(place);
         }
         if self.list.is_none() {
             // The count is not known, or that of an older list.
@@ -128,7 +120,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             // `first` can be the last index there is.
             return Some(Ask::blank(start..end, first.min(end - 1)));
         }
-        if self.blank_failed || !on_screen {
+        let blank = self.blank();
+        let on_screen = |ask: &Ask<K>| overlap(&ask.rows, &self.drawn());
+        if self.blank_failed || !blank.as_ref().is_some_and(on_screen) {
             let old = self.old_on_screen();
             return old.or(blank).or_else(|| self.old_near_screen());
         }
