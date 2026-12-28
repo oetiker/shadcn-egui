@@ -557,20 +557,35 @@ fn rule8_blank_rows_come_although_no_key_is_found() {
 fn rule8_a_short_failure_does_not_lose_the_place() {
     // As above, but the server has the rows further down, and is away for some
     // seconds.
-    let mut d = keyed(3000, 1000);
-    d.server.network.fails_each = 1;
-    d.server.insert(d.now, 0, 500);
-    d.step(0.0);
-    d.step(-110.0);
-    let row = (900, 900.0 - d.top);
-    assert!(d.blank().is_some() && d.shows_at(row));
-    for seconds in [0.5, 2.0, 5.0, 11.0, 20.0, 40.0] {
-        let mut d = d.clone();
-        d.wait(seconds);
-        d.server.network.fails_each = 0;
-        d.rest();
-        assert!(d.shows_at(row), "away for {seconds} s, top {}", d.top);
-        d.check_drawn();
+    // One row more than `up` is blank and laid out above the held ones: with a
+    // limit of so many or fewer an answer for them ends above the held ones.
+    for (most, up) in [(usize::MAX, 10), (15, 10), (11, 10), (5, 10), (5, 4)] {
+        for reopen in [false, true] {
+            let mut d = keyed(3000, 0);
+            d.server.network.most = most;
+            d.store.scroll_to_index(1000);
+            d.rest();
+            let first = d.held()[0];
+            d.server.network.fails_each = 1;
+            d.server.insert(d.now, 0, 500);
+            if reopen {
+                // Before the store hears of the new rows.
+                d.store.reopen();
+            }
+            d.step(0.0);
+            d.step((first - up) as f64 - d.top);
+            let row = (first as Key, up as f64);
+            assert!(d.blank().is_some() && d.shows_at(row));
+            for seconds in [0.3, 0.5, 2.0, 5.0, 11.0, 20.0, 40.0] {
+                let mut d = d.clone();
+                d.wait(seconds);
+                d.server.network.fails_each = 0;
+                d.rest();
+                let case = format!("{most} rows, {up} up, reopen {reopen}, away for {seconds} s");
+                assert!(d.shows_at(row), "{case}, top {}", d.top);
+                d.check_drawn();
+            }
+        }
     }
 }
 

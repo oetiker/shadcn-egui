@@ -230,8 +230,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         next: Option<i64>,
     ) -> Found {
         let Target::Place { key, .. } = &ask.target else {
-            // Its count would move the view, or its rows are in their place.
-            let moves = !self.fits(window.count) || covers(window, first);
+            // Its count would move the view, its rows are in their place, or it
+            // is cut above rows that may have moved: it would put rows from
+            // elsewhere before them.
+            let above = window.first < first && !self.held.loaded(first);
+            let moves = !self.fits(window.count) || covers(window, first) || above;
             return if moves {
                 Found::Elsewhere
             } else {

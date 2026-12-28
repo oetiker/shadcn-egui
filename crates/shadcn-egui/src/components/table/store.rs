@@ -327,7 +327,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// With keys the first row in view keeps its place however far it moves in
     /// the list. When it is deleted, the next one takes over; when the server
     /// then tells no place, or only gives back the index of the request, the
-    /// first three rows in view are tried.
+    /// first three rows in view are tried. While blank rows are on the screen, a
+    /// row also counts as deleted after one failed request for its key.
     ///
     /// With an index the answer must have a row of the screen: that holds for up
     /// to 100 rows inserted or deleted above it between two answers. When the
@@ -737,6 +738,10 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         // The app has not even sent it, but knows the answer.
         self.outbox = None;
         let opens = kind == RequestKind::Open;
+        if opens {
+            // The rows held are those of the older list.
+            self.held.mark_stale(0);
+        }
         let mut found = self.find_place(&ask, &window);
         if matches!((&found, &ask.target), (Found::Elsewhere, Target::Rows)) && self.give_up_key() {
             found = self.find_place(&ask, &window);
@@ -785,10 +790,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.lay_over(window.first, &mut window.rows);
 
         let new = window.first..window.first.saturating_add(sent).min(window.count);
-        if opens {
-            // The rows are those of the older list.
-            self.held.mark_stale(0);
-        }
         let (wanted, drawn) = (self.wanted(), self.drawn());
         let stored = (self.held).store(window.first, window.rows, new, wanted, drawn);
         // Rows were missing that this request asked for, and still are, although

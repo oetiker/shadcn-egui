@@ -145,7 +145,9 @@ pub struct RowChange<T, K = String> {
 /// Why a request brought no rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowFailure {
-    /// Worth another try, which the store makes after a pause.
+    /// Worth another try, which the store makes after a pause. Not for a key
+    /// that is gone: answer that with [`RowWindow::anchor`] `None`, else old rows
+    /// can stay on the screen, with this error.
     Retry(String),
     /// No use in trying again: the store asks nothing more until
     /// [`reset`](super::RemoteRows::reset) or [`reopen`](super::RemoteRows::reopen).
