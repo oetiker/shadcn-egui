@@ -1,7 +1,7 @@
 //! Servers that change without a word, count wrong, cut their answers or
 //! talk nonsense: the rows get complete, and no run of requests is endless.
 
-use crate::server::{Driver, Rng, Row, Server, Store, Withheld};
+use crate::server::{Driver, Rng, Row, Server, Store};
 use crate::{ask, asked, driver, pass, window};
 use shadcn_egui::components::table::{
     RequestId, RowAnchor, RowChange, RowFailure, RowRequest, RowWindow, RowsShown,
@@ -667,60 +667,6 @@ fn rows_that_never_come_do_not_keep_old_ones() {
     }
 }
 
-/// A table whose rows are known to be old, of a server that has new contents
-/// for all but withholds a row in the middle of the screen; and that row.
-fn old_rows_around_a_withheld_one(how: Withheld, most: usize) -> (Driver, u64) {
-    let mut d = driver(1000);
-    d.server.network.most = most;
-    d.rest();
-    for row in &mut d.server.rows {
-        row.1 .1 = 1;
-    }
-    d.server.insert_untold(0, 1);
-    // The next answer has a known key at a new place.
-    let before = d.requests();
-    while d.requests() == before {
-        d.step(0.5);
-    }
-    let row = d.top as u64 + 10;
-    d.server.withheld = Some((row, how));
-    (d, row)
-}
-
-#[test]
-fn a_row_that_never_comes_does_not_hold_back_the_others() {
-    for most in [5, 50, usize::MAX] {
-        for how in [Withheld::Cuts, Withheld::Empties, Withheld::Fails] {
-            let (mut d, row) = old_rows_around_a_withheld_one(how, most);
-            // One pause is 30 seconds at most.
-            d.wait(30.0);
-            assert_eq!(wrong(&d), [row], "{how:?}, {most} rows");
-            // And no storm.
-            let requests = d.requests();
-            d.wait(600.0);
-            let requests = d.requests() - requests;
-            assert!(requests <= 60, "{how:?}, {most} rows: {requests}");
-            assert!(d.store.error().is_some());
-            // At last it comes.
-            d.server.withheld = None;
-            d.wait(31.0);
-            assert_eq!(wrong(&d), [], "{how:?}, {most} rows");
-        }
-    }
-}
-
-#[test]
-fn an_old_row_that_never_comes_does_not_hold_back_blank_ones() {
-    for how in [Withheld::Cuts, Withheld::Empties, Withheld::Fails] {
-        let (mut d, row) = old_rows_around_a_withheld_one(how, 50);
-        d.wait(60.0);
-        // That row stays on the screen, and the rows below come into view.
-        d.screen = 220.0;
-        d.wait(60.0);
-        assert_eq!(wrong(&d), [row], "{how:?}");
-    }
-}
-
 #[test]
 fn update_reaches_a_row_at_each_place_where_it_shows() {
     let mut store = Store::new();
@@ -816,44 +762,85 @@ fn old_rows_are_read_without_a_pause_for_blank_ones_that_never_come() {
 }
 
 #[test]
-fn a_withheld_row_is_found_in_a_few_requests() {
-    let mut d = driver(1000);
-    d.screen = 60.0;
-    d.rest();
-    for row in &mut d.server.rows {
-        row.1 .1 = 1;
+fn blank_and_old_rows_that_do_not_come_take_turns() {
+    let mut store = Store::new();
+    let request = ask(&mut store, 0.0, 0);
+    store.answer(request.id, window(1000, 0..121));
+    let request = ask(&mut store, 1.0, 80);
+    let rows = (120..149).map(|key| (key, (key, 0))).collect();
+    store.answer(request.id, RowWindow::from_offset(1001, 121, rows));
+    // The old rows end at 149, in the middle of the screen. Nothing comes.
+    let mut now = 2.0;
+    let mut starts = Vec::new();
+    for _ in 0..4 {
+        let request = ask(&mut store, now, 140);
+        starts.push(asked(&request).start);
+        store.answer(request.id, window(1001, 0..0));
+        now += pass(&mut store, now, 140).0.expect("a pause");
     }
-    d.server.insert_untold(0, 1);
-    let before = d.requests();
-    while d.requests() == before {
-        d.step(0.5);
-    }
-    let row = d.top as u64 + 30;
-    d.server.withheld = Some((row, Withheld::Empties));
-    // Shorter requests until one goes without it, and longer ones again
-    // behind it, all without a pause.
-    let (seconds, requests) = seconds_until_right(&mut d, &[row]);
-    assert!(requests <= 15, "{requests} requests");
-    assert!(seconds < 4.0, "{seconds} s");
+    assert_eq!(starts, [150, 139, 150, 139]);
+
+    // Once blank rows came, they go first again: 5 come, and the key of the
+    // last one shows that all rows are old.
+    let shifted = |rows: std::ops::Range<u32>| rows.map(|at| (at - 1, (at - 1, 0)));
+    let request = ask(&mut store, now, 140);
+    store.answer(request.id, window(1001, 0..0));
+    now += pass(&mut store, now, 140).0.expect("a pause");
+    let request = ask(&mut store, now, 140);
+    let rows = shifted(139..150).collect();
+    store.answer(request.id, RowWindow::from_offset(1001, 139, rows));
+    let request = ask(&mut store, now, 140);
+    assert_eq!(asked(&request).start, 150);
+    let rows = shifted(150..154).chain([(140, (140, 0))]).collect();
+    store.answer(request.id, RowWindow::from_offset(1001, 150, rows));
+    assert_eq!(asked(&ask(&mut store, now + 1.0, 140)).start, 155);
 }
 
 #[test]
-fn blank_and_old_rows_that_do_not_come_take_turns() {
-    let mut d = driver(1000);
-    d.server.phantoms = 300;
-    d.server.network.most = 50;
-    d.store.scroll_to_index(990);
-    d.show(0.0);
-    d.wait(20.0);
-    d.server.insert_untold(0, 1);
-    d.server.withheld = Some((995, Withheld::Empties));
-    d.wait(120.0);
-    assert_eq!(wrong(&d), [995]);
-    // Now the blank ones are there, and that one still is not.
-    let first = d.server.rows.len();
-    d.server.insert_untold(first, 300);
-    d.server.phantoms = 0;
-    // A pause of either.
-    d.wait(62.0);
-    assert_eq!(wrong(&d), [995]);
+fn rule5_a_server_that_gives_nothing_is_asked_twice_a_minute() {
+    // The screen is full of old rows; blank ones are on it, near it, or not.
+    for (first, count) in [(0, 121), (100, 200), (400, 1000)] {
+        let mut store = Store::new();
+        let shown = |store: &mut Store, now: f64| {
+            store.begin_frame(now);
+            let drawn = first.max(1) - 1..(first + 61).min(count);
+            let shown = RowsShown {
+                first,
+                offset: 0.0,
+                drawn,
+                screen_rows: 60.0,
+                user_input: false,
+                focus: None,
+            };
+            let wake = store.end_frame(now, shown);
+            (wake, store.take_requests().pop())
+        };
+        store.scroll_to_index(first);
+        let request = shown(&mut store, 0.0).1.expect("a request");
+        let from = asked(&request).start;
+        let all = window(count, from as u32..(from as u32 + 80).min(count as u32));
+        store.answer(request.id, all);
+        // From now on all rows are those of an older list.
+        store.reopen();
+        let request = shown(&mut store, 0.1).1.expect("a request");
+        store.answer(request.id, window(count, from as u32..from as u32 + 1));
+        let (mut now, mut pauses, mut times) = (0.2, Vec::new(), Vec::new());
+        while now < 1000.0 {
+            match shown(&mut store, now) {
+                (_, Some(request)) => {
+                    times.push(now);
+                    store.answer(request.id, window(count, 0..0));
+                }
+                (wake, None) => {
+                    pauses.push(wake.expect("a wake"));
+                    now += pauses[pauses.len() - 1];
+                }
+            }
+        }
+        pauses.retain(|&pause| pause > 0.3);
+        let pauses: Vec<f64> = pauses.iter().map(|pause| pause.round()).collect();
+        assert_eq!(pauses[..7], [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0]);
+        let late = times.iter().filter(|&&at| at > 400.0).count();
+        assert!(late <= 20, "{late} requests in ten minutes");
+    }
 }

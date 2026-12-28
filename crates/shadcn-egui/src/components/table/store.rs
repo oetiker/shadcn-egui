@@ -22,7 +22,7 @@
 //! at a time still fills the screen in one run.
 //!
 //! Most bad answers end it much sooner ([`RemoteRows::judge`]). One that brings
-//! none of the rows asked for is a failure, but for the case below. One after which no more
+//! none of the rows asked for is a failure at once. One after which no more
 //! rows are loaded than before needs an excuse.
 //!
 //! A new run begins when the user, the app or a change moves things, or
@@ -34,12 +34,6 @@
 //! Rows that are there but may have changed are asked for every
 //! [`AGAIN`] seconds at most, also while the user moves the view and so
 //! begins new runs. Blank rows do not wait for that.
-//!
-//! One answer without rows is no failure at once: that for old rows on the
-//! screen, where a single row may hold back the others
-//! ([`RemoteRows::put_back`]). Each such answer halves the next request or
-//! passes over one row, so they end after the rows on the screen, and they
-//! are [`AGAIN`] seconds apart as well.
 
 mod held;
 mod messages;
@@ -146,13 +140,6 @@ impl<K> Ask<K> {
             anchor,
             key: None,
             again: false,
-        }
-    }
-
-    fn again(rows: Range<u64>, anchor: u64) -> Self {
-        Self {
-            again: true,
-            ..Self::blank(rows, anchor)
         }
     }
 }
@@ -298,9 +285,6 @@ pub struct RemoteRows<T, K = String> {
 
     /// When rows that were there were last asked for again.
     last_again: Option<f64>,
-    /// The most rows to ask for again on the screen, once a request for more
-    /// of them brought none: one may hold back the others.
-    reach: Option<u64>,
     /// The last failure was that of blank rows: old rows on the screen have
     /// their turn first.
     blank_failed: bool,
@@ -345,7 +329,6 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             key_not_found: false,
             run: None,
             last_again: None,
-            reach: None,
             blank_failed: false,
             sample: None,
             last_fast: None,
@@ -457,7 +440,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.error = None;
         self.key_not_found = false;
         self.blank_failed = false;
-        self.new_place();
+        self.run = None;
     }
 
     /// Goes to the first row.
@@ -640,7 +623,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         if let (None, Some(Goal::Index(index))) = (self.count, &self.goal) {
             self.view_at(*index);
         } else if moved {
-            self.new_place();
+            self.run = None;
             self.key_not_found = false;
         }
         self.held.focus_on(self.view.focus.clone());
@@ -756,9 +739,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     }
 
     /// Up to a row that needs no reading, from `from` on.
-    fn until_settled(&self, from: u64) -> Range<u64> {
+    fn until_loaded(&self, from: u64) -> Range<u64> {
         let end = self.wanted().end;
-        from..self.held.first_settled(from..end).unwrap_or(end)
+        from..self.held.first_loaded(from..end).unwrap_or(end)
     }
 
     /// The start of the last of `rows`, as many as the server sends: it cuts at
@@ -772,7 +755,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// All rows are to be read again, and may be so in one answer. That shows
     /// whether a key is there twice.
     fn all_at_once(&self) -> bool {
-        self.held.all_stale() && self.limit.is_none() && self.reach.is_none()
+        self.held.all_stale() && self.limit.is_none()
     }
 
     /// The blank rows to ask for: the first on the screen, else those beyond
@@ -798,7 +781,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             } else {
                 row
             };
-            return Some(Ask::blank(start..self.until_settled(row).end, start));
+            return Some(Ask::blank(start..self.until_loaded(row).end, start));
         }
         if held.is_empty() {
             return None;
@@ -811,25 +794,24 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// The rows to read again on the screen.
     fn old_on_screen(&self) -> Option<Ask<K>> {
         let row = self.held.first_stale(self.drawn())?;
-        let rows = if self.all_at_once() {
-            self.wanted()
-        } else {
-            let Range { start, end } = self.until_settled(row);
-            let reach = self.reach.unwrap_or(u64::MAX);
-            start..end.min(start.saturating_add(reach))
-        };
-        Some(Ask::again(rows, row))
+        Some(self.again(Ask::blank(self.until_loaded(row), row)))
     }
 
     /// The rows to read again near the screen.
     fn old_near_screen(&self) -> Option<Ask<K>> {
         let (drawn, wanted) = (self.drawn(), self.wanted());
-        let ask = self.nearer(
-            self.held.last_stale(wanted.start..drawn.start),
-            self.held.first_stale(drawn.end..wanted.end),
-        )?;
-        let rows = if self.all_at_once() { wanted } else { ask.rows };
-        Some(Ask::again(rows, ask.anchor))
+        let before = self.held.last_stale(wanted.start..drawn.start);
+        let after = self.held.first_stale(drawn.end..wanted.end);
+        self.nearer(before, after).map(|ask| self.again(ask))
+    }
+
+    fn again(&self, ask: Ask<K>) -> Ask<K> {
+        let all = self.all_at_once().then(|| self.wanted());
+        Ask {
+            rows: all.unwrap_or(ask.rows),
+            again: true,
+            ..ask
+        }
     }
 
     /// Rows next to the screen, if fewer than a quarter of a page are between:
@@ -846,11 +828,11 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             (Some(above), below) if below.is_none_or(|below| above < below) => {
                 let row = before?;
                 let start = self.wanted().start;
-                let far = self.held.last_settled(start..row);
+                let far = self.held.last_loaded(start..row);
                 let rows = far.map_or(start, |row| row + 1)..row + 1;
                 Some(Ask::blank(self.heeding_limit(&rows)..rows.end, row))
             }
-            (_, Some(_)) => after.map(|row| Ask::blank(self.until_settled(row), row)),
+            (_, Some(_)) => after.map(|row| Ask::blank(self.until_loaded(row), row)),
             _ => None,
         }
     }
@@ -888,60 +870,14 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         let stored = (self.held).store(window.first, window.rows, new, wanted, drawn);
         // Rows were missing that this request asked for, and still are, and
         // nothing explains it.
-        if stored.useful {
-            self.came(&ask);
-        }
         let next = self.need();
         let same = (next.iter().chain(&self.blank())).any(|next| overlap(&next.rows, &ask.rows));
         if same && !stored.useful && !cut {
-            if !self.put_back(&ask) {
-                self.failed(kind, NOTHING_NEW);
-            }
+            self.retry(kind, &ask, NOTHING_NEW);
             return false;
         }
         self.judge(next.is_none(), &ask, stored.useful, stored.list_changed);
         true
-    }
-
-    /// Rows of `ask` came.
-    fn came(&mut self, ask: &Ask<K>) {
-        if ask.again {
-            self.reach = self.reach.map(|rows| rows.saturating_mul(2));
-        } else {
-            self.blank_failed = false;
-        }
-        if self.old_on_screen().is_none() {
-            self.held.forget_refusals();
-        }
-        if self.old_on_screen().is_none() {
-            self.reach = None;
-        }
-    }
-
-    /// The rows of `ask` did not come: lets others go first. Whether there are
-    /// others to read again on the screen, which need no pause.
-    ///
-    /// Any row of a request can be the one that the server does not give. So
-    /// the next requests get shorter, down to one row, and that is passed over
-    /// until the others on the screen had their turn.
-    fn put_back(&mut self, ask: &Ask<K>) -> bool {
-        let drawn = self.drawn();
-        if !ask.again || !drawn.contains(&ask.anchor) {
-            self.blank_failed = !ask.again;
-            return false;
-        }
-        if ask.rows.end - ask.rows.start > 1 {
-            let rows = ask.rows.end.min(drawn.end) - ask.anchor;
-            self.reach = Some((rows / 2).max(1));
-        } else {
-            self.held.refuse(ask.anchor);
-        }
-        let others = self.old_on_screen().is_some();
-        if !others {
-            self.held.forget_refusals();
-            self.blank_failed = false;
-        }
-        others
     }
 
     /// Notes how many rows the server sent, and whether it had more of those
@@ -977,6 +913,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         if complete {
             self.unsettled = 0;
         }
+        if useful && !ask.again {
+            self.blank_failed = false;
+        }
         let Some(run) = run else { return };
         if complete {
             self.run = None;
@@ -990,27 +929,22 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         }
         run.loaded = loaded;
         if run.left == 0 || !excused {
-            self.blank_failed = !ask.again;
             self.unsettled = self.unsettled.saturating_add(1);
-            self.pause(self.unsettled, UNSETTLED);
+            self.pause(self.unsettled, ask, UNSETTLED);
         }
     }
 
     fn retry(&mut self, kind: RequestKind, ask: &Ask<K>, why: impl Into<String>) {
-        self.put_back(ask);
-        self.failed(kind, why);
-    }
-
-    fn failed(&mut self, kind: RequestKind, why: impl Into<String>) {
         if kind == RequestKind::Open {
             self.list = None;
         }
         self.failures = self.failures.saturating_add(1);
-        self.pause(self.failures, why);
+        self.pause(self.failures, ask, why);
     }
 
     /// Pauses after the `nth` failure of its sort in a row.
-    fn pause(&mut self, nth: u32, why: impl Into<String>) {
+    fn pause(&mut self, nth: u32, ask: &Ask<K>, why: impl Into<String>) {
+        self.blank_failed = !ask.again;
         self.outbox = None;
         self.run = None;
         self.error = Some(why.into());
@@ -1054,14 +988,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.sample = None;
         self.view_at(index);
         self.keep_in_list();
-        self.new_place();
-    }
-
-    /// What answers brought at the last place says little about this one.
-    fn new_place(&mut self) {
         self.run = None;
-        self.reach = None;
-        self.held.forget_refusals();
     }
 
     /// Takes the view to begin at `first`, as the table will show it.

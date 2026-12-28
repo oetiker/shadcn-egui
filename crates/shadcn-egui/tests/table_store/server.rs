@@ -62,23 +62,10 @@ pub struct Network {
     pub fails_each: usize,
 }
 
-/// What becomes of a request for a row that the server withholds.
-#[derive(Clone, Copy, Debug)]
-pub enum Withheld {
-    /// The answer ends before that row.
-    Cuts,
-    /// The answer has no rows.
-    Empties,
-    /// The request fails with `Retry`.
-    Fails,
-}
-
 #[derive(Clone)]
 pub struct Server {
     /// Rows that the count has and no answer.
     pub phantoms: usize,
-    /// The index of a row that never comes.
-    pub withheld: Option<(u64, Withheld)>,
     pub rows: Vec<(Key, Row)>,
     pub network: Network,
     pub rng: Rng,
@@ -94,7 +81,6 @@ impl Server {
     pub fn new(rows: u32) -> Self {
         Self {
             phantoms: 0,
-            withheld: None,
             rows: (0..rows).map(|key| (key, (key, 0))).collect(),
             network: Network {
                 delay: 0.05..0.05,
@@ -125,12 +111,7 @@ impl Server {
         if self.rng.chance(self.network.drops) {
             return;
         }
-        let refuses = matches!(self.withheld, Some((row, Withheld::Fails)) if request
-            .offset()
-            .zip(request.limit())
-            .is_some_and(|(from, rows)| (from..from + rows as u64).contains(&row)));
-        let message = if refuses
-            || self.rng.chance(self.network.fails)
+        let message = if self.rng.chance(self.network.fails)
             || (self.network.fails_each > 0
                 && self.log.len().is_multiple_of(self.network.fails_each))
         {
@@ -158,13 +139,6 @@ impl Server {
             let start = at.saturating_sub(request.before).min(count);
             start..end.min(count).min(start.saturating_add(self.network.most))
         });
-        let rows = match self.withheld {
-            Some((row, how)) if rows.contains(&(row as usize)) => match how {
-                Withheld::Empties => rows.start..rows.start,
-                _ => rows.start..row as usize,
-            },
-            _ => rows,
-        };
         RowWindow {
             count: (count + self.phantoms) as u64,
             first: rows.start as u64,
