@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::ops::Range;
 
 /// How long new rows at the top glide into view, in seconds.
-const GLIDE: f64 = 0.5; // behaviour-ok: time of a scroll, not a design token
+pub(super) const GLIDE: f64 = 0.5; // behaviour-ok: time of a scroll, not a design token
 /// How many keys a pass looks at to find its rows in a list that changed.
 const SEARCH: usize = 10_000; // behaviour-ok: a limit for the time of a pass
 /// Those of them left to find the row that has the focus when the search for

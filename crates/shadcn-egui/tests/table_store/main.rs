@@ -1,7 +1,9 @@
 //! `RemoteRows` against a fake server, without a `Ui`: the rules of the design
 //! "Table with remote rows", section 4.3.
 
+mod changes;
 mod hostile;
+mod random;
 mod server;
 
 use server::{Driver, Message, Rng, Row, Server, Store};

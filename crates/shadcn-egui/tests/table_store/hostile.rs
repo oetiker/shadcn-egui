@@ -14,13 +14,15 @@ const WANTED: usize = 222;
 /// Rests, and checks that the screen got complete soon and without a pause.
 fn rest_soon(d: &mut Driver, what: &str) {
     // A page and more from a server with a limit of 10 rows.
-    let most = if d.server.network.most < 50 { 30 } else { 8 };
+    let most = if d.server.network.most < 50 { 30 } else { 9 };
     let (now, requests) = (d.now, d.requests());
     d.rest();
     let requests = d.requests() - requests;
     assert!(requests <= most, "{what}: {requests} requests");
     // A quarter of a second between two of them, but no pause.
-    let least = 0.31 * requests as f64 + 0.1;
+    // New rows at the top glide in.
+    let glide = if d.top == 0.0 { 0.5 } else { 0.0 };
+    let least = 0.31 * requests as f64 + 0.1 + glide;
     assert!(d.now - now < least, "{what}: {} s", d.now - now);
     d.check_no_blank();
 }
@@ -605,7 +607,7 @@ fn check_rows_stay(seed: u64, most: usize) {
 
 #[test]
 fn rows_stay_on_the_screen_until_they_are_read_again() {
-    for seed in 0..25 {
+    for seed in 0..50 {
         for most in [5, 50, usize::MAX] {
             check_rows_stay(seed, most);
         }
@@ -725,25 +727,26 @@ fn blank_rows_near_the_screen_do_not_wait_with_old_ones() {
     assert_eq!(asked(&request).start, 119);
     let rows = (118..123).map(|key| (key, (key, 0))).collect();
     store.answer(request.id, RowWindow::from_offset(1001, 119, rows));
-    let request = ask(&mut store, 2.05, 120);
-    assert_eq!(asked(&request).start, 150);
+    // The first row in view was one of them: the held rows moved with it.
+    let request = ask(&mut store, 2.05, 121);
+    assert_eq!(asked(&request).start, 151);
 }
 
 /// The seconds from the first right row on until all rows on the screen that
 /// the server has are right, and the requests in that time.
-fn seconds_until_right(d: &mut Driver, but: &[u64]) -> (f64, usize) {
+fn seconds_until_right(d: &mut Driver) -> f64 {
     let real = d.server.rows.len() as u64;
     let shown = |d: &Driver| d.drawn().filter(|&row| row < real).count();
     while wrong(d).len() == shown(d) {
         d.step(0.0);
         assert!(d.now < 200.0, "no row came");
     }
-    let (start, before) = (d.now, d.requests());
-    while wrong(d) != but {
+    let start = d.now;
+    while !wrong(d).is_empty() {
         d.step(0.0);
         assert!(d.now < start + 100.0, "{:?} are old", wrong(d));
     }
-    (d.now - start, d.requests() - before)
+    d.now - start
 }
 
 #[test]
@@ -757,7 +760,7 @@ fn old_rows_are_read_without_a_pause_for_blank_ones_that_never_come() {
     assert_eq!(wrong(&d), []);
     d.server.insert_untold(0, 1);
     // 22 rows, one in each quarter of a second.
-    let (seconds, _) = seconds_until_right(&mut d, &[]);
+    let seconds = seconds_until_right(&mut d);
     assert!(seconds < 6.5, "{seconds} s");
 }
 

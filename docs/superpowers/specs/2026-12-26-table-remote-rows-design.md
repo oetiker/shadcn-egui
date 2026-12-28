@@ -366,28 +366,44 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    and three times more. So it cannot loop.
 5. **Failures.** `Retry` asks again after 1, 2, 4, up to 30 seconds. No answer
    within 30 seconds counts as `Retry`. `Final` and `closed` stop all requests until
-   `reset` or `reopen`. `error()` gives the text; the app shows it.
+   `reset` or `reopen`. `error()` gives the text; the app shows it. It ends when rows
+   arrive, and when the rows that failed to come are not wanted any more.
 6. **Late messages.** An answer to a request the store no longer waits for, and a
    change or a close of a list that is not the current one, do nothing.
 7. **Changes.** From `stale_from` on, rows may have moved: the store keeps showing
    them and asks again, at most every 250 ms, however many changes come. A
    change's `count` counts only with the next answer when `stale_from` is set, so
-   nothing moves before the rows are known. Without `stale_from` nothing moved:
-   the pushed rows replace the held ones and no request follows. When a change
+   nothing moves before the rows are known. When no held row on the screen is stale,
+   no request follows and it counts at once. Without `stale_from` nothing moved:
+   the pushed rows replace the held ones, no request follows, and `count` is not
+   looked at, as one that differs is older than the last answer. A pushed row with
+   an unknown key, at an index where another row is held, has the rows from there
+   on read again. When a change
    arrives while a request is under way, its pushed rows are laid over that
    answer by key, and only the rows from `stale_from` on are read once more. The
    app therefore need not keep answers and changes in order. A key has one
    place, the newest: a row whose key comes at a new index stays on the screen at the
    old one until that place is read again. A key that comes again at an index
    where it was not held shows a change that nobody announced: all held rows are read
-   again, under the same limit of 250 ms. Rows that are blank do not wait for it.
+   again, under the same limit of 250 ms. Rows that are blank do not wait for it,
+   except after a failed request for blank rows: then old rows on the screen go first,
+   and with a small server limit blank rows on the screen can wait for the 250 ms.
+   Other changes that nobody announced show only by chance: the app uses `changed` or
+   `reopen`.
    Only when one answer has a key twice is it a duplicate: the later row stays,
    and the other place shows a placeholder that stands still, as nothing is due for it.
 8. **No jump.** After a change the store asks at the first visible row, and that
    row keeps its place on the screen although its index changed. With
    `anchor_by_key` this holds always; when the row is gone, the next row that was on
-   the screen takes over, else the row now in its place. With index anchors it holds while the row is still inside
-   the answer, so up to about 100 rows inserted above between two answers;
+   the screen takes over, else the row now in its place. A server that answers
+   `anchor: None` is asked for the next two rows by key, each after 250 ms; one that
+   gives a place is not asked again. An answer that has other rows in the place of those
+   in view, or a `count` that would move the view, is not taken; a request by key
+   follows. With index anchors it holds while the row is still inside
+   the answer, so up to about 100 rows inserted above between two answers, and fewer
+   when the server cuts its answers, after `reopen` (it reads from the first visible row
+   on) and when the request was for a gap elsewhere. When an answer covers the row's old
+   index without the row, the next row in the answer takes over;
    beyond that the table stays at its index. The docs say so.
 9. **New rows at the top.** When the table stands at its first row, new rows are
    loaded and added out of sight, then the table glides to them within 0.5 s, at
@@ -396,8 +412,9 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    ends the glide; under reduced motion the table goes there at once. Away
    from the top, or with the focus in a row, nothing moves and `new_above()`
    counts the new rows until the user reaches them, for a button of the app
-   that calls `scroll_to_first`. With index anchors the number is the growth of
-   `count`, an estimate.
+   that calls `scroll_to_first`. The number is the rows by which the first visible row
+   moved down; when it was not found, the growth of `count`, an estimate. At the top
+   the request names index 0, also with key anchors.
 10. **Reconnect.** `reopen` keeps the rows on the screen and opens again at the first
     visible one. `reset` (another query, sort or filter) drops all rows and starts
     at the top.

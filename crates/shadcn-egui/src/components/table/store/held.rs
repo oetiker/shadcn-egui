@@ -12,7 +12,8 @@ use std::ops::Range;
 #[derive(Clone, Debug)]
 enum Slot<K> {
     /// The place of a row in `Held::rows`.
-    Row { key: K, stale: bool },
+    /// `gone`: the server did not find its key when asked for it by key.
+    Row { key: K, stale: bool, gone: bool },
     /// One answer had its key twice, and the row is held at the later index.
     /// Asking again would bring the same.
     Double { stale: bool },
@@ -108,13 +109,30 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
         self.slots.get(to_usize(index.checked_sub(self.start)?))
     }
 
-    fn loaded(&self, index: u64) -> bool {
+    pub(super) fn loaded(&self, index: u64) -> bool {
         self.slot(index).is_some_and(Slot::loaded)
     }
 
     /// Whether there are rows, and none of them is loaded.
     pub(super) fn all_stale(&self) -> bool {
         !self.is_empty() && !self.slots.iter().any(Slot::loaded)
+    }
+
+    /// The rows held at `rows`: index, key, and whether the server no longer
+    /// has the key.
+    pub(super) fn shown(&self, rows: Range<u64>) -> impl Iterator<Item = (u64, &K, bool)> {
+        clip(rows, self.range()).filter_map(|index| match self.slot(index)? {
+            Slot::Row { key, gone, .. } => Some((index, key, *gone)),
+            _ => None,
+        })
+    }
+
+    /// The server did not find the row at `index` by its key.
+    pub(super) fn mark_gone(&mut self, index: u64) {
+        let slot = index.checked_sub(self.start).map(to_usize);
+        if let Some(Slot::Row { gone, .. }) = slot.and_then(|at| self.slots.get_mut(at)) {
+            *gone = true;
+        }
     }
 
     /// The first held row of `rows` that is to be read again.
@@ -199,6 +217,36 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
     pub(super) fn mark_stale(&mut self, index: u64) {
         let from = to_usize(index.saturating_sub(self.start)).min(self.slots.len());
         self.slots.range_mut(from..).for_each(Slot::mark_stale);
+    }
+
+    /// All rows have moved by `by`, as one of them did. The others are to be
+    /// read again.
+    pub(super) fn shift(&mut self, by: i64) {
+        let lost = by.unsigned_abs().saturating_sub(self.start);
+        if by < 0 && lost > 0 {
+            // Those that would be before the list's first row.
+            for _ in 0..lost.min(self.slots.len() as u64) {
+                let slot = self.slots.pop_front();
+                self.release(slot);
+            }
+            self.start += lost;
+        }
+        let end = u64::MAX - self.slots.len() as u64;
+        self.start = self.start.saturating_add_signed(by).min(end);
+        let known = self.rows.values_mut().map(|known| &mut known.at);
+        for at in known.chain(self.focused.as_mut().map(|f| &mut f.index)) {
+            *at = at.saturating_add_signed(by);
+        }
+        self.mark_stale(0);
+    }
+
+    /// The list has `count` rows. The focused row stays in it, as nobody
+    /// knows where it went.
+    pub(super) fn end_at(&mut self, count: u64) {
+        self.cut(count);
+        if let Some(focused) = &mut self.focused {
+            focused.index = focused.index.min(count.saturating_sub(1));
+        }
     }
 
     /// A slot is gone, and with the last one of its row the row; the one that
@@ -327,7 +375,11 @@ impl<T, K: Clone + Eq + Hash> Held<T, K> {
             slots,
         };
         self.rows.insert(key.clone(), known);
-        self.slots[here] = Slot::Row { key, stale: false };
+        self.slots[here] = Slot::Row {
+            key,
+            stale: false,
+            gone: false,
+        };
         list_changed
     }
 }

@@ -66,6 +66,9 @@ pub struct Network {
 pub struct Server {
     /// Rows that the count has and no answer.
     pub phantoms: usize,
+    /// For a key that is gone it takes the index in the request, else it
+    /// answers that it can tell no place.
+    pub knows_place: bool,
     pub rows: Vec<(Key, Row)>,
     pub network: Network,
     pub rng: Rng,
@@ -74,6 +77,10 @@ pub struct Server {
     /// The list opened last.
     list: Option<ListId>,
     queue: Vec<(f64, Message)>,
+    /// When the last change arrives: the next one does not overtake it.
+    last_change: f64,
+    /// The answers lost so far.
+    pub lost: usize,
     next_key: Key,
 }
 
@@ -81,6 +88,7 @@ impl Server {
     pub fn new(rows: u32) -> Self {
         Self {
             phantoms: 0,
+            knows_place: true,
             rows: (0..rows).map(|key| (key, (key, 0))).collect(),
             network: Network {
                 delay: 0.05..0.05,
@@ -93,13 +101,19 @@ impl Server {
             log: Vec::new(),
             list: None,
             queue: Vec::new(),
+            last_change: 0.0,
+            lost: 0,
             next_key: rows,
         }
     }
 
     pub fn push(&mut self, now: f64, message: Message) {
         let Range { start, end } = self.network.delay;
-        let at = now + start + self.rng.unit() * (end - start);
+        let mut at = now + start + self.rng.unit() * (end - start);
+        if matches!(message, Message::Changed(..)) {
+            at = at.max(self.last_change);
+            self.last_change = at;
+        }
         self.queue.push((at, message));
     }
 
@@ -109,6 +123,7 @@ impl Server {
             self.list = Some(request.list);
         }
         if self.rng.chance(self.network.drops) {
+            self.lost += 1;
             return;
         }
         let message = if self.rng.chance(self.network.fails)
@@ -129,7 +144,8 @@ impl Server {
             RowAnchor::Index(index) => (None, Some(*index)),
             RowAnchor::Key { key, index } => {
                 let found = self.rows.iter().position(|row| row.0 == *key);
-                let at = found.map(|at| at as u64).or(*index);
+                let place = index.filter(|_| self.knows_place);
+                let at = found.map(|at| at as u64).or(place);
                 (at, at)
             }
         };
@@ -209,7 +225,9 @@ impl Server {
     }
 }
 
-const FRAME: f64 = 1.0 / 60.0;
+pub const FRAME: f64 = 1.0 / 60.0;
+/// The seconds a glide takes, as in the table.
+const GLIDE: f64 = 0.5;
 /// The most frames and requests of a driver: an endless loop fails the test.
 const MOST_FRAMES: u32 = 100_000;
 const MOST_REQUESTS: usize = 2_000;
@@ -229,6 +247,15 @@ pub struct Driver {
     pub shown: Option<RowsShown<Key>>,
     /// The time of the pass the store asked for.
     pub wake: Option<f64>,
+    /// The way of the table to the list's top: the rows at the start, and when.
+    pub glide: Option<(f64, f64)>,
+    /// The app, a glide or a reset moved the view in the last frame.
+    pub moved: bool,
+    /// The last frame was told that new rows glide, also when the user or the
+    /// focus holds them.
+    pub glides: bool,
+    /// The rows of the answer that the last frame brought to the store.
+    pub answered: Vec<(u64, Key)>,
     frames: u32,
 }
 
@@ -244,6 +271,10 @@ impl Driver {
             frame: None,
             shown: None,
             wake: None,
+            glide: None,
+            moved: false,
+            glides: false,
+            answered: Vec::new(),
             frames: 0,
         }
     }
@@ -265,6 +296,9 @@ impl Driver {
     /// A frame at `now`: the messages, one or two passes, the requests.
     pub fn show(&mut self, rows: f64) {
         self.frames += 1;
+        self.moved = false;
+        self.glides = false;
+        self.answered.clear();
         assert!(self.frames < MOST_FRAMES, "too many frames");
         for message in self.server.receive(self.now) {
             self.deliver(message);
@@ -274,6 +308,10 @@ impl Driver {
             // The first one was discarded.
             self.pass(0.0);
         }
+        self.send();
+    }
+
+    fn send(&mut self) {
         for request in self.store.take_requests() {
             self.server.ask(self.now, request);
             let requests = self.requests();
@@ -281,9 +319,23 @@ impl Driver {
         }
     }
 
+    /// The user puts the focus in a row, or takes it away. The store hears of
+    /// it at the end of that pass, before the next message comes.
+    pub fn focus_on(&mut self, key: Option<Key>) {
+        self.focus = key;
+        self.pass(0.0);
+        self.send();
+    }
+
     pub fn deliver(&mut self, message: Message) {
         match message {
             Message::Answer(request, window) => {
+                // Not one that comes too late.
+                if (self.server.log.last()).is_some_and(|(_, last)| last.id == request) {
+                    self.answered = (window.first..)
+                        .zip(window.rows.iter().map(|row| row.0))
+                        .collect();
+                }
                 self.store.answer(request, window);
             }
             Message::Failed(request, why) => self.store.fail(request, why),
@@ -301,6 +353,9 @@ impl Driver {
         if let Some(row) = frame.scroll_to {
             self.top = row as f64;
         }
+        self.glide(&frame, rows != 0.0, end);
+        self.glides |= frame.glide_rows > 0;
+        self.moved |= self.glide.is_some() || frame.scroll_to.is_some() || frame.reset;
         self.top = (self.top + rows).clamp(0.0, end);
         let first = self.top.floor();
         let below = (self.top + screen).ceil() as u64;
@@ -317,6 +372,55 @@ impl Driver {
         self.shown = Some(shown.clone());
         self.frame = Some(frame);
         self.wake = self.store.end_frame(self.now, shown).map(|s| self.now + s);
+        if self.glide.is_some() {
+            let next = self.now + FRAME;
+            self.wake = Some(self.wake.map_or(next, |at| at.min(next)));
+        }
+    }
+
+    /// Moves the view on its way to the list's top, as the table does.
+    fn glide(&mut self, frame: &RowsFrame, user: bool, end: f64) {
+        let screen = f64::from(self.screen);
+        let left = |start: f64| (1.0 - (self.now - start) / GLIDE).max(0.0).powi(3);
+        let at = self.top.min(end);
+        if user || self.focus.is_some() || frame.scroll_to.is_some() {
+            self.glide = None;
+        } else if frame.glide_rows > 0 && at > 0.0 {
+            self.glide = Some(match self.glide {
+                None => (at.min(screen), self.now),
+                Some((from, start)) if left(start) > 0.0 => {
+                    let way = from * left(start) + frame.shift as f64;
+                    (way.min(screen) / left(start), start)
+                }
+                ended => ended.expect("a glide"),
+            });
+        }
+        if let Some((from, start)) = self.glide {
+            self.top = at.min(from * left(start));
+            self.moved = true;
+            if left(start) == 0.0 {
+                self.glide = None;
+            }
+        }
+    }
+
+    /// The key of the first row in view, and the rows from the upper edge of
+    /// the view to it, 0 or below.
+    pub fn first(&self) -> Option<(Key, f64)> {
+        let first = self.top.floor();
+        let (key, _) = self.store.get(first as u64)?;
+        Some((*key, first - self.top))
+    }
+
+    /// Whether the row with this key shows `place` rows below the upper edge.
+    pub fn shows_at(&self, (key, place): (Key, f64)) -> bool {
+        let index = (self.top + place).round();
+        let near = (self.top + place - index).abs() < 1e-3;
+        near && index >= 0.0
+            && self
+                .store
+                .get(index as u64)
+                .is_some_and(|row| *row.0 == key)
     }
 
     /// Scrolls at `speed` screens per second for `seconds`.

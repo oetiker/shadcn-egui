@@ -130,7 +130,8 @@ impl<T, K> RowWindow<T, K> {
 /// What changed in a list, as the server tells it unasked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowChange<T, K = String> {
-    /// The rows in the whole list now.
+    /// The rows in the whole list now. Not looked at without `stale_from`, as
+    /// then it is the same as before.
     pub count: u64,
     /// From this index on rows may have moved. `None` when only the contents
     /// of `rows` changed.
