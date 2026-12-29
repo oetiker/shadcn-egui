@@ -6,6 +6,7 @@ mod common;
 
 use egui::{pos2, vec2, Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use shadcn_egui::components::scroll_area::{focus_without_scroll, ScrollArea};
+use shadcn_egui::components::slider::Slider;
 use shadcn_egui::style::{Paint, Role};
 use shadcn_egui::Theme;
 
@@ -885,6 +886,238 @@ fn a_disabled_ui_pans_by_touch_as_an_enabled_one() {
             }
         }
     }
+}
+
+/// A page in an area of the axis `page` (0 is sideways), at `from` at first, with
+/// an area in it that scrolls the other way: the offsets of both, and whether
+/// the button in it was clicked.
+struct Nested {
+    sim: Sim,
+    page: usize,
+    egui_page: bool,
+    disabled: bool,
+    /// The area inside may scroll both ways and is too large one way only.
+    both: bool,
+    stick: bool,
+    slider: f32,
+    clicks: usize,
+}
+
+impl Nested {
+    fn new(page: usize) -> Self {
+        Self {
+            sim: Sim::vega(),
+            page,
+            egui_page: false,
+            disabled: false,
+            both: false,
+            stick: false,
+            slider: 0.0,
+            clicks: 0,
+        }
+    }
+
+    /// A frame; the offset of the page and of the area in it, along the axes
+    /// they scroll, and whether another frame is due.
+    fn frame(&mut self, events: Vec<Event>) -> (f32, f32, bool) {
+        let (page, both, disabled) = (self.page, self.both, self.disabled);
+        let (egui_page, stick) = (self.egui_page, self.stick);
+        let (slider, clicks) = (&mut self.slider, &mut self.clicks);
+        let ((outer, inner), out) = self.sim.pass(events, |ui| {
+            if disabled {
+                ui.disable();
+            }
+            let mut inner = Vec2::ZERO;
+            let mut content = |ui: &mut Ui| {
+                let area = match (both, page) {
+                    (true, _) => ScrollArea::both(),
+                    (_, 0) => ScrollArea::vertical(),
+                    _ => ScrollArea::horizontal(),
+                };
+                let mut size = vec2(150.0, 150.0);
+                let shown = area.id_salt("inner").max_width(150.0).max_height(150.0);
+                let shown = shown.show(ui, |ui| {
+                    let start = ui.min_rect().min;
+                    let at = |y: f32| Rect::from_min_size(start + vec2(0.0, y), vec2(140.0, 30.0));
+                    *clicks += usize::from(ui.put(at(0.0), egui::Button::new("b")).clicked());
+                    ui.put(at(40.0), Slider::new(slider, 0.0..=100.0));
+                    size[1 - page] = 600.0;
+                    ui.allocate_rect(Rect::from_min_size(start, size), egui::Sense::hover());
+                });
+                inner = shown.state.clamped_offset();
+                let mut rest = vec2(150.0, 150.0);
+                rest[page] = 1000.0;
+                ui.allocate_space(rest);
+            };
+            let axes = egui::Vec2b::new(page == 0, page == 1);
+            let mut offset = Vec2::ZERO;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(AREA), |ui| {
+                offset = if egui_page {
+                    let area = egui::ScrollArea::new(axes).auto_shrink(false);
+                    area.show(ui, &mut content).state.clamped_offset()
+                } else {
+                    let area = if page == 0 {
+                        ScrollArea::horizontal()
+                    } else {
+                        ScrollArea::vertical()
+                    };
+                    let area = area.auto_shrink(false).stick_to_bottom(stick);
+                    let area = area.max_height(AREA.height());
+                    area.show(ui, &mut content).state.clamped_offset()
+                };
+            });
+            (offset[page], inner[1 - page])
+        });
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (outer, inner, delay.is_zero())
+    }
+
+    /// The finger goes down at `from` and moves by `way` in five steps; it holds
+    /// still before it leaves, or flings. The offsets when all is at rest.
+    fn pan(&mut self, by: common::Backend, from: Pos2, way: Vec2, fling: bool) -> (f32, f32) {
+        // egui scrolls by touch from the second one on.
+        self.frame(by.touch_down(OUTSIDE));
+        self.frame(by.touch_up(OUTSIDE));
+        self.frame(vec![]);
+        self.frame(by.touch_down(from));
+        for step in 1..=5 {
+            self.frame(by.touch_move(from + way * (step as f32 / 5.0)));
+        }
+        if !fling {
+            for _ in 0..30 {
+                self.frame(vec![]);
+            }
+        }
+        self.frame(by.touch_up(from + way));
+        for _ in 0..600 {
+            let (page, inner, due) = self.frame(vec![]);
+            if !due {
+                return (page, inner);
+            }
+        }
+        panic!("no rest");
+    }
+}
+
+/// The browser gives a pan to the innermost area that scrolls its way: one
+/// across the area goes to the page around it, one along it stays.
+#[test]
+fn a_touch_pan_across_an_area_scrolls_the_page_around_it() {
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled, both) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            for by in [common::Backend::Winit, common::Backend::Web] {
+                let new = || Nested {
+                    egui_page,
+                    disabled,
+                    both,
+                    ..Nested::new(page)
+                };
+                let what =
+                    format!("page {page}, egui {egui_page}, disabled {disabled}, {both}, {by:?}");
+                // Not straight, as no finger moves.
+                let mut across = vec2(-15.0, -15.0);
+                across[page] = -60.0;
+                let mut along = vec2(-15.0, -15.0);
+                along[1 - page] = -60.0;
+
+                let (outer, inner) = new().pan(by, from, across, false);
+                assert!((outer - 60.0).abs() < 0.6, "{what}: {outer}");
+                assert!(inner < 0.6, "{what}: {inner}");
+                let (flung, inner) = new().pan(by, from, across, true);
+                assert!(flung > 70.0 && inner < 0.6, "{what}: {flung} {inner}");
+                let (outer, inner) = new().pan(by, from, along, false);
+                assert_eq!(outer, 0.0, "{what}");
+                assert!((inner - 60.0).abs() < 0.6, "{what}: {inner}");
+            }
+        }
+    }
+}
+
+/// A new touch stops the page, and one that sticks to its end lets go.
+#[test]
+fn a_pan_passed_on_acts_as_one_of_the_page() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    let mut app = Nested::new(1);
+    app.frame(by.touch_down(OUTSIDE));
+    app.frame(by.touch_up(OUTSIDE));
+    app.frame(vec![]);
+    app.frame(by.touch_down(from));
+    for step in 1..=5 {
+        app.frame(by.touch_move(from - vec2(0.0, 12.0 * step as f32)));
+    }
+    app.frame(by.touch_up(from - vec2(0.0, 60.0)));
+    app.frame(vec![]);
+    // Beside the area inside.
+    app.frame(by.touch_down(pos2(275.0, 150.0)));
+    app.frame(by.touch_up(pos2(275.0, 150.0)));
+    app.frame(vec![]);
+    let held = app.frame(vec![]).0;
+    for _ in 0..10 {
+        app.frame(vec![]);
+    }
+    assert!(held > 60.0);
+    assert_eq!(app.frame(vec![]).0, held);
+
+    let mut app = Nested {
+        stick: true,
+        ..Nested::new(1)
+    };
+    let mut end = 0.0;
+    for _ in 0..5 {
+        end = app.frame(vec![]).0;
+    }
+    assert!(end > 900.0);
+    // Back to where the area inside is in view, then by a pan from it.
+    let ground = pos2(275.0, 100.0);
+    for _ in 0..12 {
+        app.pan(by, ground, vec2(0.0, 90.0), false);
+    }
+    assert_eq!(app.frame(vec![]).0, 0.0);
+    let (page, _) = app.pan(by, from, vec2(0.0, -60.0), false);
+    assert!((page - 60.0).abs() < 0.6, "{page}");
+    let (page, _) = app.pan(by, pos2(150.0, 100.0), vec2(0.0, 30.0), false);
+    assert!((page - 30.0).abs() < 0.6, "{page}");
+}
+
+/// Without a page around it an area takes its share of every pan.
+#[test]
+fn a_touch_pan_across_an_area_alone_stays_in_it() {
+    let by = common::Backend::Winit;
+    let mut sim = Sim::vega();
+    let from = pos2(150.0, 180.0);
+    let mut frames = vec![by.touch_down(OUTSIDE), by.touch_up(OUTSIDE), vec![]];
+    frames.push(by.touch_down(from));
+    for step in 1..=5 {
+        frames.push(by.touch_move(from - vec2(4.0, 12.0) * step as f32));
+    }
+    let wide = |ui: &mut Ui| place(ui, ScrollArea::horizontal(), block(vec2(1000.0, 200.0)));
+    let offsets = frames.into_iter().map(|events| sim.pass(events, wide).0.x);
+    assert_eq!(offsets.last(), Some(20.0));
+}
+
+/// A tap on a button in the area clicks, and a slider keeps its drag.
+#[test]
+fn taps_and_sliders_in_an_area_across_the_page() {
+    let by = common::Backend::Winit;
+    let mut app = Nested::new(1);
+    let (button, slider) = (pos2(170.0, 65.0), pos2(170.0, 105.0));
+    assert_eq!(app.pan(by, button, Vec2::ZERO, true), (0.0, 0.0));
+    assert_eq!(app.clicks, 1);
+    // A pan from the button is no click.
+    let (page, _) = app.pan(by, button, vec2(0.0, -40.0), false);
+    assert!((page - 40.0).abs() < 0.6, "{page}");
+    assert_eq!(app.clicks, 1);
+    let mut app = Nested::new(1);
+    let offsets = app.pan(by, slider, vec2(30.0, -40.0), false);
+    assert_eq!(offsets, (0.0, 0.0));
+    assert!(app.slider > 0.0);
 }
 
 /// Chrome's scroller stops at its edge: a touch pan past the start, and

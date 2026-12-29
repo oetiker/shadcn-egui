@@ -19,6 +19,7 @@ are recorded here. The format is based on
 
 ### Fixed
 
+- On a touch screen, a page did not scroll when the finger moved up or down on a `ScrollArea` that scrolls sideways, such as a wide table, and a sideways page did not scroll from an area that scrolls up and down. The page around the area now scrolls, also on after a fling, as in a browser. The mouse wheel, taps and sliders work as before.
 - On a touch screen, scrolling or pinching a page with a finger that went down on a button, tab, checkbox, switch, select, clickable item or link badge gave that control the keyboard focus, and a tab was also selected. Now only a tap does that, as in a browser, and scrolling leaves the focus where it was. A mouse press still focuses at once, and a slider also takes the focus as soon as a finger touches it.
 - The lines of a `layout::wrap_row` were too close together, at any gap, where cards or `layout::vstack`s start them: 12 points apart instead of 24, for example. They are now the full gap apart, also in egui's `horizontal_wrapped`, so such a layout can get a little higher.
 - In a ScrollArea, Tab to a control that already filled the visible part from edge to edge moved the view to the middle of that control, so its beginning could go out of sight. The view now stays where it is in a direction the control already fills.

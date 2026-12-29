@@ -1764,6 +1764,59 @@ fn a_pan_from_a_head_does_not_sort() {
     }
 }
 
+/// A finger that moves up on a table that scrolls sideways scrolls the page.
+#[test]
+fn a_pan_up_on_a_wide_table_scrolls_the_page() {
+    for from_head in [false, true] {
+        let ctx = context();
+        let by = common::Backend::Winit;
+        let (mut time, mut sorts) = (1.0, 0);
+        let mut run = |events: Vec<Event>| {
+            time += 1.0 / 60.0;
+            let mut at = [Pos2::ZERO; 2];
+            frame(&ctx, time, events, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_max_width(200.0);
+                    let columns = [Column::auto(), Column::exact(600.0)];
+                    Table::new().columns(columns).show(ui, |t| {
+                        t.header(|r| {
+                            let head = TableHead::new("Head").sort(SortState::Unsorted).show(r);
+                            sorts += usize::from(head.sort_clicked());
+                            at[1] = head.response.expect("shown").rect.center();
+                            r.head("Wide");
+                        });
+                        t.row().show(|r| {
+                            at[0] = r.text("a").expect("shown").rect.center();
+                            r.text("b");
+                        });
+                    });
+                    ui.allocate_space(vec2(10.0, 2000.0));
+                });
+            });
+            (at[usize::from(from_head)], sorts)
+        };
+        let ground = egui::pos2(700.0, 700.0);
+        run(by.touch_down(ground));
+        run(by.touch_up(ground));
+        let from = run(vec![]).0;
+        run(by.touch_down(from));
+        for step in 1..=4 {
+            run(by.touch_move(from - vec2(0.0, 15.0 * step as f32)));
+        }
+        for _ in 0..30 {
+            run(vec![]);
+        }
+        run(by.touch_up(from - vec2(0.0, 60.0)));
+        run(vec![]);
+        let (now, sorts) = run(vec![]);
+        assert!(
+            (from.y - now.y - 60.0).abs() < 1.0,
+            "{from_head}: {from} {now}"
+        );
+        assert_eq!(sorts, 0);
+    }
+}
+
 /// Where a style asks for no height of a head, its buttons make the row's.
 #[test]
 fn a_filter_button_holds_the_row() {

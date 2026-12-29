@@ -50,6 +50,7 @@ use crate::style::app::default_variant;
 use crate::style::{pick_len, Recipe, State};
 use crate::Theme;
 use egui::scroll_area::{DragScroll, ScrollAreaOutput, ScrollBarVisibility, ScrollSource};
+use egui::style::ScrollAnimation;
 use egui::{Id, IdSalt, Key, Margin, Modifiers, Rect, Sense, Ui, UiBuilder, Vec2, Vec2b};
 
 mod list;
@@ -86,6 +87,8 @@ const LINE_STEP: f32 = 40.0; // behaviour-ok: Chrome's arrow-key scroll step
 /// Chrome's page step as a share of the visible length
 /// (`ScrollableArea::PageStep`).
 const PAGE_SHARE: f32 = 0.875; // behaviour-ok: Chrome's page step, 87.5 % of the visible length
+/// The id salt of the touch pan of an area in a disabled `Ui`.
+const PAN: &str = "shadcn_egui::scroll_area::pan";
 /// The longest pass a fling step counts, in seconds.
 const PAN_MAX_DT: f32 = 0.1; // behaviour-ok: egui ScrollArea kinetic `dt.at_most(0.1)`
 /// How far, beside [`COVER_ROUNDING`], a widget may end from the view's edge
@@ -160,8 +163,23 @@ struct Memory {
     /// The fling a touch pan in a disabled `Ui` left: the offset's speed
     /// in points per second, as egui's kinetic scrolling keeps it.
     pan_vel: Vec2,
+    /// The axes on which the content was too large in the last pass.
+    too_large: Vec2b,
+    /// Whose the touch pan on this area is, once its direction is known.
+    pan: Option<Pan>,
+    /// The fling left by a pan that went to the area around: the content's
+    /// speed in points per second.
+    passed_on: Vec2,
     /// Of a list: its stretch.
     list: ListMemory,
+}
+
+/// Which area a touch pan scrolls.
+#[derive(Clone, Copy, Debug)]
+enum Pan {
+    Own,
+    /// The area around, along this axis.
+    Around(usize),
 }
 
 /// What the content held, read at its end inside the egui area.
@@ -350,26 +368,31 @@ struct ScrollAxes(Vec2b);
 
 /// Whether `ui` is in an area that scrolls up and down, so that what goes
 /// past the view can be reached.
+pub(crate) fn scrolls_down(ui: &Ui) -> bool {
+    is_in_scroller(ui, 1)
+}
+
+/// Whether `ui` is in an area that scrolls along the axis `d`.
 ///
 /// egui does not tell which axes its own areas scroll. Such an area cuts its
 /// content to its view on an axis it scrolls and leaves the clip of what is
-/// around it on the other, so one with a larger clip scrolls only sideways.
-/// One that fills the clip around it from top to bottom counts as scrolling
-/// down.
-pub(crate) fn scrolls_down(ui: &Ui) -> bool {
+/// around it on the other, so one with a larger clip on `d` scrolls only the
+/// other way. One that fills the clip around it along `d` counts as scrolling
+/// along it.
+fn is_in_scroller(ui: &Ui, d: usize) -> bool {
     let rounding = 1.0; // behaviour-ok: egui rounds the content's place to pixels
-    let clip = ui.clip_rect().height() - rounding;
+    let clip = ui.clip_rect().size()[d] - rounding;
     let mut told = false;
     for s in ui.stack().iter() {
         if let Some(axes) = context::on_frame::<ScrollAxes>(s) {
-            if axes.0.y {
+            if axes.0[d] {
                 return true;
             }
             // The next area out is egui's, which this one is made of.
             told = true;
         } else if s.kind() == Some(egui::UiKind::ScrollArea)
             && !std::mem::take(&mut told)
-            && clip <= s.max_rect.height()
+            && clip <= s.max_rect.size()[d]
         {
             return true;
         }
@@ -630,7 +653,7 @@ impl ScrollArea {
         let resp = rect.map(|rect| {
             enabled_ui
                 .get_or_insert_with(|| make_enabled_ui(ui))
-                .interact(rect, id.with("shadcn_egui::scroll_area::pan"), Sense::DRAG)
+                .interact(rect, id.with(PAN), Sense::DRAG)
         });
         if resp.as_ref().is_some_and(|r| r.dragged()) {
             let delta = ctx.input(|i| i.pointer.delta());
@@ -654,6 +677,70 @@ impl ScrollArea {
             }
         }
         *offset != start
+    }
+
+    /// A touch pan mostly along an axis this area has nothing to scroll on
+    /// goes to the area around it, as in the browser; egui gives a drag to the
+    /// innermost area only. Tells whether the pan of this pass is such a one,
+    /// and how far the content of the area around moves, its fling included.
+    fn pass_on(&self, ui: &Ui, id: Id, mem: &mut Memory) -> (bool, Vec2) {
+        let ctx = ui.ctx();
+        let drag = if ui.is_enabled() {
+            id.with("area")
+        } else {
+            id.with(PAN)
+        };
+        let dragged = ctx.is_being_dragged(drag);
+        let stopped = ctx.drag_stopped_id() == Some(drag);
+        let mut by = Vec2::ZERO;
+        if dragged && mem.pan.is_none() {
+            let slop = ctx.options(|o| o.input_options.max_click_dist);
+            let way = ctx.input(|i| {
+                let (from, to) = i.pointer.press_origin().zip(i.pointer.latest_pos())?;
+                Some((to - from, i.pointer.delta()))
+            });
+            if let Some((way, delta)) = way.filter(|(way, _)| way.length() > slop) {
+                let d = usize::from(way.y.abs() >= way.x.abs());
+                if !mem.too_large[d] && is_in_scroller(ui, d) {
+                    mem.pan = Some(Pan::Around(d));
+                    // The content follows the finger from where it went down.
+                    by[d] = way[d] - delta[d];
+                } else {
+                    mem.pan = Some(Pan::Own);
+                }
+            }
+        }
+        let around = match mem.pan {
+            Some(Pan::Around(d)) if dragged || stopped => Some(d),
+            _ => None,
+        };
+        let (pressed, delta, velocity, dt) = ctx.input(|i| {
+            let p = &i.pointer;
+            (p.any_pressed(), p.delta(), p.velocity(), i.stable_dt)
+        });
+        if pressed {
+            mem.passed_on = Vec2::ZERO;
+        }
+        match around {
+            Some(d) if dragged => by[d] += delta[d],
+            Some(d) => mem.passed_on[d] = velocity[d],
+            None => {}
+        }
+        if !dragged {
+            mem.pan = None;
+            let kinetic = ui.spacing().scroll.kinetic;
+            for d in 0..2 {
+                if coast(
+                    &mut mem.passed_on[d],
+                    &mut by[d],
+                    dt.min(PAN_MAX_DT),
+                    kinetic,
+                ) {
+                    ctx.request_repaint();
+                }
+            }
+        }
+        (around.is_some(), by)
     }
 
     fn run<R>(
@@ -691,7 +778,8 @@ impl ScrollArea {
             .or(state.map(|s| s.unclamped_offset()))
             .unwrap_or_default();
         let mut panned = false;
-        if !ui.is_enabled() && state.is_some() {
+        let (passes_on, by) = self.pass_on(ui, id, &mut mem);
+        if !ui.is_enabled() && state.is_some() && !passes_on {
             let before = start.y;
             panned = self.touch_pan(
                 ui,
@@ -763,7 +851,11 @@ impl ScrollArea {
             // The browser scrolls by dragging the content only on touch.
             .scroll_source(ScrollSource {
                 scroll_bar: false,
-                drag: DragScroll::OnTouch,
+                drag: if passes_on {
+                    DragScroll::Never
+                } else {
+                    DragScroll::OnTouch
+                },
                 mouse_wheel: true,
             });
         let mut scan = Scan {
@@ -782,6 +874,9 @@ impl ScrollArea {
         ui.spacing_mut().scroll.fade.strength = 0.0;
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let out = show(area, ui, &mut scan);
+        if by != Vec2::ZERO {
+            ui.scroll_with_delta_animation(by, ScrollAnimation::none());
+        }
         ui.spacing_mut().scroll.fade = scan.fade;
         ui.spacing_mut().scroll.kinetic = scan.kinetic;
         debug_assert_eq!(out.id, id, "the crate's area id is egui's");
@@ -845,7 +940,8 @@ impl ScrollArea {
         // The next pass's touch pan, where egui's would be: the viewport
         // after auto-shrink, while the content is too large for it.
         let too_large = |d: usize| self.direction[d] && inner.size()[d] < out.content_size[d];
-        mem.pan_rect = (too_large(0) || too_large(1)).then_some(inner);
+        mem.too_large = Vec2b::new(too_large(0), too_large(1));
+        mem.pan_rect = mem.too_large.any().then_some(inner);
 
         // Viewport focus and bars of a disabled `Ui` (see above).
         if !ui.is_enabled() && enabled_ui.is_none() && (overflow[0] || overflow[1]) {
