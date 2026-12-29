@@ -273,8 +273,19 @@ pub struct GalleryState {
     progress: f32,
     /// The section last chosen, until the user scrolls away from it.
     chosen: Option<Chosen>,
-    /// The height of the preset bar on top of the window, and for what.
-    bar: Option<(BarLook, f32)>,
+    /// What tells where the preset bar stands in a window with a sidebar.
+    bar: Option<Bar>,
+}
+
+/// The height the preset bar has, or would have, on top of the window.
+#[derive(Clone, Copy)]
+struct Bar {
+    look: BarLook,
+    /// Without the line of an error.
+    height: f32,
+    /// Two passes gave this height. Some rows learn theirs from the pass
+    /// before.
+    settled: bool,
 }
 
 /// What the height of the preset bar on top follows from.
@@ -293,6 +304,8 @@ struct Chosen {
     title: String,
     /// The sidebar has shown the entry since the choice.
     entry_shown: bool,
+    /// What had the focus at the choice.
+    focus: Option<egui::Id>,
     /// The page's scroll area; `None` in the pass of the choice.
     page: Option<egui::Id>,
     /// While the page glides: the input times of the start and the end, and
@@ -307,10 +320,11 @@ struct Chosen {
 const NEAR: f32 = 1.0;
 
 impl Chosen {
-    fn new(title: &str) -> Self {
+    fn new(ctx: &egui::Context, title: &str) -> Self {
         Self {
             title: title.to_owned(),
             entry_shown: false,
+            focus: ctx.memory(|m| m.focused()),
             page: None,
             glide: None,
             arrived: None,
@@ -337,6 +351,13 @@ impl Chosen {
             egui::lerp(*at..=wanted, share)
         };
         *at
+    }
+
+    /// Whether something else took the focus since the choice. The page shows
+    /// that then.
+    fn focus_moved(&self, ctx: &egui::Context) -> bool {
+        let focus = ctx.memory(|m| m.focused());
+        focus.is_some() && focus != self.focus
     }
 
     /// Takes where the card and the page are after a pass. `false` once the
@@ -531,8 +552,17 @@ pub fn gallery_ui_with<'a>(
     let wide = ui.available_width() >= SIDEBAR_FROM;
     // In a narrow or low window it would leave the page no room.
     let bar_on_top = wide && preset_bar_on_top(ui, state);
+    let gallery = ui.scope_id();
+    if bar_on_top {
+        let fill = Theme::current(ui.ctx()).palette().background;
+        egui::Panel::top("gallery_preset_bar")
+            .frame(egui::Frame::new().fill(fill))
+            .show(ui, |ui| {
+                own_ids(ui, gallery.with("bar"), |ui| preset_bar(ui, state));
+            });
+    }
     if let Some(s) = extra.iter().find(|s| s.scroll_here) {
-        state.chosen = Some(Chosen::new(s.title));
+        state.chosen = Some(Chosen::new(ui.ctx(), s.title));
     }
     if wide {
         sidebar(ui, state, heading, &extra);
@@ -553,11 +583,15 @@ pub fn gallery_ui_with<'a>(
             let page = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let (start, spacing) = (ui.min_rect().top(), ui.spacing().item_spacing.y);
                 if !bar_on_top {
-                    preset_bar(ui, state);
+                    own_ids(ui, gallery.with("bar"), |ui| preset_bar(ui, state));
                 }
                 let top = egui::Frame::new()
                     .inner_margin(egui::Margin::same(32))
-                    .show(ui, |ui| gallery_components(ui, state, extra))
+                    .show(ui, |ui| {
+                        own_ids(ui, gallery.with("page"), |ui| {
+                            gallery_components(ui, state, extra)
+                        })
+                    })
                     .inner?;
                 // Where egui scrolls to for `Align::TOP`.
                 let card = top - start - spacing;
@@ -565,6 +599,11 @@ pub fn gallery_ui_with<'a>(
                 let wanted = card.clamp(0.0, end);
                 let chosen = state.chosen.as_mut()?;
                 if chosen.arrived.is_none() {
+                    if chosen.focus_moved(ui.ctx()) {
+                        // The sidebar has drawn the mark already.
+                        ui.ctx().request_repaint();
+                        return None;
+                    }
                     let to = chosen.step(ui, view.top() - start, wanted);
                     let top = egui::pos2(ui.min_rect().left(), start + to + spacing);
                     ui.scroll_to_rect_animation(
@@ -601,33 +640,48 @@ fn check_titles(extra: &[GallerySection<'_>]) {
     }
 }
 
-/// Shows the preset bar on top of the window, unless it would take more than
-/// half of the height. `false` where the page has to show it.
+/// Shows `add` with ids that do not follow from where it stands and what is
+/// beside it: a widget whose id changes loses the focus.
+fn own_ids<R>(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let own = egui::UiBuilder::new().scope_id(id);
+    ui.scope_builder(own, add).inner
+}
+
+/// Whether the preset bar stands on top of the window: where it takes at most
+/// half of the height, with the line of an error while that shows. An invisible
+/// one is laid out for its height there, only after something changed and until
+/// two passes agree.
 fn preset_bar_on_top(ui: &mut egui::Ui, state: &mut GalleryState) -> bool {
-    let room = ui.available_height() / 2.0;
+    let line = ui.text_style_height(&egui::TextStyle::Body);
     let look = BarLook {
         parts_per_row: parts_per_row(ui.available_width() - 2.0 * f32::from(BAR_PADDING.left)),
         preset: state.preset,
-        line: ui.text_style_height(&egui::TextStyle::Body),
+        line,
     };
-    let known = state.bar.filter(|(of, _)| *of == look);
-    if known.is_some_and(|(_, height)| height > room) {
-        return false;
-    }
-    let fill = Theme::current(ui.ctx()).palette().background;
-    let bar = egui::Panel::top("gallery_preset_bar").frame(egui::Frame::new().fill(fill));
-    let bar = bar.show(ui, |ui| preset_bar(ui, state));
-    // The line of an error comes and goes, and the bar stays where it is.
-    if known.is_none() || state.code_error.is_none() {
-        let height = bar.response.rect.height();
-        state.bar = Some((look, height));
-        if height > room {
-            ui.ctx()
-                .request_discard("the preset bar is too high for the top");
-            ui.ctx().request_repaint();
+    let last = state.bar.filter(|b| b.look == look);
+    let bar = last.filter(|b| b.settled).unwrap_or_else(|| {
+        let hidden = egui::UiBuilder::new()
+            .id_salt("gallery_preset_bar_height")
+            .invisible();
+        let mut hidden = ui.new_child(hidden);
+        let error = state.code_error.take();
+        preset_bar(&mut hidden, state);
+        state.code_error = error;
+        let height = hidden.min_rect().height();
+        Bar {
+            look,
+            height,
+            settled: last.is_some_and(|b| (b.height - height).abs() < NEAR),
         }
+    });
+    state.bar = Some(bar);
+    if !bar.settled {
+        ui.ctx()
+            .request_discard("the height of the preset bar changed");
+        ui.ctx().request_repaint();
     }
-    true
+    let error = state.code_error.as_ref().map_or(0.0, |_| BAR_GAP + line);
+    bar.height + error <= ui.available_height() / 2.0
 }
 
 /// The width of the gallery's sidebar: shadcn's (`w-64`) and the little more
@@ -662,7 +716,7 @@ fn sidebar(
             });
         }
         if resp.clicked() {
-            state.chosen = Some(Chosen::new(title));
+            state.chosen = Some(Chosen::new(ui.ctx(), title));
         }
         // The one of an address, or in a low window, can be out of view.
         let chosen = state.chosen.as_mut().filter(|c| c.title == title);
@@ -684,6 +738,7 @@ fn sidebar(
             .inner_margin(indent)
             .show(ui, |ui| muted(ui, name));
     };
+    let ids = ui.scope_id().with("sidebar");
     egui::Panel::left("gallery_sidebar")
         .exact_size(SIDEBAR_WIDTH)
         .resizable(false)
@@ -693,8 +748,10 @@ fn sidebar(
             area.auto_shrink(false).show(ui, |ui| {
                 let padding = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 16));
                 let list = egui::Layout::top_down_justified(egui::Align::Min);
+                // As in `own_ids`.
+                let list = egui::UiBuilder::new().scope_id(ids).layout(list);
                 padding.show(ui, |ui| {
-                    ui.with_layout(list, |ui| {
+                    ui.scope_builder(list, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         for (i, group) in GROUPS.iter().enumerate() {
                             if i > 0 {
@@ -789,6 +846,9 @@ fn enum_select<T: Copy + PartialEq>(
     }
 }
 
+/// Between the lines of the preset bar.
+const BAR_GAP: f32 = 12.0;
+
 /// The room around the preset bar's contents.
 const BAR_PADDING: egui::Margin = egui::Margin::symmetric(32, 16);
 
@@ -796,8 +856,9 @@ const BAR_PADDING: egui::Margin = egui::Margin::symmetric(32, 16);
 fn preset_bar(ui: &mut egui::Ui, state: &mut GalleryState) {
     let t = Theme::current(ui.ctx());
     let before = (state.preset, state.mode);
+    let error_before = state.code_error.is_some();
     egui::Frame::new().inner_margin(BAR_PADDING).show(ui, |ui| {
-        layout::vstack(ui, 12.0, |ui| {
+        layout::vstack(ui, BAR_GAP, |ui| {
             layout::wrap_row(ui, 8.0, |ui| {
                 let name = label(ui, "Preset code");
                 let resp = ui
@@ -836,6 +897,9 @@ fn preset_bar(ui: &mut egui::Ui, state: &mut GalleryState) {
         // A picker changed after this pass read the theme: redo the pass,
         // which applies the new preset first.
         ui.ctx().request_discard("preset changed");
+    } else if state.code_error.is_some() != error_before {
+        // The place of the bar follows from its height.
+        ui.ctx().request_discard("an error line came or went");
     }
 }
 
@@ -1049,7 +1113,8 @@ struct Section {
 }
 
 /// Every section of the gallery. Both the page and the sidebar are made from
-/// this list: they run down the left column, then down the right one, or down the only one.
+/// this list: they run down the left column, then down the right one, or down
+/// the only one.
 const GROUPS: &[Group] = &[
     Group {
         name: "Actions",

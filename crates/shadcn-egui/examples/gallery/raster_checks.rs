@@ -384,9 +384,9 @@ fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
             let section = shows("Rows: 100000") && shows("Remote table");
             assert!(section && shows("PAY-"), "{drawn:?}");
         } else {
-            // The sidebar's first heading, and the first card.
+            // A heading, which only the sidebar has, and the first card.
             let card = "Every variant in every size.";
-            assert!(shows("Actions") && shows(card), "{drawn:?}");
+            assert!(shows("Forms") && shows(card), "{drawn:?}");
         }
     }
 }

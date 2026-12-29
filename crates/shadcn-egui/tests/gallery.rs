@@ -451,33 +451,48 @@ impl Input {
     }
 }
 
-/// The page glides to the section, and the user takes over at any time, also
-/// in the direction of the glide.
-#[test]
-fn the_page_glides_unless_the_user_stops_it() {
-    let mut h = Harness::builder()
-        .with_size(WINDOW)
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(page, GalleryState::default());
-    // The harness switches all motion off.
+/// The step of a glide in which the user's input begins.
+const STOP: usize = 3;
+
+/// All motion on or off. With it on the longest glide takes 0.3 seconds.
+fn set_motion(h: &mut Page, on: bool) {
+    let time = egui::Style::default().animation_time;
     h.ctx.all_styles_mut(|s| {
-        s.animation_time = egui::Style::default().animation_time;
+        s.animation_time = if on { time } else { 0.0 };
         s.scroll_animation = egui::style::ScrollAnimation::default();
     });
-    // The longest glide takes 0.3 seconds.
-    let mut glide = |from: &str, to: &str, stop: Option<Input>| {
+}
+
+/// A gallery with motion, 30 frames a second.
+fn moving() -> Page {
+    let mut h = Harness::builder()
+        .with_size(WINDOW)
+        .with_step_dt(1.0 / 30.0)
+        .build_ui_state(page, GalleryState::default());
+    set_motion(&mut h, true);
+    h
+}
+
+/// The page glides from one section to another, and each of the inputs ends
+/// the glide.
+fn glides_unless_stopped(from: &str, to: &str, inputs: &[Input]) {
+    let mut h = moving();
+    let mut glide = |stop: Option<Input>| {
+        // At once to the start.
+        set_motion(&mut h, false);
         h.get_by_role_and_label(Role::Button, from).click();
-        h.run_steps(25);
+        h.run_steps(3);
         assert!(is_marked(&h, from));
+        set_motion(&mut h, true);
         h.get_by_role_and_label(Role::Button, to).click();
         let mut tops = vec![card(&h, to).top()];
-        for step in 0..25 {
-            if step == 3 {
+        for step in 0..11 {
+            if step == 1 {
                 h.event(egui::Event::PointerMoved(egui::pos2(1240.0, 800.0)));
             }
             // One event a pass, as a user is slower than that.
-            if let Some(input) = stop.filter(|_| step >= 6) {
-                if let Some(event) = input.events(&h).into_iter().nth(step - 6) {
+            if let Some(input) = stop.filter(|_| step >= STOP) {
+                if let Some(event) = input.events(&h).into_iter().nth(step - STOP) {
                     h.event(event);
                 }
             }
@@ -486,42 +501,97 @@ fn the_page_glides_unless_the_user_stops_it() {
         }
         (tops, is_marked(&h, to))
     };
-    let once = [
+    let (tops, marked) = glide(None);
+    let end = tops[tops.len() - 1];
+    let mut places = tops.clone();
+    places.dedup();
+    assert!(places.len() > 5, "{places:?}");
+    let on = |p: &[f32]| (p[1] > p[0]) == (to == "Kbd");
+    assert!(places.windows(2).all(on), "{places:?}");
+    assert!(marked);
+    for &input in inputs {
+        let (stopped, marked) = glide(Some(input));
+        assert!(!marked, "{to} {input:?}");
+        let place = stopped[stopped.len() - 1];
+        assert!((place - end).abs() > 20.0, "{to} {input:?}: {place}");
+        // Only the user's own input moves the page on.
+        let own = match input {
+            Input::Wheel(down) => down.abs() + 1.0,
+            Input::Bar => continue,
+            _ => 1.0,
+        };
+        let moved = (place - stopped[STOP + 1]).abs();
+        assert!(moved <= own, "{to} {input:?}: {moved} in {stopped:?}");
+    }
+}
+
+/// With and against the direction of the glide.
+const WHEEL: [Input; 2] = [Input::Wheel(-100.0), Input::Wheel(100.0)];
+
+#[test]
+fn the_wheel_ends_a_glide_down() {
+    glides_unless_stopped("Kbd", "Spinner", &WHEEL);
+}
+
+#[test]
+fn the_wheel_ends_a_glide_up() {
+    glides_unless_stopped("Spinner", "Kbd", &WHEEL);
+}
+
+#[test]
+fn a_touch_the_bar_a_key_and_a_small_wheel_step_end_a_glide() {
+    let inputs = [
         Input::Wheel(3.0),
         Input::Wheel(-3.0),
         Input::Touch,
         Input::Bar,
         Input::Key,
     ];
-    let wheel = [Input::Wheel(-100.0), Input::Wheel(100.0)];
-    let down = [&wheel[..], &once[..]].concat();
-    // Down the page, and up again.
-    for (from, to, inputs) in [
-        ("Kbd", "Spinner", &down[..]),
-        ("Spinner", "Kbd", &wheel[..]),
+    glides_unless_stopped("Kbd", "Spinner", &inputs);
+}
+
+/// A move of the focus ends the glide too: the page shows the control that has
+/// the focus, not the section.
+#[test]
+fn a_move_of_the_focus_ends_the_glide() {
+    for (tab, to) in [
+        (Some(egui::Modifiers::NONE), "Default"),
+        (Some(egui::Modifiers::SHIFT), "Tabs and Separator"),
+        // Given by a program, or a screen reader.
+        (None, "Open dialog"),
     ] {
-        let (tops, marked) = glide(from, to, None);
-        let end = tops[tops.len() - 1];
-        let mut places = tops.clone();
-        places.dedup();
-        assert!(places.len() > 5, "{places:?}");
-        let on = |p: &[f32]| (p[1] > p[0]) == (to == "Kbd");
-        assert!(places.windows(2).all(on), "{places:?}");
-        assert!(marked);
-        for &input in inputs {
-            let (stopped, marked) = glide(from, to, Some(input));
-            assert!(!marked, "{to} {input:?}");
-            let place = stopped[stopped.len() - 1];
-            assert!((place - end).abs() > 20.0, "{to} {input:?}: {place}");
-            // Only the user's own input moves the page on.
-            let own = match input {
-                Input::Wheel(down) => down.abs() + 1.0,
-                Input::Bar => continue,
-                _ => 1.0,
-            };
-            let moved = (place - stopped[7]).abs();
-            assert!(moved <= own, "{to} {input:?}: {moved} in {stopped:?}");
+        let mut h = moving();
+        h.get_by_role_and_label(Role::Button, "Table").focus();
+        h.run_steps(2);
+        let start = card(&h, "Table").top();
+        h.key_down(egui::Key::Enter);
+        h.run_steps(STOP + 1);
+        let on_the_way = card(&h, "Table").top();
+        assert!(on_the_way < start, "{to}: Enter starts a glide");
+        match tab {
+            // In one event: with those of the modifiers the glide goes on.
+            Some(modifiers) => h.event(egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }),
+            None => h.get_by_role_and_label(Role::Button, to).focus(),
         }
+        h.run_steps(11);
+        h.key_up(egui::Key::Enter);
+        h.step();
+        assert_eq!(common::focused_label(&h).as_deref(), Some(to));
+        assert!(!is_marked(&h, "Table"), "{to}");
+        // The page has more than one "Default".
+        let mut buttons = h.query_all_by_role(Role::Button);
+        let place = buttons.find(|b| b.accesskit_node().is_focused());
+        let place = place.expect("a button has the focus").rect();
+        let view = h.ctx.content_rect().with_min_y(bar_bottom(&h));
+        assert!(view.contains_rect(place), "{to}: {place:?}");
+        let end = card(&h, "Table").top();
+        assert!(end > WINDOW.y, "{to}: {start} {on_the_way} {end}");
     }
 }
 
@@ -571,6 +641,169 @@ fn a_high_preset_bar_scrolls_with_the_page() {
         h.run_steps(10);
         assert_eq!(bar(&h) == before, stays, "{size:?}");
         assert_eq!(card(&h, "Actions"), heading, "{size:?}");
+    }
+}
+
+fn apply<S>(h: &Harness<'_, S>) -> egui::Rect {
+    h.get_by_role_and_label(Role::Button, "Apply").rect()
+}
+
+/// A window so low that the preset bar scrolls with the page.
+const LOW: egui::Vec2 = egui::vec2(1280.0, 500.0);
+
+/// In a window where the bar stands in the page, a new preset does not show it
+/// on top, not for one frame, and does not take its focus.
+#[test]
+fn a_new_preset_leaves_the_bar_and_its_focus() {
+    let mut h = harness(GalleryState::default(), LOW);
+    // Right of the sidebar; each style has its own widths.
+    let in_page = card(&h, "Component gallery").left();
+    let mut last = (h.state().preset, apply(&h).left());
+    let mut step = |h: &mut Page| {
+        h.step();
+        let now = (h.state().preset, apply(h).left());
+        assert!(now.1 > in_page, "{now:?}");
+        assert!(now.0 != last.0 || now.1 == last.1, "{last:?} {now:?}");
+        last = now;
+    };
+    // One event a frame, so that no frame goes unseen.
+    let mut press = |h: &mut Page, key: egui::Key| {
+        h.key_down(key);
+        step(h);
+        h.key_up(key);
+        for _ in 0..3 {
+            step(h);
+        }
+        assert_eq!(h.output().platform_output.num_completed_passes, 1);
+    };
+    h.get_by_role_and_label(Role::ComboBox, "Style").focus();
+    h.run();
+    // With the keys: opens the list, goes to the next style and takes it.
+    for round in 0..2 {
+        let before = h.state().preset;
+        for key in [egui::Key::Enter, egui::Key::ArrowDown, egui::Key::Enter] {
+            press(&mut h, key);
+        }
+        assert_ne!(h.state().preset, before, "{round}");
+        assert_eq!(common::focused_label(&h).as_deref(), Some("Style"));
+    }
+    h.key_press(egui::Key::Tab);
+    h.run();
+    assert_eq!(common::focused_label(&h).as_deref(), Some("Base colour"));
+
+    // A code, by Enter and by the button.
+    let code = |style| Preset::default().style(style).to_code().unwrap();
+    h.state_mut().code = code(shadcn_egui::StyleName::Lyra);
+    h.get_by_role_and_label(Role::TextInput, "Preset code")
+        .focus();
+    h.run();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().preset.style, shadcn_egui::StyleName::Lyra);
+    h.state_mut().code = code(shadcn_egui::StyleName::Vega);
+    h.get_by_role_and_label(Role::Button, "Apply").focus();
+    h.run();
+    press(&mut h, egui::Key::Space);
+    assert_eq!(h.state().preset.style, shadcn_egui::StyleName::Vega);
+    assert_eq!(common::focused_label(&h).as_deref(), Some("Apply"));
+}
+
+/// The first layout in a new style can be some points off, as rows learn their
+/// height. The settled one tells the place of the bar, which changes once.
+#[test]
+fn the_settled_height_tells_the_place_of_the_bar() {
+    use shadcn_egui::StyleName::{Nova, Sera, Vega};
+    // The heights at this width: 512 in Nova and Sera; in Vega 564 at first,
+    // then 580.
+    for (room, style, on_top) in [(520.0, Sera, true), (572.0, Vega, false)] {
+        let size = egui::vec2(784.0, 2.0 * room + 16.0);
+        let preset = Preset::default().style(Nova);
+        let mut h = harness(GalleryState::new(preset, egui::Theme::Light), size);
+        let in_page = card(&h, "Component gallery").left();
+        assert!(apply(&h).left() < in_page, "{style:?}");
+        h.state_mut().preset = preset.style(style);
+        let mut places = Vec::new();
+        for _ in 0..5 {
+            h.step();
+            places.push(apply(&h).left() < in_page);
+        }
+        assert_eq!(places.last(), Some(&on_top), "{style:?}");
+        places.dedup();
+        assert!(
+            places.len() <= 1 + usize::from(!on_top),
+            "{style:?}: {places:?}"
+        );
+    }
+}
+
+/// The bar goes from the top of the window into the page and back with its
+/// focus and its open list, and the sidebar and the page keep theirs. The
+/// change shows in its first frame, and costs no pass after it.
+#[test]
+fn the_focus_stays_when_the_bar_changes_its_place() {
+    let mut h = harness(GalleryState::default(), WINDOW);
+    let on_top = apply(&h);
+    // The first two: the same place, but another count of selects in a row of
+    // a bar on top.
+    let narrow = [1080.0, 1090.0].map(|w| egui::vec2(w, 500.0));
+    let all = [narrow[0], narrow[1], LOW, WINDOW];
+    for (role, name, sizes) in [
+        (Role::TextInput, "Preset code", &all[..]),
+        (Role::Button, "Apply", &all[2..]),
+        (Role::ComboBox, "Style", &all[..]),
+        (Role::ComboBox, "Menu accent", &all[2..]),
+        (Role::Button, "Kbd", &all[2..]),
+        (Role::Button, "Open dialog", &all[2..]),
+    ] {
+        h.get_by_role_and_label(role, name).focus();
+        h.run();
+        for &size in sizes {
+            h.set_size(size);
+            h.step();
+            let place = apply(&h);
+            assert_eq!(place.left() == on_top.left(), size == WINDOW, "{size:?}");
+            h.step();
+            assert_eq!(apply(&h).left(), place.left(), "{size:?}");
+            let passes = h.output().platform_output.num_completed_passes;
+            assert_eq!(passes, 1, "{size:?}");
+            let focused = common::focused_label(&h);
+            assert_eq!(focused.as_deref(), Some(name), "{size:?}");
+        }
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Style").click();
+    h.run();
+    for size in [LOW, WINDOW] {
+        h.set_size(size);
+        h.run();
+        h.get_by_role_and_label(Role::ListBoxOption, "vega");
+    }
+}
+
+/// The line of an error counts as a part of the bar while it shows.
+#[test]
+fn the_line_of_an_error_counts_for_the_place_of_the_bar() {
+    let mut h = harness(GalleryState::default(), WINDOW);
+    let on_top = apply(&h).left();
+    // Room for the bar on top, but not for one line more. The harness leaves 8
+    // points free on each side, and the sidebar has 16 above its first line.
+    let bar = card(&h, "Actions").top() - 16.0 - 8.0;
+    h.set_size(egui::vec2(1280.0, 2.0 * bar + 16.0 + 10.0));
+    h.run();
+    assert_eq!(apply(&h).left(), on_top);
+    let good = h.state().code.clone();
+    let codes = [("x-1", false), (&good, true)];
+    for (code, stays) in codes.into_iter().chain(codes) {
+        h.state_mut().code = code.into();
+        h.get_by_role_and_label(Role::Button, "Apply").click();
+        h.step();
+        for _ in 0..4 {
+            let error = h.query_by_label_contains("Not a preset code").is_some();
+            // The click takes a frame to arrive.
+            if error != stays {
+                assert_eq!(apply(&h).left() == on_top, stays, "{code}");
+            }
+            h.step();
+        }
+        assert_eq!(apply(&h).left() == on_top, stays, "{code}");
     }
 }
 
