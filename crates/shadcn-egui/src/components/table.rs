@@ -14,6 +14,7 @@
 
 mod columns;
 mod content;
+mod head;
 mod list;
 mod memory;
 mod remote;
@@ -23,6 +24,7 @@ mod tab_order;
 mod view;
 
 pub use columns::Column;
+pub use head::{SortState, TableHead, TableHeadOutput};
 pub use remote::RemoteRow;
 pub(crate) use row::RowInfo;
 pub use row::{TableRow, TableRowUi};
@@ -133,7 +135,8 @@ const TOLERANCE: f32 = 0.01; // behaviour-ok: float tolerance, not a design toke
 /// A long list goes into [`TableUi::rows`], which draws the rows in view
 /// only and scrolls them between the header and the footer.
 ///
-/// [`Table::view`] hides and moves columns.
+/// [`Table::view`] hides and moves columns, and a [`TableHead`] has a button to
+/// sort by its column and one to filter it.
 #[must_use = "Call .show(ui, |t| ..)"]
 pub struct Table<'a> {
     columns: Vec<Column>,

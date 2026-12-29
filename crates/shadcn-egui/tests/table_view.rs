@@ -5,12 +5,17 @@ mod common;
 
 use egui::accesskit::{Node, NodeId, Role};
 use egui::{vec2, Align, Event, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Ui, Vec2};
+use egui_kittest::kittest::Queryable as _;
 use shadcn_egui::components::badge::Badge;
 use shadcn_egui::components::button::{Button, ButtonSize};
 use shadcn_egui::components::checkbox::Checkbox;
 use shadcn_egui::components::input::Input;
+use shadcn_egui::components::label::Label;
 use shadcn_egui::components::popover::Popover;
-use shadcn_egui::components::table::{Column, Table, TableRowUi, TableView};
+use shadcn_egui::components::table::{
+    Column, RemoteRows, RowWindow, SortState, Table, TableHead, TableRowUi, TableView,
+};
+use shadcn_egui::layout;
 use shadcn_egui::style::Style;
 use shadcn_egui::{Palette, Theme};
 use std::cell::RefCell;
@@ -1115,6 +1120,674 @@ fn an_unmoved_table_does_nothing_for_tab() {
     }
 }
 
+// ---------------------------------------------------------------------- heads
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Body {
+    Static,
+    Windowed,
+    Remote,
+}
+
+const BODIES: [Body; 3] = [Body::Static, Body::Windowed, Body::Remote];
+
+/// A table whose heads sort and filter: the first one is plain, "Status" has a
+/// filter, "Amount" both buttons. Its rows have a button each.
+struct Heads {
+    ctx: egui::Context,
+    time: f64,
+    body: Body,
+    view: TableView,
+    align: Align,
+    sort: SortState,
+    active: bool,
+    store: RemoteRows<u32, u32>,
+    /// The rows of the list, and those the server tells of.
+    rows: u32,
+    checked: bool,
+    text: String,
+    /// The first column has a head of this kind instead of a plain one.
+    first: Option<TableHead>,
+    /// How many times `sort_clicked()` said so.
+    sorts: usize,
+    /// The widgets of the last pass.
+    drawn: Vec<(&'static str, Response)>,
+    /// The response of the head "Status" and of "Amount" was there.
+    there: [bool; 2],
+    /// The value of the open filter.
+    inner: Option<u32>,
+    /// How often the filter's closure ran.
+    ran: usize,
+    /// The left edge of the last cell of a row.
+    last_cell: f32,
+    passes: usize,
+    out: Option<egui::FullOutput>,
+}
+
+impl Heads {
+    fn new(body: Body) -> Self {
+        let mut app = Self {
+            ctx: context(),
+            time: 1.0,
+            body,
+            view: TableView::new(),
+            align: Align::Min,
+            sort: SortState::Unsorted,
+            active: false,
+            store: RemoteRows::new(),
+            rows: 100,
+            checked: false,
+            text: String::new(),
+            first: None,
+            sorts: 0,
+            drawn: vec![],
+            there: [false; 2],
+            inner: None,
+            ran: 0,
+            last_cell: 0.0,
+            passes: 0,
+            out: None,
+        };
+        app.idle(5);
+        app
+    }
+
+    fn idle(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.run(vec![]);
+        }
+    }
+
+    fn run(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        let (ctx, time) = (self.ctx.clone(), self.time);
+        let (out, passes) = frame(&ctx, time, events, |ui| self.ui(ui));
+        self.passes = passes;
+        self.out = Some(out);
+        for request in self.store.take_requests() {
+            let (at, limit) = (request.offset().expect("one"), request.limit());
+            let end = self.rows.min(at as u32 + limit.expect("one") as u32);
+            let rows = (at as u32..end).map(|i| (i, i)).collect();
+            let window = RowWindow::from_offset(u64::from(self.rows), at, rows);
+            self.store.answer(request.id, window);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        let Self {
+            body,
+            view,
+            align,
+            sort,
+            active,
+            store,
+            rows,
+            checked,
+            text,
+            first,
+            sorts,
+            there,
+            inner,
+            ran,
+            last_cell,
+            ..
+        } = self;
+        let drawn = RefCell::new(vec![]);
+        let note = |name: &'static str, r: Response| drawn.borrow_mut().push((name, r));
+        note("before", ui.add(Button::new("before")));
+        let columns = columns(["id", "status", "amount"]).map(|c| c.align(*align));
+        let table = Table::new().columns(columns).view(view).height(300.0);
+        table.row_height(48.0).show(ui, |t| {
+            t.header(|r| {
+                match first.clone() {
+                    Some(head) => drop(head.show(r)),
+                    None => drop(r.head("Invoice")),
+                }
+                let status = TableHead::new("Status").show_filter(r, *active, |ui| {
+                    *ran += 1;
+                    note("check", ui.add(Checkbox::new(checked)));
+                    note("input", ui.add(Input::new(text)));
+                    7
+                });
+                assert!(!status.sort_clicked());
+                *inner = status.inner;
+                let amount = TableHead::new("Amount").sort(*sort);
+                let amount = amount.show_filter(r, false, |ui| {
+                    note("amount check", ui.add(Checkbox::new(checked)));
+                });
+                *sorts += usize::from(amount.sort_clicked());
+                *there = [status.response.is_some(), amount.response.is_some()];
+                if let Some(button) = amount.response {
+                    note("sort", button);
+                }
+            });
+            let mut cells = |r: &mut TableRowUi<'_>, i: u32| {
+                if let Some(id) = r.cell(|ui| ui.add(Button::new("row").size(ButtonSize::Xs))) {
+                    note(if i == 0 { "row 0" } else { "row" }, id.inner);
+                }
+                r.text("Paid");
+                if let Some(amount) = r.text("$250.00") {
+                    *last_cell = amount.rect.left();
+                }
+            };
+            match body {
+                Body::Static => {
+                    for i in 0..3 {
+                        t.row().show(|r| cells(r, i));
+                    }
+                }
+                Body::Windowed => t.rows(*rows as usize, |row, i| {
+                    row.show(|r| cells(r, i as u32));
+                }),
+                Body::Remote => t.remote_rows(store, |row, contents| {
+                    row.show(|r| cells(r, *contents));
+                }),
+            }
+        });
+        self.drawn = drawn.into_inner();
+    }
+
+    /// The box of the widget with this name for a screen reader.
+    fn named(&self, name: &str) -> Rect {
+        let out = self.out.as_ref().expect("a frame");
+        common::bounds_by_label(out, name).unwrap_or_else(|| panic!("no {name:?}"))
+    }
+
+    /// The nodes of the heads, from left to right.
+    fn heads(&self) -> Vec<Node> {
+        let out = self.out.as_ref().expect("a frame");
+        let update = out.platform_output.accesskit_update.as_ref();
+        let nodes = update.expect("nodes").nodes.iter();
+        let mut heads: Vec<Node> = nodes
+            .filter(|n| n.1.role() == Role::ColumnHeader)
+            .map(|n| n.1.clone())
+            .collect();
+        heads.sort_by_key(Node::column_index);
+        heads
+    }
+
+    fn response(&self, name: &str) -> &Response {
+        let found = self.drawn.iter().find(|d| d.0 == name);
+        &found.unwrap_or_else(|| panic!("{name} is not drawn")).1
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        self.run(common::pointer_down(pos));
+        self.run(common::pointer_up(pos));
+        self.idle(1);
+    }
+
+    fn open_filter(&mut self) {
+        self.click(self.named("Filter Status").center());
+        // Past the opening animation.
+        self.idle(20);
+        assert_eq!(self.inner, Some(7));
+    }
+
+    /// The name of what has the focus, of a button or of a drawn widget.
+    fn focus(&self) -> String {
+        let Some(id) = self.ctx.memory(|m| m.focused()) else {
+            return "none".into();
+        };
+        if let Some(widget) = self.drawn.iter().find(|d| d.1.id == id) {
+            return widget.0.into();
+        }
+        let out = self.out.as_ref().expect("a frame");
+        let update = out.platform_output.accesskit_update.as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        let node = nodes.iter().find(|n| n.0 == id.accesskit_id());
+        // The view of the rows that scroll is a stop, and has no name.
+        let name = node.and_then(|n| n.1.label());
+        name.unwrap_or("view").to_owned()
+    }
+
+    fn tab(&mut self, back: bool) -> String {
+        self.run(tab_key(back));
+        self.idle(4);
+        self.focus()
+    }
+}
+
+#[test]
+fn sort_click_enter_space() {
+    for body in BODIES {
+        let mut app = Heads::new(body);
+        let button = app.response("sort").rect;
+        // On the release, not on the press: a drag moves the column.
+        app.run(common::pointer_down(button.center()));
+        assert_eq!(app.sorts, 0);
+        app.run(common::pointer_up(button.center()));
+        assert_eq!((app.sorts, app.focus()), (1, "sort".into()), "{body:?}");
+        for (n, key) in [(2, Key::Enter), (3, Key::Space)] {
+            app.run(common::key(key));
+            app.idle(1);
+            assert_eq!(app.sorts, n, "{body:?} {key:?}");
+        }
+        app.idle(3);
+        assert_eq!(app.sorts, 3);
+    }
+}
+
+/// A finger that goes down gives no focus and sorts nothing: a tap does both.
+#[test]
+fn sort_by_touch() {
+    for backend in [common::Backend::Winit, common::Backend::Web] {
+        let mut app = Heads::new(Body::Static);
+        let pos = app.response("sort").rect.center();
+        app.run(backend.touch_down(pos));
+        app.idle(1);
+        assert_eq!((app.sorts, app.focus()), (0, "none".into()));
+        app.run(backend.touch_up(pos));
+        app.idle(1);
+        assert_eq!((app.sorts, app.focus()), (1, "sort".into()));
+    }
+}
+
+/// A head that cannot sort says so also when its text, which can be selected,
+/// is clicked.
+#[test]
+fn a_plain_head_never_sorts() {
+    let ctx = context();
+    let mut clicked = 0;
+    let mut rect = Rect::NOTHING;
+    let mut show = |time: f64, events: Vec<Event>| {
+        frame(&ctx, time, events, |ui| {
+            Table::new().columns([Column::auto()]).show(ui, |t| {
+                t.header(|r| {
+                    let head = TableHead::new("Invoice").show(r);
+                    assert!(head.inner.is_none());
+                    assert!(!head.sort_clicked());
+                    let text = head.response.expect("shown");
+                    clicked += usize::from(text.clicked());
+                    rect = text.rect;
+                });
+            });
+        });
+        rect
+    };
+    show(1.0, vec![]);
+    let pos = show(1.1, vec![]).center();
+    show(1.2, common::pointer_down(pos));
+    show(1.3, common::pointer_up(pos));
+    assert_eq!(clicked, 1);
+}
+
+#[test]
+fn hidden_head_reports_nothing() {
+    for body in BODIES {
+        let mut app = Heads::new(body);
+        app.open_filter();
+        let button = app.response("sort").rect.center();
+        app.view.set_hidden("status", true);
+        app.view.set_hidden("amount", true);
+        app.idle(1);
+        app.ran = 0;
+        app.click(button);
+        app.idle(2);
+        assert_eq!(app.there, [false; 2], "{body:?}");
+        assert_eq!((app.sorts, app.inner, app.ran), (0, None, 0), "{body:?}");
+        // The filter closed with its column.
+        app.view.set_hidden("status", false);
+        app.idle(3);
+        assert_eq!((app.there, app.inner), ([true, false], None), "{body:?}");
+    }
+}
+
+/// The header cell keeps the plain text as its name and has the direction.
+#[test]
+fn sort_direction_for_screen_readers() {
+    use egui::accesskit::SortDirection;
+    let mut app = Heads::new(Body::Static);
+    for (sort, heard_as) in [
+        (SortState::Unsorted, None),
+        (SortState::Ascending, Some(SortDirection::Ascending)),
+        (SortState::Descending, Some(SortDirection::Descending)),
+    ] {
+        app.sort = sort;
+        app.active = !app.active;
+        app.idle(1);
+        let heads = app.heads();
+        let directions: Vec<_> = heads.iter().map(Node::sort_direction).collect();
+        assert_eq!(directions, [None, None, heard_as]);
+        let update = app
+            .out
+            .as_ref()
+            .expect("a frame")
+            .platform_output
+            .accesskit_update
+            .as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        let names: Vec<_> = heads
+            .iter()
+            .map(|head| {
+                let [name] = head.labelled_by() else {
+                    panic!("one name: {:?}", head.labelled_by());
+                };
+                let node = &nodes.iter().find(|n| n.0 == *name).expect("a node").1;
+                // A text has its words as its value.
+                node.label().or(node.value()).expect("a name").to_owned()
+            })
+            .collect();
+        assert_eq!(names, ["Invoice", "Status", "Amount"]);
+    }
+}
+
+#[test]
+fn filter_opens_and_closes() {
+    for body in BODIES {
+        let mut app = Heads::new(body);
+        assert_eq!((app.inner, app.ran), (None, 0));
+        app.open_filter();
+        assert_eq!(app.focus(), "Filter Status");
+        // Escape closes it, wherever the focus is.
+        for inside in [false, true] {
+            if inside {
+                app.run(common::key(Key::Enter));
+                app.idle(20);
+                assert_eq!(app.inner, Some(7));
+                app.response("input").request_focus();
+                app.idle(2);
+                assert_eq!(app.focus(), "input");
+            }
+            app.run(common::key(Key::Escape));
+            app.idle(2);
+            assert_eq!((app.inner, app.focus()), (None, "Filter Status".into()));
+        }
+        // A click outside closes it and leaves the focus to what it hit.
+        app.open_filter();
+        app.click(app.response("before").rect.center());
+        app.idle(2);
+        assert_eq!((app.inner, app.focus()), (None, "before".into()));
+        // So does another click on the button.
+        app.open_filter();
+        app.click(app.named("Filter Status").center());
+        assert_eq!(app.inner, None, "{body:?}");
+        // The other filter takes its place.
+        app.open_filter();
+        app.click(app.named("Filter Amount").center());
+        app.idle(2);
+        assert_eq!(app.inner, None, "{body:?}");
+        app.response("amount check");
+    }
+}
+
+#[test]
+fn filter_controls_work() {
+    let mut app = Heads::new(Body::Remote);
+    app.open_filter();
+    app.click(app.response("check").rect.center());
+    assert!(app.checked && app.inner.is_some());
+    app.click(app.response("input").rect.center());
+    app.run(vec![Event::Text("paid".into())]);
+    assert_eq!(app.text, "paid");
+    app.idle(2);
+    assert_eq!((app.inner, app.focus()), (Some(7), "input".into()));
+}
+
+#[test]
+fn closed_filter_does_not_repaint() {
+    for body in BODIES {
+        let mut app = Heads::new(body);
+        let rests = |app: &mut Heads| {
+            app.ran = 0;
+            app.idle(60);
+            app.idle(1);
+            let out = app.out.as_ref().expect("a frame");
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert_eq!(app.passes, 1);
+            delay > std::time::Duration::from_secs(1) && app.ran == 0
+        };
+        assert!(rests(&mut app), "{body:?}");
+        app.open_filter();
+        app.run(common::key(Key::Escape));
+        assert!(rests(&mut app), "after it was open, {body:?}");
+    }
+}
+
+/// The rows scroll and the list gets rows: the filter stays where it is.
+#[test]
+fn open_filter_stays_over_moving_rows() {
+    for body in [Body::Windowed, Body::Remote] {
+        let mut app = Heads::new(body);
+        app.open_filter();
+        let at = app.response("input").rect;
+        let row = app.response("row 0").rect;
+        app.run(vec![
+            Event::PointerMoved(row.center()),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -400.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        app.idle(30);
+        assert!(app.drawn.iter().all(|d| d.0 != "row 0"), "it scrolled");
+        assert_eq!((app.inner, app.response("input").rect), (Some(7), at));
+        app.rows = 200;
+        app.store.reset();
+        app.idle(10);
+        // A new list begins at its first row.
+        let first = app.drawn.iter().any(|d| d.0 == "row 0");
+        assert_eq!(first, body == Body::Remote);
+        assert_eq!((app.inner, app.response("input").rect), (Some(7), at));
+    }
+}
+
+/// Neither the sort state nor the filter moves a column, and nothing is
+/// measured for them.
+#[test]
+fn heads_keep_the_columns_still() {
+    for body in BODIES {
+        for align in [Align::Min, Align::Center, Align::Max] {
+            let mut app = Heads::new(body);
+            app.align = align;
+            app.idle(4);
+            let place = |app: &Heads| (app.last_cell, app.response("sort").rect, app.passes);
+            let still = place(&app);
+            assert_eq!(still.2, 1);
+            for sort in [
+                SortState::Ascending,
+                SortState::Descending,
+                SortState::Unsorted,
+            ] {
+                app.sort = sort;
+                app.active = !app.active;
+                app.run(vec![]);
+                assert_eq!(place(&app), still, "{body:?} {align:?} {sort:?}");
+                app.run(vec![]);
+                assert_eq!(place(&app), still, "{body:?} {align:?} {sort:?}");
+            }
+            app.open_filter();
+            assert_eq!(place(&app), still, "{body:?} {align:?}, open");
+        }
+    }
+}
+
+/// Tab goes from the filter's button into the open filter, and on from there to
+/// the next widget on the screen; back the same way.
+#[test]
+fn tab_through_the_filter() {
+    for body in BODIES {
+        let rows = if body == Body::Static {
+            "row 0"
+        } else {
+            "view"
+        };
+        for (order, next) in [
+            (["id", "status", "amount"], "sort"),
+            (["amount", "id", "status"], rows),
+        ] {
+            let mut app = Heads::new(body);
+            app.view.set_order(order);
+            app.idle(5);
+            let what = format!("{body:?} {order:?}");
+            app.open_filter();
+            assert_eq!(app.tab(false), "check", "{what}");
+            assert_eq!(app.tab(false), "input", "{what}");
+            assert_eq!(app.tab(false), next, "{what}");
+            app.response("check").request_focus();
+            app.idle(1);
+            assert_eq!(app.tab(true), "Filter Status", "{what}");
+            let before = if next == "sort" {
+                "before"
+            } else {
+                "Filter Amount"
+            };
+            assert_eq!(app.tab(true), before, "{what}");
+            // Closed, the button is a stop as any other.
+            app.run(common::key(Key::Escape));
+            app.idle(2);
+            app.response("sort").request_focus();
+            app.idle(1);
+            assert_eq!(app.tab(false), "Filter Amount", "{what}");
+            let after = if next == "sort" {
+                rows
+            } else {
+                "Filter Status"
+            };
+            assert_eq!(app.tab(false), after, "{what}");
+        }
+    }
+}
+
+/// The text and the header row stand as in a table of plain heads: with
+/// `TableHead`, and at the start of the column also with a sort or a filter
+/// button.
+#[test]
+fn heads_stand_as_plain_ones() {
+    // The text "Head"'s place, the head's height and the cell's left edge.
+    let measure = |theme: &Theme, align: Align, kind: usize| {
+        let ctx = egui::Context::default();
+        theme.apply(&ctx);
+        ctx.set_theme(egui::Theme::Light);
+        let mut row = Rect::NOTHING;
+        let mut cell = 0.0;
+        let mut out = None;
+        for time in [1.0, 2.0, 3.0] {
+            let (shown, _) = frame(&ctx, time, vec![], |ui| {
+                let columns = [Column::auto(), Column::auto()].map(|c| c.align(align));
+                Table::new().columns(columns).show(ui, |t| {
+                    row = t
+                        .header(|r| {
+                            r.head("Other");
+                            let head = TableHead::new("Head");
+                            match kind {
+                                0 => drop(r.head("Head")),
+                                1 => drop(head.show(r)),
+                                2 => drop(head.sort(SortState::Ascending).show(r)),
+                                3 => drop(head.show_filter(r, true, |_| ())),
+                                _ => drop(head.sort(SortState::Unsorted).show_filter(
+                                    r,
+                                    false,
+                                    |_| (),
+                                )),
+                            }
+                        })
+                        .response
+                        .rect;
+                    t.row().show(|r| {
+                        r.text("Other");
+                        // Wide enough that no head widens its column.
+                        let wide = r.text("A cell that is much wider than any head");
+                        cell = wide.expect("shown").rect.left();
+                    });
+                });
+            });
+            out = Some(shown);
+        }
+        let texts = common::text_shapes(&out.expect("a frame"));
+        let head = texts.iter().find(|t| t.galley.text() == "Head");
+        let head = head.expect("painted");
+        (head.pos, head.galley.size(), row, cell)
+    };
+    let light = common::snapshot_themes()
+        .into_iter()
+        .filter(|t| t.2 == egui::Theme::Light);
+    for (name, theme, _) in light {
+        for align in [Align::Min, Align::Center, Align::Max] {
+            let plain = measure(&theme, align, 0);
+            assert_eq!(measure(&theme, align, 1), plain, "{name} {align:?}");
+            for kind in 2..5 {
+                let what = format!("{name} {align:?} {kind}");
+                let head = measure(&theme, align, kind);
+                assert_eq!((head.2, head.3), (plain.2, plain.3), "{what}");
+                assert_eq!(head.1, plain.1, "{what}");
+                assert!(
+                    (head.0.y - plain.0.y).abs() < 0.04,
+                    "{what}: {head:?} {plain:?}"
+                );
+                if align == Align::Min {
+                    assert!(
+                        (head.0.x - plain.0.x).abs() < 0.04,
+                        "{what}: {head:?} {plain:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// At the right the head ends where its cells end: its last icon in line with
+/// their text, its button within the cell.
+#[test]
+fn right_aligned_head() {
+    let mut app = Heads::new(Body::Static);
+    app.align = Align::Max;
+    app.first = Some(TableHead::new("Invoice").sort(SortState::Descending));
+    app.idle(4);
+    let heads = app.heads();
+    let right = |n: usize| heads[n].bounds().expect("a cell").x1 as f32;
+    // `px-2` of the head, and the ring of 3 points around a focused button.
+    let sort = app.named("Invoice");
+    let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+    assert!(near(right(0) - sort.right(), 3.0), "{sort:?}");
+    let (sort, filter) = (app.named("Amount"), app.named("Filter Amount"));
+    assert!(near(right(2) - filter.right(), 3.0), "{filter:?}");
+    assert!(sort.right() < filter.left());
+    // The head begins after the column's left edge, and both work.
+    assert!(sort.left() >= heads[2].bounds().expect("a cell").x0 as f32);
+    app.click(sort.center());
+    assert_eq!(app.sorts, 1);
+}
+
+/// The room of a column comes from the whole head: its text, its icon and the
+/// filter's button.
+#[test]
+fn a_head_widens_its_column() {
+    let ctx = context();
+    let mut widths = [0.0; 4];
+    for time in [1.0, 2.0] {
+        let (_, passes) = frame(&ctx, time, vec![], |ui| {
+            ui.set_max_width(10.0);
+            let columns = [(); 4].map(|()| Column::auto());
+            Table::new().columns(columns).show(ui, |t| {
+                t.header(|r| {
+                    let head = || TableHead::new("Head");
+                    head().show(r);
+                    head().sort(SortState::Unsorted).show(r);
+                    head().show_filter(r, false, |_| ());
+                    head()
+                        .sort(SortState::Unsorted)
+                        .show_filter(r, false, |_| ());
+                });
+                t.row().show(|r| {
+                    for width in &mut widths {
+                        let cell = r.cell(|_| ()).expect("shown");
+                        *width = cell.response.rect.width();
+                    }
+                });
+            });
+        });
+        // Text and icons are known before they are drawn.
+        assert_eq!(passes, if time == 1.0 { 2 } else { 1 });
+    }
+    let [plain, sort, filter, both] = widths;
+    assert!(plain + 15.0 < sort && plain + 15.0 < filter, "{widths:?}");
+    assert!(sort + 15.0 < both && filter + 15.0 < both, "{widths:?}");
+}
+
 // ------------------------------------------------------------------- snapshot
 
 /// Status is hidden, Amount stands first, and the footer's first cell spans
@@ -1158,4 +1831,69 @@ fn moved(ui: &mut Ui) {
 #[test]
 fn table_view_snapshots() {
     common::snapshot_all("table_view", vec2(420.0, 300.0), moved);
+}
+
+/// The three sort states and an active filter.
+fn heads(ui: &mut Ui) {
+    let columns = [Align::Min, Align::Min, Align::Center, Align::Max];
+    Table::new()
+        .columns(columns.map(|align| Column::auto().align(align)))
+        .show(ui, |t| {
+            t.header(|r| {
+                TableHead::new("Invoice").sort(SortState::Ascending).show(r);
+                TableHead::new("Status").show_filter(r, true, |_| ());
+                TableHead::new("Method")
+                    .sort(SortState::Unsorted)
+                    .show_filter(r, false, |_| ());
+                TableHead::new("Amount").sort(SortState::Descending).show(r);
+            });
+            for (id, amount) in [("INV001", "$250.00"), ("INV002", "$150.00")] {
+                t.row().show(|r| {
+                    r.text(id);
+                    r.text("Paid");
+                    r.text("PayPal");
+                    r.text(amount);
+                });
+            }
+        });
+}
+
+#[test]
+fn table_heads_snapshots() {
+    common::snapshot_all("table_heads", vec2(480.0, 150.0), heads);
+}
+
+#[test]
+fn table_filter_open_snapshots() {
+    let mut paid = true;
+    let mut pending = false;
+    let filter = |ui: &mut Ui| {
+        Table::new()
+            .columns([Column::auto(), Column::auto().align(Align::Max)])
+            .show(ui, |t| {
+                t.header(|r| {
+                    TableHead::new("Status").show_filter(r, true, |ui| {
+                        layout::vstack(ui, 8.0, |ui| {
+                            for (name, on) in [("Paid", &mut paid), ("Pending", &mut pending)] {
+                                layout::row(ui, 8.0, |ui| {
+                                    ui.add(Checkbox::new(on));
+                                    ui.add(Label::new(name));
+                                });
+                            }
+                        });
+                    });
+                    TableHead::new("Amount").sort(SortState::Unsorted).show(r);
+                });
+                for (status, amount) in [("Paid", "$250.00"), ("Paid", "$150.00")] {
+                    t.row().show(|r| {
+                        r.text(status);
+                        r.text(amount);
+                    });
+                }
+            });
+    };
+    common::snapshot_all_with("table_filter_open", vec2(420.0, 220.0), filter, |h| {
+        h.get_by_label("Filter Status").click();
+        h.run();
+    });
 }

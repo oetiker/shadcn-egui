@@ -416,13 +416,14 @@ pub(super) struct Slot {
     /// The cell's box, its padding (top, right, bottom, left) and what
     /// that leaves.
     rect: Rect,
-    padding: [f32; 4],
+    pub(super) padding: [f32; 4],
     pub(super) inner: Rect,
 }
 
 impl TableRowUi<'_> {
     /// A column's heading (`Table.Head`, a `<th>`). `None` where the column
-    /// is hidden ([`Table::view`](super::Table::view)).
+    /// is hidden ([`Table::view`](super::Table::view)). A
+    /// [`TableHead`](super::TableHead) can also sort and filter.
     pub fn head(&mut self, text: impl Into<WidgetText>) -> Option<Response> {
         self.text_cell(Kind::Head, text.into())
     }
@@ -596,19 +597,38 @@ impl TableRowUi<'_> {
         let block = look.layout(self.ui, text.clone(), TextWrapMode::Extend, f32::INFINITY);
         let line = look.line_height();
         let size = Vec2::new(block.size().x, block.size().y.max(line));
-        let mut cell = self.cell_ui(&slot, Some(Content::sized(size)), line);
         let chain = looks.chain(self.part, kind);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
-        let response = part_ui(&mut cell, slot.id, &chain, self.state, |ui| {
-            look.label(ui, text, TextWrapMode::Extend)
+        let state = self.state;
+        let (response, ()) = self.sized_cell(&slot, size, line, |ui| {
+            let label = |ui: &mut Ui| look.label(ui, text, TextWrapMode::Extend);
+            (part_ui(ui, slot.id, &chain, state, label), ())
         });
-        let name = response.id.accesskit_id();
-        self.ui
-            .ctx()
-            .accesskit_node_builder(slot.id, |node| node.push_labelled_by(name));
-        self.names.push((slot.places.start, name));
-        self.measured(&slot, size);
         Some(response)
+    }
+
+    /// The cell at `slot` with content whose `size` is known before it is
+    /// drawn: it needs no pass to measure it. `add` gives the response of the
+    /// widget that names the cell, and gets a `Ui` as wide as the content.
+    pub(super) fn sized_cell<R>(
+        &mut self,
+        slot: &Slot,
+        size: Vec2,
+        line: f32,
+        add: impl FnOnce(&mut Ui) -> (Response, R),
+    ) -> (Response, R) {
+        let mut cell = self.cell_ui(slot, Some(Content::sized(size)), line);
+        let ctx = cell.ctx().clone();
+        let start = self.tab.as_ref().map(|tab| tab.start(&ctx));
+        let (response, inner) = add(&mut cell);
+        if let Some((tab, start)) = self.tab.as_mut().zip(start) {
+            tab.note(&ctx, slot.declared.clone(), &start);
+        }
+        let name = response.id.accesskit_id();
+        ctx.accesskit_node_builder(slot.id, |node| node.push_labelled_by(name));
+        self.names.push((slot.places.start, name));
+        self.measured(slot, size);
+        (response, inner)
     }
 
     /// The place of the next cell, over `span` columns; `None` where they
