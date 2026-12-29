@@ -24,6 +24,10 @@ use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 use shadcn_egui::reference::{gallery_ui, GalleryState};
 use shadcn_egui::{Preset, Theme};
 
+/// The last part of the browser's address that opens the page "Remote table".
+#[cfg(any(test, target_arch = "wasm32"))]
+const REMOTE_TABLE: &str = "#remote-table";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
     Components,
@@ -47,11 +51,12 @@ impl Gallery {
         }
     }
 
-    /// Opens the page that the part after the browser's address names.
+    /// Opens the page that the last part of the browser's address, from its `#`
+    /// on, names.
     #[cfg(any(test, target_arch = "wasm32"))]
     fn open(&mut self, hash: &str) {
         self.page = match hash {
-            "#remote-table" => Page::RemoteTable,
+            REMOTE_TABLE => Page::RemoteTable,
             _ => Page::Components,
         };
     }
@@ -80,6 +85,13 @@ impl Gallery {
         }
         if switch.inner {
             self.page = other;
+            // So that a reload, a bookmark and the browser's way back know the
+            // page. On the desktop this would open a browser.
+            #[cfg(any(test, target_arch = "wasm32"))]
+            ui.ctx().open_url(egui::OpenUrl::same_tab(match other {
+                Page::Components => "#",
+                Page::RemoteTable => REMOTE_TABLE,
+            }));
             ui.ctx().request_repaint();
         }
     }
@@ -527,12 +539,24 @@ mod tests {
                 gallery,
             );
         assert!(h.query_by_label("Preset code").is_some());
-        h.get_by_label("Remote table").click();
-        h.run_steps(3);
-        assert_eq!(h.state().page, Page::RemoteTable);
-        assert!(h.query_by_label("Preset code").is_none());
-        h.get_by_label("Components").click();
-        h.run_steps(3);
+        for (button, page, address) in [
+            ("Remote table", Page::RemoteTable, "#remote-table"),
+            ("Components", Page::Components, "#"),
+        ] {
+            h.get_by_label(button).click();
+            // The browser's address follows the button.
+            let mut commands = Vec::new();
+            for _ in 0..3 {
+                h.step();
+                commands.extend(h.output().platform_output.commands.clone());
+            }
+            let there = egui::OpenUrl::same_tab(address);
+            assert_eq!(commands, [egui::OutputCommand::OpenUrl(there)]);
+            h.state_mut().open(address);
+            assert_eq!(h.state().page, page);
+            let components = h.query_by_label("Preset code").is_some();
+            assert_eq!(components, page == Page::Components);
+        }
         assert!(h.query_by_label("Preset code").is_some());
 
         h.state_mut().open("#remote-table");

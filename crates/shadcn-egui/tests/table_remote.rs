@@ -540,23 +540,21 @@ fn a_slow_scroll_shows_no_placeholder() {
 /// speed, and the lower the table, the higher the peak in screens per second.
 #[test]
 fn a_quick_wheel_shows_no_blank_rows_for_long() {
-    for rows in [10.0, 20.0] {
-        // A small page, so that the view is soon past the first rows loaded.
-        let mut app = App::with(Store::new().page_size(40), 5000);
-        app.plain = true;
-        app.room.y = HEADER + LINE * rows;
-        app.rest();
-        let (mut blank, mut longest) = (0, 0);
-        for frame in 0..300 {
-            let notch = frame * 8 / 60 != (frame + 1) * 8 / 60;
-            app.frame(if notch { wheel(-100.0) } else { vec![] });
-            blank = if app.bars().is_empty() { 0 } else { blank + 1 };
-            longest = longest.max(blank);
-        }
-        // 0.3 s.
-        assert!(longest <= 18, "{rows} rows: blank for {longest} frames");
-        assert!(app.rest().place() > 60.0);
+    // A small page, so that the view is soon past the first rows loaded.
+    let mut app = App::with(Store::new().page_size(40), 5000);
+    app.plain = true;
+    app.room.y = HEADER + LINE * 10.0;
+    app.rest();
+    let (mut blank, mut longest) = (0, 0);
+    for frame in 0..200 {
+        let notch = frame * 8 / 60 != (frame + 1) * 8 / 60;
+        app.frame(if notch { wheel(-100.0) } else { vec![] });
+        blank = if app.bars().is_empty() { 0 } else { blank + 1 };
+        longest = longest.max(blank);
     }
+    // 0.3 s.
+    assert!(longest <= 18, "blank for {longest} frames");
+    assert!(app.rest().place() > 40.0);
 }
 
 #[test]

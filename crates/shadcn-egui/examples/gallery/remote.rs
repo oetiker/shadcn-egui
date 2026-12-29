@@ -66,8 +66,9 @@ struct Server {
     failures: f64,
     /// New payments per second.
     inserts: f64,
-    /// The time of the last insert, or since when there are none.
-    inserted: f64,
+    /// The time of the last insert, or since when there are none. `None` until
+    /// the page is first shown.
+    inserted: Option<f64>,
     list: Option<ListId>,
     requests: u64,
     /// The messages on their way, with the time they arrive.
@@ -83,7 +84,7 @@ impl Server {
             latency: 0.3,
             failures: 0.0,
             inserts: 1.0,
-            inserted: 0.0,
+            inserted: None,
             list: None,
             requests: 0,
             messages: Vec::new(),
@@ -93,11 +94,12 @@ impl Server {
 
     /// The new payments since the last call. The open list hears of them.
     fn insert_due(&mut self, now: f64) {
-        let new = ((now - self.inserted) * self.inserts).floor();
+        let since = *self.inserted.get_or_insert(now);
+        let new = ((now - since) * self.inserts).floor();
         if self.inserts <= 0.0 {
-            self.inserted = now;
+            self.inserted = Some(now);
         } else if new >= 1.0 {
-            self.inserted += new / self.inserts;
+            self.inserted = Some(since + new / self.inserts);
             self.insert(now, new as u64);
         }
     }
@@ -165,7 +167,8 @@ impl Server {
 
     /// When there is something to do next: a message arrives, or a payment.
     fn next(&self) -> Option<f64> {
-        let insert = (self.inserts > 0.0).then(|| self.inserted + 1.0 / self.inserts);
+        let insert =
+            (self.inserted.filter(|_| self.inserts > 0.0)).map(|at| at + 1.0 / self.inserts);
         let messages = self.messages.iter().map(|(at, _)| *at);
         messages.chain(insert).min_by(f64::total_cmp)
     }
@@ -257,33 +260,27 @@ impl RemotePage {
     fn state(&mut self, ui: &mut egui::Ui) {
         let above = self.rows.new_above();
         let mut to_top = false;
-        layout::space_between(
-            ui,
-            |ui| {
-                layout::row(ui, BADGE_GAP, |ui| {
-                    let count = self.rows.count().map_or("…".to_owned(), |n| n.to_string());
-                    for text in [
-                        format!("Rows: {count}"),
-                        format!("Requests: {}", self.server.requests),
-                        format!("New above: {above}"),
-                    ] {
-                        ui.add(Badge::new(text).variant(BadgeVariant::Outline));
-                    }
-                    // The table does not say why rows are missing.
-                    if let Some(why) = self.rows.error() {
-                        ui.add(Badge::new(why).variant(BadgeVariant::Destructive));
-                    }
-                });
-            },
-            |ui| {
-                // Always there, so the table does not move when rows come.
-                let button = Button::new("Show new rows")
-                    .icon(lucide::ARROW_UP)
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm);
-                to_top = ui.add_enabled(above > 0, button).clicked();
-            },
-        );
+        layout::wrap_row(ui, BADGE_GAP, |ui| {
+            // Always there and first, so neither it nor the table moves when
+            // rows come.
+            let button = Button::new("Show new rows")
+                .icon(lucide::ARROW_UP)
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Sm);
+            to_top = ui.add_enabled(above > 0, button).clicked();
+            let count = self.rows.count().map_or("…".to_owned(), |n| n.to_string());
+            for text in [
+                format!("Rows: {count}"),
+                format!("Requests: {}", self.server.requests),
+                format!("New above: {above}"),
+            ] {
+                ui.add(Badge::new(text).variant(BadgeVariant::Outline));
+            }
+            // The table does not say why rows are missing.
+            if let Some(why) = self.rows.error() {
+                ui.add(Badge::new(why).variant(BadgeVariant::Destructive));
+            }
+        });
         if to_top {
             self.rows.scroll_to_first();
         }
@@ -329,7 +326,8 @@ fn control(
     range: RangeInclusive<f32>,
     step: f32,
 ) {
-    ui.scope(|ui| {
+    // A `vstack` wraps as a whole in a `wrap_row`, which a plain scope does not.
+    layout::vstack(ui, 0.0, |ui| {
         ui.set_max_width(CONTROL_WIDTH);
         let text = format!("{name}: {value}{unit}");
         let slider = Slider::new(value, range).step(step).label(name);
@@ -341,6 +339,7 @@ fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::Harness;
     use shadcn_egui::components::table::RequestKind;
@@ -349,11 +348,15 @@ mod tests {
 
     /// The page at 60 frames per second. No rows come before the test says so.
     fn page() -> Page {
+        page_of(egui::vec2(1000.0, 700.0))
+    }
+
+    fn page_of(size: egui::Vec2) -> Page {
         let mut page = RemotePage::new();
         page.inserts = 0.0;
         let mut themed = false;
         Harness::builder()
-            .with_size(egui::vec2(1000.0, 700.0))
+            .with_size(size)
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(
                 move |ui, page: &mut RemotePage| {
@@ -437,9 +440,38 @@ mod tests {
     }
 
     #[test]
+    fn every_control_is_in_the_window() {
+        for width in [800.0, 480.0, 360.0] {
+            let mut h = page_of(egui::vec2(width, 640.0));
+            h.state_mut().failures = 100.0;
+            h.state_mut().rows.reset();
+            frames(&mut h, 2.0);
+            assert!(text_top(&h, "503 Service Unavailable").is_some());
+            let sliders = h.query_all_by_role(Role::Slider).count();
+            assert_eq!(sliders, 3);
+            let margin = f32::from(MARGIN);
+            let inside = h.ctx.content_rect().shrink(margin - 0.5);
+            let buttons = h.query_all_by_label("Show new rows");
+            let parts = h.query_all_by_role(Role::Slider).chain(buttons);
+            let badges = h.query_all_by_label_contains(": ");
+            for part in parts.chain(badges) {
+                let (rect, name) = (part.rect(), part.accesskit_node().label());
+                assert!(inside.contains_rect(rect), "{width}: {name:?} at {rect:?}");
+            }
+        }
+    }
+
+    #[test]
     fn inserts_keep_their_rate_after_a_long_pause() {
         let mut server = Server::new();
         server.inserts = 4.0;
+        // The page was opened late: none for the time before.
+        server.insert_due(600.0);
+        assert_eq!(server.count, RECORDS);
+
+        let mut server = Server::new();
+        server.inserts = 4.0;
+        server.insert_due(0.0);
         server.insert_due(0.2);
         assert_eq!((server.count, server.next()), (RECORDS, Some(0.25)));
         server.insert_due(60.1);
