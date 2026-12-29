@@ -550,6 +550,55 @@ pub fn click(pos: egui::Pos2) -> Vec<egui::Event> {
     events
 }
 
+/// The order in which a backend reports a finger and the pointer it stands
+/// for: egui-winit the finger first, eframe in the browser the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Backend {
+    Winit,
+    Web,
+}
+
+impl Backend {
+    /// A finger goes down at `pos`.
+    pub fn touch_down(self, pos: egui::Pos2) -> Vec<egui::Event> {
+        let finger = finger(pos, egui::TouchPhase::Start);
+        match self {
+            Self::Winit => [vec![finger], pointer_down(pos)].concat(),
+            Self::Web => vec![pointer_button(pos, true), finger],
+        }
+    }
+
+    /// The finger moves to `pos`.
+    pub fn touch_move(self, pos: egui::Pos2) -> Vec<egui::Event> {
+        let finger = finger(pos, egui::TouchPhase::Move);
+        let moved = egui::Event::PointerMoved(pos);
+        match self {
+            Self::Winit => vec![finger, moved],
+            Self::Web => vec![moved, finger],
+        }
+    }
+
+    /// The finger leaves the screen at `pos`, and the pointer with it.
+    pub fn touch_up(self, pos: egui::Pos2) -> Vec<egui::Event> {
+        let finger = finger(pos, egui::TouchPhase::End);
+        let (up, gone) = (pointer_button(pos, false), egui::Event::PointerGone);
+        match self {
+            Self::Winit => vec![finger, up, gone],
+            Self::Web => vec![up, gone, finger],
+        }
+    }
+}
+
+fn finger(pos: egui::Pos2, phase: egui::TouchPhase) -> egui::Event {
+    egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(0),
+        phase,
+        pos,
+        force: None,
+    }
+}
+
 fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
         pos,

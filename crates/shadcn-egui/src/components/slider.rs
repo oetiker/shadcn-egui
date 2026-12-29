@@ -10,7 +10,7 @@
 
 use crate::components::field::ControlSlot;
 use crate::components::shared::{
-    interaction_state, part_painter, pressable, ActivationKeys, RecipeBox,
+    focus_on_press, interaction_state, part_painter, pressable, ActivationKeys, RecipeBox,
 };
 use crate::style::app::default_variant;
 use crate::style::{pick_len, Recipe, State};
@@ -201,6 +201,8 @@ impl Widget for Slider<'_> {
             Sense::hover()
         };
         let mut resp = crate::components::shared::hit_area(ui, hit, base.id.with("hit"), sense);
+        // bits focuses the thumb by script on `pointerdown`.
+        focus_on_press(&resp);
         pressable(&mut resp, ActivationKeys::None);
 
         let mut moved = false;

@@ -5,16 +5,18 @@
 
 mod common;
 
-use common::Loop;
-use egui::{Key, Rect};
+use common::{Backend, Loop};
+use egui::{Event, Id, Key, Pos2, Rect};
 use shadcn_egui::components::button::Button;
 use shadcn_egui::components::checkbox::Checkbox;
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::label::Label;
+use shadcn_egui::components::scroll_area::ScrollArea;
 use shadcn_egui::components::select::Select;
 use shadcn_egui::components::shared::{interaction_state, pressable, ActivationKeys};
 use shadcn_egui::components::slider::Slider;
 use shadcn_egui::components::switch::Switch;
+use shadcn_egui::components::table::{Column, Table};
 use shadcn_egui::components::tabs::Tabs;
 use shadcn_egui::components::textarea::Textarea;
 use shadcn_egui::style::State;
@@ -628,4 +630,247 @@ fn a_link_badge_hovers_clicks_and_activates_on_enter_only() {
     assert_eq!(clicks, 1, "Space does not activate a link");
     let (_, clicks, _, _) = fill_and_click(true, &[press, common::key(Key::Enter)]);
     assert_eq!(clicks, 2, "Enter activates a link");
+}
+
+/// A page that scrolls: a button "First" and a widget with its value below it.
+struct TouchPage<'a> {
+    ctx: egui::Context,
+    time: Cell<f64>,
+    /// Draws the widget; its rectangle, with the value changed by a click.
+    add: &'a dyn Fn(&mut egui::Ui, &mut usize) -> Rect,
+    value: Cell<usize>,
+    first: Cell<(Id, Rect)>,
+    widget: Cell<Rect>,
+    offset: Cell<f32>,
+}
+
+impl<'a> TouchPage<'a> {
+    fn new(add: &'a dyn Fn(&mut egui::Ui, &mut usize) -> Rect) -> Self {
+        let ctx = egui::Context::default();
+        Theme::vega().apply(&ctx);
+        let page = Self {
+            ctx,
+            time: Cell::new(0.0),
+            add,
+            value: Cell::new(0),
+            first: Cell::new((Id::NULL, Rect::NOTHING)),
+            widget: Cell::new(Rect::NOTHING),
+            offset: Cell::new(0.0),
+        };
+        page.rest();
+        // egui scrolls by touch from the second one on.
+        let ground = egui::pos2(300.0, 50.0);
+        page.frame(Backend::Winit.touch_down(ground));
+        page.frame(Backend::Winit.touch_up(ground));
+        page.rest();
+        page
+    }
+
+    fn frame(&self, events: Vec<Event>) {
+        self.time.set(self.time.get() + 1.0 / 60.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            time: Some(self.time.get()),
+            events,
+            ..Default::default()
+        };
+        self.ctx
+            .run_ui(raw, |ui| {
+                let shown = ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(100.0);
+                    let first = ui.add(Button::new("First"));
+                    self.first.set((first.id, first.rect));
+                    let mut value = self.value.get();
+                    self.widget.set((self.add)(ui, &mut value));
+                    self.value.set(value);
+                    ui.add_space(1000.0);
+                });
+                self.offset.set(shown.state.clamped_offset().y);
+            })
+            .drop_without_applying_deltas();
+    }
+
+    fn rest(&self) {
+        for _ in 0..60 {
+            self.frame(vec![]);
+        }
+    }
+
+    fn focus(&self) -> Option<Id> {
+        self.ctx.memory(|m| m.focused())
+    }
+
+    /// The finger goes down on the widget and pushes the page up.
+    fn pan(&self, by: Backend) {
+        let (from, before) = (self.widget.get().center(), self.offset.get());
+        let focus = self.focus();
+        self.frame(by.touch_down(from));
+        assert_eq!(self.focus(), focus, "{by:?}: the finger goes down");
+        for step in 1..=8 {
+            let to = from - egui::vec2(0.0, 5.0 * step as f32);
+            self.frame(by.touch_move(to));
+            assert_eq!(self.focus(), focus, "{by:?}: the finger moves");
+        }
+        // Held still at the end: no fling.
+        self.rest();
+        self.frame(by.touch_up(from - egui::vec2(0.0, 40.0)));
+        self.rest();
+        assert!(
+            self.offset.get() > before + 20.0,
+            "{by:?}: the page scrolls"
+        );
+        assert_eq!(self.focus(), focus, "{by:?}: after the pan");
+    }
+
+    fn tap(&self, by: Backend, in_one_pass: bool) {
+        let at = self.widget.get().center();
+        if in_one_pass {
+            self.frame([by.touch_down(at), by.touch_up(at)].concat());
+        } else {
+            let focus = self.focus();
+            self.frame(by.touch_down(at));
+            assert_eq!(self.focus(), focus, "{by:?}: the finger is down");
+            self.frame(by.touch_up(at));
+        }
+        self.frame(vec![]);
+    }
+}
+
+type Add = dyn Fn(&mut egui::Ui, &mut usize) -> Rect;
+
+fn a_button(ui: &mut egui::Ui, value: &mut usize) -> Rect {
+    let resp = ui.add(Button::new("Button"));
+    *value += usize::from(resp.clicked());
+    resp.rect
+}
+
+fn a_checkbox(ui: &mut egui::Ui, value: &mut usize) -> Rect {
+    let mut on = *value > 0;
+    let resp = ui.add(Checkbox::new(&mut on));
+    *value = usize::from(on);
+    resp.rect
+}
+
+fn some_tabs(ui: &mut egui::Ui, value: &mut usize) -> Rect {
+    let rect = ui.add(Tabs::new(value, &["One", "Two"])).rect;
+    // The one that is not selected.
+    let at = if *value == 0 { 0.75 } else { 0.25 };
+    let centre = rect.lerp_inside(egui::vec2(at, 0.5));
+    Rect::from_center_size(centre, egui::vec2(2.0, 2.0))
+}
+
+fn a_table_row(ui: &mut egui::Ui, value: &mut usize) -> Rect {
+    let table = Table::new().columns([Column::auto()]);
+    let shown = table.show(ui, |t| {
+        let row = t.row().sense(egui::Sense::click());
+        row.show(|r| drop(r.text("Row"))).response
+    });
+    *value += usize::from(shown.inner.clicked());
+    shown.inner.rect
+}
+
+/// The browser focuses on a mouse press, but on touch only with the tap: a
+/// finger that scrolls the page leaves the focus where it was.
+#[test]
+fn a_touch_focuses_with_the_tap_not_with_the_press() {
+    let widgets: [(&str, &Add); 4] = [
+        ("button", &a_button),
+        ("checkbox", &a_checkbox),
+        ("tabs", &some_tabs),
+        ("row", &a_table_row),
+    ];
+    for (name, add) in widgets {
+        for by in [Backend::Winit, Backend::Web] {
+            for in_one_pass in [false, true] {
+                let page = TouchPage::new(add);
+                page.pan(by);
+                assert_eq!((page.focus(), page.value.get()), (None, 0), "{name}");
+
+                let first = page.first.get().0;
+                page.ctx.memory_mut(|m| m.request_focus(first));
+                page.rest();
+                page.pan(by);
+                assert_eq!((page.focus(), page.value.get()), (Some(first), 0), "{name}");
+
+                page.tap(by, in_one_pass);
+                let focus = page.focus();
+                let case = format!("{name} {by:?}, one pass: {in_one_pass}");
+                assert!(focus.is_some() && focus != Some(first), "{case}: {focus:?}");
+                assert_eq!(page.value.get(), 1, "{case}");
+
+                // A mouse on the same machine focuses with the press.
+                let at = page.first.get().1.center();
+                page.frame(common::pointer_down(at));
+                assert_eq!(page.focus(), Some(first), "{case}");
+            }
+        }
+    }
+}
+
+/// Another tap on the widget with the focus leaves it there.
+#[test]
+fn a_second_tap_keeps_the_focus() {
+    let page = TouchPage::new(&a_button);
+    page.tap(Backend::Winit, false);
+    let focus = page.focus();
+    assert!(focus.is_some());
+    page.tap(Backend::Winit, false);
+    assert_eq!((page.focus(), page.value.get()), (focus, 2));
+}
+
+/// A tap, as a click, focuses a widget that is partly out of view where it is.
+#[test]
+fn a_tap_at_the_edge_does_not_scroll() {
+    for by in [Backend::Winit, Backend::Web] {
+        let page = TouchPage::new(&a_button);
+        // The button is cut by the lower edge of the view.
+        let far = |ui: &mut egui::Ui, value: &mut usize| {
+            ui.add_space(300.0 - ui.cursor().top() - 20.0);
+            a_button(ui, value)
+        };
+        let page = TouchPage { add: &far, ..page };
+        page.rest();
+        let rect = page.widget.get();
+        assert!(rect.bottom() > 300.0 && rect.center().y < 300.0, "{rect}");
+        page.tap(by, false);
+        page.rest();
+        assert!(page.focus().is_some());
+        assert_eq!((page.offset.get(), page.value.get()), (0.0, 1));
+    }
+}
+
+/// egui focuses none of its own buttons on a press or a tap, and the theme
+/// leaves that as it is.
+#[test]
+fn touch_on_a_plain_egui_button_moves_no_focus_to_it() {
+    let page = TouchPage::new(&|ui, value| {
+        let resp = ui.button("egui");
+        *value += usize::from(resp.clicked());
+        resp.rect
+    });
+    let first = page.first.get().0;
+    page.ctx.memory_mut(|m| m.request_focus(first));
+    page.rest();
+    page.pan(Backend::Winit);
+    assert_eq!(page.focus(), Some(first));
+    page.tap(Backend::Winit, false);
+    // A click elsewhere takes the focus away.
+    assert_eq!((page.focus(), page.value.get()), (None, 1));
+}
+
+/// bits focuses the slider's thumb by script on `pointerdown`, so also for a
+/// finger.
+#[test]
+fn a_finger_focuses_the_slider_on_press() {
+    for by in [Backend::Winit, Backend::Web] {
+        let page = TouchPage::new(&|ui, value| {
+            let mut v = *value as f32;
+            let rect = ui.add(Slider::new(&mut v, 0.0..=100.0)).rect;
+            *value = v as usize;
+            rect
+        });
+        page.frame(by.touch_down(page.widget.get().center()));
+        assert!(page.focus().is_some(), "{by:?}");
+        assert_eq!(page.value.get(), 50);
+    }
 }

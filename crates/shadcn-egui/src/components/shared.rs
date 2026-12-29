@@ -2082,21 +2082,63 @@ pub(crate) fn focus_modality_keyboard(ctx: &Context) -> bool {
     m.keyboard
 }
 
-/// Make `resp` act on press and keys as upstream's element: a pointer
-/// press focuses it, as the browser focuses a button, a tab trigger or a
-/// slider thumb on press, without a ring (conformance 2.6, 4.1); and
-/// `clicked()` fires for `keys` only. Call it right after the interaction,
-/// before reading `clicked()`. A disabled or non-clicking `resp` is left
-/// as it is.
+/// Whether the pointer's last press (`pressed`) or release in this pass is a
+/// finger's. A backend reports both for a finger, in one pass and at one place,
+/// but not all in the same order.
+fn by_touch(ctx: &egui::Context, pressed: bool) -> bool {
+    let phase = if pressed {
+        egui::TouchPhase::Start
+    } else {
+        egui::TouchPhase::End
+    };
+    ctx.input(|i| {
+        // The raw events: a widget may have consumed one already.
+        let events = &i.raw.events;
+        let at = events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos, pressed: p, ..
+            } if *p == pressed => Some(*pos),
+            _ => None,
+        });
+        at.is_some_and(|at| {
+            events.iter().any(|e| {
+                matches!(e, egui::Event::Touch { phase: p, pos, .. } if *p == phase && *pos == at)
+            })
+        })
+    })
+}
+
+/// Whether a press on `resp` began in this pass.
+fn pressed_on(resp: &Response) -> bool {
+    // A press and its release in one pass leave no press down, only a click.
+    (resp.is_pointer_button_down_on() || resp.clicked_by(PointerButton::Primary))
+        && resp.ctx.input(|i| i.pointer.any_pressed())
+}
+
+/// Focuses `resp` on a press, also by touch: for a widget whose upstream does
+/// so by script on `pointerdown`. Others leave it to [`pressable`].
+pub(crate) fn focus_on_press(resp: &Response) {
+    if resp.enabled() && pressed_on(resp) && !resp.has_focus() {
+        resp.request_focus();
+    }
+}
+
+/// Make `resp` act on press and keys as upstream's element: a mouse press
+/// or a tap focuses it, as the browser focuses a button or a tab trigger,
+/// without a ring (conformance 2.6, 4.1); and `clicked()` fires for `keys`
+/// only. A finger that goes down moves no focus yet: it may scroll the page.
+/// Call it right after the interaction, before reading `clicked()`. A
+/// disabled or non-clicking `resp` is left as it is.
 pub fn pressable(resp: &mut Response, keys: ActivationKeys) {
     if !resp.enabled() || !resp.sense.senses_click() {
         return;
     }
     let ctx = resp.ctx.clone();
-    // A press and its release in one pass leave no press down, only a click.
-    let pressed_on = resp.is_pointer_button_down_on() || resp.clicked_by(PointerButton::Primary);
-    if pressed_on && ctx.input(|i| i.pointer.any_pressed()) && !resp.has_focus() {
-        resp.request_focus();
+    if !resp.has_focus() {
+        let tapped = resp.clicked_by(PointerButton::Primary) && by_touch(&ctx, false);
+        if tapped || (pressed_on(resp) && !by_touch(&ctx, true)) {
+            resp.request_focus();
+        }
     }
     let focused = resp.has_focus();
     let (enter, space_down, space_up, access) = ctx.input(|i| {

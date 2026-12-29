@@ -14,6 +14,7 @@ are recorded here. The format is based on
 
 ### Fixed
 
+- On a touch screen, scrolling a page with a finger that went down on a button, tab, checkbox, switch, select or clickable table row gave that control the keyboard focus, and a tab was also selected. Now only a tap does that, as in a browser, and scrolling leaves the focus where it was. A mouse press still focuses at once, and a slider also takes the focus as soon as a finger touches it.
 - In a ScrollArea, Tab to a control that already filled the visible part from edge to edge moved the view to the middle of that control, so its beginning could go out of sight. The view now stays where it is in a direction the control already fills.
 
 ## 0.12.0 - 2026-12-25

@@ -258,7 +258,9 @@ crate builds each item in egui is in `2026-10-18-implementation-notes.md`.
   press (a button, a tab trigger, a checkbox, bits' slider thumb). So
   keys work after a mouse press, an overlay returns focus to its trigger,
   and focus-bound behaviour follows (automatic tab activation selects on
-  press).
+  press). A finger focuses with the tap, not when it goes down, as it may
+  scroll the page; only what upstream focuses by script on `pointerdown`
+  (bits' slider thumb) takes the focus then.
 - Activation keys are the element's: `<button>` Enter and Space, `<a>`
   (a link look) Enter only, bits checkbox Space only, switch both.
 - No key upstream lacks. A key egui does not report on a platform (Meta

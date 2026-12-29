@@ -222,7 +222,7 @@ back, Right and Down forward) whatever its orientation.
   `text_entry_state`, which shows the ring after a pointer focus too. Do
   not re-derive either per component, or components will disagree.
 - Call `shared::pressable(&mut resp, keys)` right after the interaction of
-  anything clickable: a pointer press then focuses it without a ring, as
+  anything clickable: a mouse press or a tap then focuses it without a ring, as
   the browser does, and `clicked()` fires on the element's own keys
   (`ActivationKeys::Button` for a `<button>`: Enter on press, Space on
   release; `EnterAndSpace`, `Space` or `Enter` for a bits primitive or a

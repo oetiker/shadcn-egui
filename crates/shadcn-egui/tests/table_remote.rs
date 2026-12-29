@@ -678,6 +678,29 @@ fn new_rows_glide_in_at_the_top() {
     assert!(way[start + 24] > 0.0 && way[start + 31] == 0.0, "{way:?}");
 }
 
+/// A finger that began on a row does not leave the focus there, which would
+/// hold the view.
+#[test]
+fn new_rows_glide_in_after_a_pan_that_began_on_a_row() {
+    for by in [common::Backend::Winit, common::Backend::Web] {
+        let mut app = App::at(1000, 0);
+        app.plain = true;
+        app.rest();
+        let to = |step: f32| MID + vec2(0.0, 10.0 * step);
+        app.frame(by.touch_down(to(0.0)));
+        // Up the list, and back to its top.
+        for step in [-1.0, -2.0, -4.0, -6.0, -3.0, 0.0, 3.0, 6.0] {
+            app.frame(by.touch_move(to(step)));
+        }
+        app.frame(by.touch_up(to(6.0)));
+        assert_eq!(app.rest().place(), 0.0);
+        assert_eq!(app.ctx.memory(|m| m.focused()), None, "{by:?}");
+        app.server.insert(app.time, 0, 3);
+        let way = way(&mut app, false);
+        assert!(way.iter().any(|at| *at > 0.0), "{by:?}: {way:?}");
+    }
+}
+
 /// A pass that egui discards neither loses nor doubles what the store told.
 #[test]
 fn discarded_passes_with_all_that_is_due() {
