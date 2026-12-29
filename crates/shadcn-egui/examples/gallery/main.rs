@@ -10,18 +10,86 @@
 //!
 //! The same example runs in the browser: `scripts/build-web-gallery.sh`
 //! builds it, and the page takes `?preset=<code>&mode=dark`; it always
-//! draws with WebGPU or WebGL.
+//! draws with WebGPU or WebGL. `#remote-table` at the end of the address
+//! opens the page "Remote table" (`remote.rs`).
 
 #[cfg(not(target_arch = "wasm32"))]
 mod cpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod raster;
+mod remote;
 
+use remote::RemotePage;
+use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
 use shadcn_egui::reference::{gallery_ui, GalleryState};
-use shadcn_egui::Preset;
+use shadcn_egui::{Preset, Theme};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    Components,
+    RemoteTable,
+}
+
+/// The gallery's pages, and the bar that switches between them. Both renderers
+/// show it.
+struct Gallery {
+    components: GalleryState,
+    remote: RemotePage,
+    page: Page,
+}
+
+impl Gallery {
+    fn new(components: GalleryState) -> Self {
+        Self {
+            components,
+            remote: RemotePage::new(),
+            page: Page::Components,
+        }
+    }
+
+    /// Opens the page that the part after the browser's address names.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn open(&mut self, hash: &str) {
+        self.page = match hash {
+            "#remote-table" => Page::RemoteTable,
+            _ => Page::Components,
+        };
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let (text, other) = match self.page {
+            Page::Components => ("Remote table", Page::RemoteTable),
+            Page::RemoteTable => ("Components", Page::Components),
+        };
+        let background = Theme::current(ui.ctx()).palette().background;
+        let switch = egui::Panel::top("gallery_pages")
+            .frame(
+                egui::Frame::new()
+                    .fill(background)
+                    .inner_margin(egui::Margin::symmetric(32, 8)),
+            )
+            .show(ui, |ui| {
+                let button = Button::new(text)
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm);
+                ui.add(button).clicked()
+            });
+        match self.page {
+            Page::Components => gallery_ui(ui, &mut self.components),
+            Page::RemoteTable => self.remote.show(ui),
+        }
+        if switch.inner {
+            self.page = other;
+            ui.ctx().request_repaint();
+        }
+    }
+}
 
 struct GalleryApp {
-    state: GalleryState,
+    gallery: Gallery,
+    /// The part after `#` of the page's address, as last seen.
+    #[cfg(target_arch = "wasm32")]
+    hash: String,
     /// `SHADCN_EGUI_CPU_STATS=1` on the desktop: prints the wgpu path's
     /// frame times too, for comparison with the CPU path.
     stats: bool,
@@ -36,7 +104,12 @@ impl GalleryApp {
         ctx.set_theme(state.mode);
         let stats = cfg!(not(target_arch = "wasm32"))
             && std::env::var_os("SHADCN_EGUI_CPU_STATS").is_some_and(|v| v == "1");
-        Self { state, stats }
+        Self {
+            gallery: Gallery::new(state),
+            #[cfg(target_arch = "wasm32")]
+            hash: String::new(),
+            stats,
+        }
     }
 }
 
@@ -48,7 +121,15 @@ impl eframe::App for GalleryApp {
             // submission, without the wait for the display.
             eprintln!("wgpu frame (previous): {:.1} ms", seconds * 1e3);
         }
-        gallery_ui(ui, &mut self.state);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let hash = &frame.info().web_info.location.hash;
+            if *hash != self.hash {
+                self.hash.clone_from(hash);
+                self.gallery.open(hash);
+            }
+        }
+        self.gallery.show(ui);
     }
 }
 
@@ -366,7 +447,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state = state.unwrap_or_else(|| initial_state(preset, mode).0);
     state.preset.apply(&ctx);
     ctx.set_theme(state.mode);
-    let mut app = cpu::CpuApp::new(ctx, state, viewport(), event_loop.create_proxy());
+    let mut app = cpu::CpuApp::new(
+        ctx,
+        Gallery::new(state),
+        viewport(),
+        event_loop.create_proxy(),
+    );
     event_loop.run_app_on_demand(&mut app)?;
     match app.error.take() {
         Some(e) => Err(format!("cpu renderer failed: {e}").into()),
@@ -423,6 +509,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_button_and_the_address_switch_the_page() {
+        use egui_kittest::kittest::Queryable as _;
+        let gallery = Gallery::new(GalleryState::default());
+        let mut themed = false;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 900.0))
+            .build_ui_state(
+                move |ui, gallery: &mut Gallery| {
+                    if !std::mem::replace(&mut themed, true) {
+                        Preset::default().apply(ui.ctx());
+                    }
+                    gallery.show(ui);
+                },
+                gallery,
+            );
+        assert!(h.query_by_label("Preset code").is_some());
+        h.get_by_label("Remote table").click();
+        h.run_steps(3);
+        assert_eq!(h.state().page, Page::RemoteTable);
+        assert!(h.query_by_label("Preset code").is_none());
+        h.get_by_label("Components").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Preset code").is_some());
+
+        h.state_mut().open("#remote-table");
+        assert_eq!(h.state().page, Page::RemoteTable);
+        h.state_mut().open("");
+        assert_eq!(h.state().page, Page::Components);
+    }
 
     #[test]
     fn nothing_given_is_the_default_preset_in_light_mode() {

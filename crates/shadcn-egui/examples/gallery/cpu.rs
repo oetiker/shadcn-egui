@@ -15,6 +15,8 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::raster::{Canvas, IRect, Rasterizer};
+use super::Gallery;
 use eframe::UserEvent;
 use egui::epaint::ClippedPrimitive;
 use egui::{Color32, TexturesDelta, ViewportId, ViewportInfo};
@@ -23,9 +25,6 @@ use egui_winit::winit::application::ApplicationHandler;
 use egui_winit::winit::event::WindowEvent;
 use egui_winit::winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use egui_winit::winit::window::{Window, WindowId};
-use shadcn_egui::reference::{gallery_ui, GalleryState};
-
-use super::raster::{Canvas, IRect, Rasterizer};
 
 /// Presents kept for `buffer.age()`: older back buffers get a full copy.
 const DAMAGE_HISTORY: usize = 3;
@@ -47,7 +46,7 @@ struct Surface {
 
 pub struct CpuApp {
     ctx: egui::Context,
-    state: GalleryState,
+    gallery: Gallery,
     viewport: egui::ViewportBuilder,
     proxy: EventLoopProxy<UserEvent>,
     surface: Option<Surface>,
@@ -64,7 +63,7 @@ pub struct CpuApp {
 impl CpuApp {
     pub fn new(
         ctx: egui::Context,
-        state: GalleryState,
+        gallery: Gallery,
         viewport: egui::ViewportBuilder,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
@@ -87,7 +86,7 @@ impl CpuApp {
         });
         Self {
             ctx,
-            state,
+            gallery,
             viewport,
             proxy,
             surface: None,
@@ -154,8 +153,8 @@ impl CpuApp {
         egui_winit::update_viewport_info(&mut s.info, &self.ctx, &s.window, false);
         let mut raw_input = s.egui_winit.take_egui_input(&s.window);
         raw_input.viewports = std::iter::once((ViewportId::ROOT, s.info.clone())).collect();
-        let state = &mut self.state;
-        let mut output = self.ctx.run_ui(raw_input, |ui| gallery_ui(ui, state));
+        let gallery = &mut self.gallery;
+        let mut output = self.ctx.run_ui(raw_input, |ui| gallery.show(ui));
 
         if let Some(vp) = output.viewport_output.remove(&ViewportId::ROOT) {
             let mut actions = Vec::new();

@@ -267,6 +267,7 @@ fn delete(ui: &mut egui::Ui) -> egui::Response {
      Read it first; layout is where iterations are lost.
    - `references/component-map.md`: shadcn component and variant to the
      crate's widget.
+   - `references/remote-table.md`: a table whose rows live on a server.
    - `references/token-map.md`: shadcn token to the egui field.
    - `references/icons.md`: icon libraries and drawing an icon.
    - `references/presets.md`: preset codes, the preset builder, features and
