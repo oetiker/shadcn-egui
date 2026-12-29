@@ -2082,29 +2082,20 @@ pub(crate) fn focus_modality_keyboard(ctx: &Context) -> bool {
     m.keyboard
 }
 
-/// Whether the pointer's last press (`pressed`) or release in this pass is a
-/// finger's. A backend reports both for a finger, in one pass and at one place,
-/// but not all in the same order.
+/// Whether the pointer's press (`pressed`) or release in this pass is a
+/// finger's: a backend reports both in one pass, in either order. Their places
+/// can differ: egui-winit gives a release the place of the last move, and for
+/// a second finger eframe sends a press at the place of the first.
 fn by_touch(ctx: &egui::Context, pressed: bool) -> bool {
     let phase = if pressed {
         egui::TouchPhase::Start
     } else {
         egui::TouchPhase::End
     };
+    // The raw events: a widget may have consumed one already.
     ctx.input(|i| {
-        // The raw events: a widget may have consumed one already.
-        let events = &i.raw.events;
-        let at = events.iter().rev().find_map(|e| match e {
-            egui::Event::PointerButton {
-                pos, pressed: p, ..
-            } if *p == pressed => Some(*pos),
-            _ => None,
-        });
-        at.is_some_and(|at| {
-            events.iter().any(|e| {
-                matches!(e, egui::Event::Touch { phase: p, pos, .. } if *p == phase && *pos == at)
-            })
-        })
+        (i.raw.events.iter())
+            .any(|e| matches!(e, egui::Event::Touch { phase: p, .. } if *p == phase))
     })
 }
 

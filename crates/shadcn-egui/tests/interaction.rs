@@ -769,17 +769,18 @@ fn a_table_row(ui: &mut egui::Ui, value: &mut usize) -> Rect {
     shown.inner.rect
 }
 
+const TOUCHED: [(&str, &Add); 4] = [
+    ("button", &a_button),
+    ("checkbox", &a_checkbox),
+    ("tabs", &some_tabs),
+    ("row", &a_table_row),
+];
+
 /// The browser focuses on a mouse press, but on touch only with the tap: a
 /// finger that scrolls the page leaves the focus where it was.
 #[test]
 fn a_touch_focuses_with_the_tap_not_with_the_press() {
-    let widgets: [(&str, &Add); 4] = [
-        ("button", &a_button),
-        ("checkbox", &a_checkbox),
-        ("tabs", &some_tabs),
-        ("row", &a_table_row),
-    ];
-    for (name, add) in widgets {
+    for (name, add) in TOUCHED {
         for by in [Backend::Winit, Backend::Web] {
             for in_one_pass in [false, true] {
                 let page = TouchPage::new(add);
@@ -804,6 +805,69 @@ fn a_touch_focuses_with_the_tap_not_with_the_press() {
                 assert_eq!(page.focus(), Some(first), "{case}");
             }
         }
+    }
+}
+
+/// egui-winit gives the finger's lift its own place, and the pointer's
+/// release the place of the last move: the two can differ in a tap.
+#[test]
+fn a_tap_whose_lift_lies_beside_the_release_focuses() {
+    for (name, add) in TOUCHED {
+        for in_one_pass in [false, true] {
+            let page = TouchPage::new(add);
+            let at = page.widget.get().center();
+            let mut up = Backend::Winit.touch_up(at);
+            up[0] = common::finger(at + egui::vec2(0.5, 0.0), egui::TouchPhase::End);
+            let down = Backend::Winit.touch_down(at);
+            if in_one_pass {
+                page.frame([down, up].concat());
+            } else {
+                page.frame(down);
+                page.frame(up);
+            }
+            let case = format!("{name}, one pass: {in_one_pass}");
+            page.frame(vec![]);
+            assert!(page.focus().is_some(), "{case}");
+            assert_eq!(page.value.get(), 1, "{case}");
+
+            // A mouse after the touch focuses with the press.
+            let (first, rect) = page.first.get();
+            page.frame(common::pointer_down(rect.center()));
+            assert_eq!(page.focus(), Some(first), "{case}");
+        }
+    }
+}
+
+/// For a second finger eframe sends another press in the browser, at the
+/// place of the first: a pinch that begins on a widget is no tap on it.
+#[test]
+fn a_second_finger_moves_no_focus() {
+    for (name, add) in TOUCHED {
+        let page = TouchPage::new(add);
+        let at = page.widget.get().center();
+        page.frame(Backend::Web.touch_down(at));
+        let mut second = Backend::Web.touch_down(at);
+        let there = at + egui::vec2(60.0, 40.0);
+        second[1] = match common::finger(there, egui::TouchPhase::Start) {
+            Event::Touch {
+                device_id,
+                phase,
+                pos,
+                force,
+                ..
+            } => Event::Touch {
+                device_id,
+                id: egui::TouchId(1),
+                phase,
+                pos,
+                force,
+            },
+            other => other,
+        };
+        page.frame(second);
+        assert_eq!((page.focus(), page.value.get()), (None, 0), "{name}");
+        page.frame(vec![]);
+        assert_eq!((page.focus(), page.value.get()), (None, 0), "{name}");
     }
 }
 

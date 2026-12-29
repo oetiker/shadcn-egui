@@ -44,6 +44,7 @@
 //! - bits-ui's other visibility types (`scroll`, `auto`, `always`) and
 //!   `scrollHideDelay` are not offered yet.
 
+use crate::components::context;
 use crate::components::shared::{interaction_state, part_painter, RecipeBox};
 use crate::style::app::default_variant;
 use crate::style::{pick_len, Recipe, State};
@@ -195,7 +196,11 @@ impl Scan {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(ui.available_rect_before_wrap())
-                .layout(*ui.layout()),
+                .layout(*ui.layout())
+                .ui_stack_info(context::inherited_info(
+                    egui::UiStackInfo::default(),
+                    ScrollAxes(self.direction),
+                )),
         );
         let start = self.start(&mut child);
         let inner = add(&mut child);
@@ -337,6 +342,39 @@ impl Scan {
         let size = ui.stack().iter().find(content).map(|s| s.max_rect.size());
         Rect::from_min_size(self.origin, size.unwrap_or_default())
     }
+}
+
+/// The context on the content `Ui` of a [`ScrollArea`]: the axes it scrolls.
+#[derive(Clone, Copy)]
+struct ScrollAxes(Vec2b);
+
+/// Whether `ui` is in an area that scrolls up and down, so that what goes
+/// past the view can be reached.
+///
+/// egui does not tell which axes its own areas scroll. Such an area cuts its
+/// content to its view on an axis it scrolls and leaves the clip of what is
+/// around it on the other, so one with a larger clip scrolls only sideways.
+/// One that fills the clip around it from top to bottom counts as scrolling
+/// down.
+pub(crate) fn scrolls_down(ui: &Ui) -> bool {
+    let rounding = 1.0; // behaviour-ok: egui rounds the content's place to pixels
+    let clip = ui.clip_rect().height() - rounding;
+    let mut told = false;
+    for s in ui.stack().iter() {
+        if let Some(axes) = context::on_frame::<ScrollAxes>(s) {
+            if axes.0.y {
+                return true;
+            }
+            // The next area out is egui's, which this one is made of.
+            told = true;
+        } else if s.kind() == Some(egui::UiKind::ScrollArea)
+            && !std::mem::take(&mut told)
+            && clip <= s.max_rect.height()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where a [`ScrollArea`] notes what the areas around it have to show of the

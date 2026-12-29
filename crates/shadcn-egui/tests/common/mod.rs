@@ -589,7 +589,8 @@ impl Backend {
     }
 }
 
-fn finger(pos: egui::Pos2, phase: egui::TouchPhase) -> egui::Event {
+/// The event egui gets for a finger, beside those of the pointer.
+pub fn finger(pos: egui::Pos2, phase: egui::TouchPhase) -> egui::Event {
     egui::Event::Touch {
         device_id: egui::TouchDeviceId(0),
         id: egui::TouchId(0),

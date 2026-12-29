@@ -30,7 +30,7 @@ pub use store::{
 #[doc(hidden)]
 pub use store::{RowsFrame, RowsShown};
 
-use crate::components::scroll_area::ScrollArea;
+use crate::components::scroll_area::{scrolls_down, ScrollArea};
 use crate::components::shared::{on_pixels, part_painter, part_ui, RecipeBox};
 use crate::components::text::TextLook;
 use crate::layout;
@@ -197,10 +197,10 @@ impl Table {
     ///
     /// Give a table in a vertical scroll area its height: egui gives the
     /// content there the height of the view, so the table would take what the
-    /// content above it leaves of the view, or one row where that is less. A `Ui` of infinite height needs
-    /// this call: without it a `debug_assert!` fails, and a release build takes
-    /// the window's height. A table of [`TableUi::row`]s is as high as its rows
-    /// and ignores it.
+    /// content above it leaves of the view, or one row where that is less. A
+    /// `Ui` of infinite height needs this call: without it a `debug_assert!`
+    /// fails, and a release build takes the window's height. A table of
+    /// [`TableUi::row`]s is as high as its rows and ignores it.
     #[inline]
     pub fn height(mut self, height: f32) -> Self {
         self.height = Some(height);
@@ -303,10 +303,10 @@ impl Table {
         let window = list::Window {
             room: height.unwrap_or(at.height()) - top - bottom,
             // The content above the table may leave nothing of a scroll area's
-            // view. What goes past the view can be scrolled to there; elsewhere
-            // it would push the footer out of the table's room.
-            least_row: height.is_none()
-                && (ui.stack().iter()).any(|s| s.kind() == Some(egui::UiKind::ScrollArea)),
+            // view. What goes past the view can be scrolled to there, where the
+            // area scrolls down; elsewhere it would push the footer out of the
+            // table's room.
+            least_row: height.is_none() && scrolls_down(ui),
             top: frame.cursor().top(),
             right: frame.max_rect().right().min(at.min.x + left + width),
             row_height,

@@ -691,6 +691,72 @@ fn in_a_scroll_area_a_table_shows_at_least_a_row() {
     assert!(rows >= 4 && (table - 200.0).abs() < 1.0, "{rows} {table}");
 }
 
+/// An area that scrolls only sideways does not bring a footer back that
+/// goes past its view: the rows take what is left there, as outside an area.
+/// One that scrolls down, around or inside it, does.
+#[test]
+fn a_low_table_in_a_sideways_area_keeps_its_footer_in_view() {
+    use shadcn_egui::components::scroll_area::ScrollArea;
+    type Area = fn(&mut egui::Ui, &mut dyn FnMut(&mut egui::Ui));
+    let areas: [(&str, bool, Area); 8] = [
+        ("sideways", false, |ui, add| {
+            ScrollArea::horizontal().show(ui, |ui| add(ui));
+        }),
+        ("both", true, |ui, add| {
+            ScrollArea::both().show(ui, |ui| add(ui));
+        }),
+        ("down", true, |ui, add| {
+            ScrollArea::vertical().show(ui, |ui| add(ui));
+        }),
+        ("sideways in down", true, |ui, add| {
+            ScrollArea::vertical().show(ui, |ui| {
+                ScrollArea::horizontal().show(ui, |ui| add(ui));
+            });
+        }),
+        ("down in sideways", true, |ui, add| {
+            ScrollArea::horizontal().show(ui, |ui| {
+                ScrollArea::vertical().show(ui, |ui| add(ui));
+            });
+        }),
+        ("egui's sideways", false, |ui, add| {
+            egui::ScrollArea::horizontal().show(ui, |ui| add(ui));
+        }),
+        ("egui's both", true, |ui, add| {
+            egui::ScrollArea::both().show(ui, |ui| add(ui));
+        }),
+        ("egui's down", true, |ui, add| {
+            egui::ScrollArea::vertical().show(ui, |ui| add(ui));
+        }),
+    ];
+    for (name, scrolls_down, area) in areas {
+        let ctx = App::new(1).ctx;
+        let mut bottom = 0.0;
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 420.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                // A window's margin, 400 points high inside.
+                egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+                    area(ui, &mut |ui| {
+                        ui.add_space(330.0);
+                        let table = Table::new().columns([Column::auto()]);
+                        let shown = table.show(ui, |t| {
+                            t.header(|r| drop(r.head("A")));
+                            t.rows(1000, |row, _| row.show(|r| drop(r.text("A"))));
+                            t.footer(|r| drop(r.text("Sum")));
+                        });
+                        bottom = shown.response.rect.bottom();
+                    });
+                });
+            })
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(bottom > 420.0, scrolls_down, "{name}: {bottom}");
+    }
+}
+
 #[test]
 fn row_height_is_whole_pixels() {
     let mut app = App::new(M);
