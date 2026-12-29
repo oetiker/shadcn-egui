@@ -628,6 +628,10 @@ pub(crate) fn in_flex_row(ui: &Ui) -> bool {
 /// as high as the line before.
 fn start_line(ui: &mut Ui) {
     ui.end_row();
+    // egui leaves the row's room at the line before, so the new line starts
+    // outside it, and a `Ui` of its own (a [`vstack`]) would start halfway
+    // up the gap.
+    ui.expand_to_include_y(ui.cursor().top());
     let key = wrap_lines_id(ui.unique_id());
     let Some(mut pass) = ui.data(|d| d.get_temp::<WrapLines>(key)) else {
         return;

@@ -995,6 +995,66 @@ fn wrap_row_lines_have_their_own_height() {
     }
 }
 
+/// The lines of a `wrap_row` are `gap` apart for every gap, height of an
+/// item and direction: a `vstack`, and a widget of the crate's allocation
+/// helpers. A still frame takes one pass.
+#[test]
+fn wrap_row_lines_are_the_gap_apart() {
+    type Place = fn(&mut egui::Ui, f32) -> egui::Rect;
+    let items: [(&str, Place); 2] = [
+        ("vstack", |ui, h| {
+            layout::vstack(ui, 0.0, |ui| boxed(ui, 80.0, h))
+        }),
+        ("widget", |ui, h| {
+            layout::allocate_item(ui, egui::vec2(80.0, h), egui::Sense::hover()).0
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (name, place) in items {
+        for gap in [0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 64.0] {
+            for heights in [[10.0; 4], [20.0; 4], [60.0; 4], [60.0, 10.0, 40.0, 20.0]] {
+                for main_dir in [egui::Direction::LeftToRight, egui::Direction::RightToLeft] {
+                    let (passes, r) = settled(&vega(), Host::Screen, &|ui, _, out| {
+                        ui.set_max_width(150.0);
+                        let line =
+                            egui::Layout::from_main_dir_and_cross_align(main_dir, egui::Align::Min);
+                        ui.with_layout(line, |ui| {
+                            layout::wrap_row(ui, gap, |ui| {
+                                out.extend(heights.map(|h| place(ui, h)));
+                            });
+                        });
+                    });
+                    let gaps: Vec<f32> = r.windows(2).map(|r| r[1].top() - r[0].bottom()).collect();
+                    if gaps.iter().any(|g| (g - gap).abs() > 0.01) || passes != 1 {
+                        wrong.push(format!(
+                            "{name} {gap} {heights:?} {main_dir:?}: {gaps:?}, {passes}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// So are they in egui's `horizontal_wrapped` where the crate starts them.
+#[test]
+fn vstack_lines_in_horizontal_wrapped_are_the_gap_apart() {
+    for gap in [4.0, 8.0, 32.0] {
+        let (_, r) = settled(&vega(), Host::Screen, &|ui, _, out| {
+            ui.set_max_width(150.0);
+            ui.spacing_mut().item_spacing.y = gap;
+            ui.horizontal_wrapped(|ui| {
+                for _ in 0..4 {
+                    out.push(layout::vstack(ui, 0.0, |ui| boxed(ui, 80.0, 60.0)));
+                }
+            });
+        });
+        let gaps: Vec<f32> = r.windows(2).map(|r| r[1].top() - r[0].bottom()).collect();
+        assert_eq!(gaps, [gap; 3], "{r:?}");
+    }
+}
+
 /// The heights of a `wrap_row`'s further lines (`request_discard`
 /// "layout::wrap_row line height changed") in an `egui::Area`.
 #[test]
