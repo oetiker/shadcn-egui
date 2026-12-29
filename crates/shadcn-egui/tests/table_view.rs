@@ -3,7 +3,7 @@
 
 mod common;
 
-use egui::accesskit::Role;
+use egui::accesskit::{Node, NodeId, Role};
 use egui::{vec2, Align, Event, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Ui, Vec2};
 use shadcn_egui::components::badge::Badge;
 use shadcn_egui::components::button::{Button, ButtonSize};
@@ -363,43 +363,78 @@ fn last_visible_column_and_row_fill() {
     }
 }
 
-/// Screen readers hear the columns as they stand on the screen.
+/// A cell for a screen reader: its first column on the screen, its span and its
+/// name.
+type Heard = (Option<usize>, Option<usize>, String);
+
+/// The cells of each row, in the order in which a screen reader goes through
+/// them.
+fn heard(out: &egui::FullOutput) -> Vec<Vec<Heard>> {
+    let update = out.platform_output.accesskit_update.as_ref();
+    let nodes = &update.expect("nodes").nodes;
+    let node = |id: &NodeId| &nodes.iter().find(|n| n.0 == *id).expect("a node").1;
+    let name = |cell: &Node| {
+        let names = cell.labelled_by().iter();
+        names.filter_map(|id| node(id).value()).collect::<String>()
+    };
+    let rows = nodes.iter().filter(|n| n.1.role() == Role::Row);
+    let mut rows: Vec<_> = rows.map(|n| &n.1).collect();
+    rows.sort_by_key(|row| row.row_index());
+    rows.iter()
+        .map(|row| {
+            // The cells are in the row's `Ui`.
+            let cells = row.children().iter().flat_map(|id| node(id).children());
+            let cells = cells.map(node).filter(|n| n.column_index().is_some());
+            cells
+                .map(|n| (n.column_index(), n.column_span(), name(n)))
+                .collect()
+        })
+        .collect()
+}
+
+/// Screen readers hear the columns as they stand on the screen, in the header
+/// and the footer too.
 #[test]
 fn accessibility_tells_the_screen() {
     let ctx = context();
-    let mut view = view(&["c", "b", "a"], &["b"]);
+    let mut view = view(&["d", "c", "b", "a"], &["b"]);
+    let mut texts = Vec::new();
     let (out, _) = frame(&ctx, 1.0, vec![], |ui| {
-        let table = Table::new().columns(columns(["a", "b", "c"]));
+        let table = Table::new().columns(columns(["a", "b", "c", "d"]));
         table.view(&mut view).show(ui, |t| {
             t.header(|r| {
-                r.head("A");
-                r.head("B");
-                r.head("C");
+                for id in ["A", "B", "C", "D"] {
+                    r.head(id);
+                }
+            });
+            t.row().sense(Sense::click()).show(|r| {
+                let ids = ["a", "b", "c", "d"].map(|id| r.text(id).map(|text| text.id));
+                texts = ids.into_iter().flatten().collect();
             });
             t.footer(|r| {
                 r.cell_span(2, |ui| ui.label("Total"));
-                r.text("Sum");
+                r.cell_span(2, |ui| ui.label("Sum"));
             });
         });
     });
-    let update = out.platform_output.accesskit_update.expect("nodes");
-    let left = |n: &egui::accesskit::Node| n.bounds().map_or(0.0, |b| b.x0);
-    // From left to right.
-    let of = |role: Role| {
-        let nodes = update.nodes.iter().map(|n| &n.1);
-        let mut nodes: Vec<_> = nodes.filter(|n| n.role() == role).collect();
-        nodes.sort_by(|a, b| left(a).total_cmp(&left(b)));
-        nodes
-    };
-    assert_eq!(of(Role::Table)[0].column_count(), Some(2));
-    for role in [Role::ColumnHeader, Role::Cell] {
-        let cells = of(role);
-        let cells: Vec<_> = (cells.iter())
-            .map(|n| (n.column_index(), n.column_span()))
-            .collect();
-        // The span over a hidden column is a cell of one.
-        assert_eq!(cells, [(Some(0), None), (Some(1), None)]);
-    }
+    let update = out.platform_output.accesskit_update.as_ref();
+    let nodes = &update.expect("nodes").nodes;
+    let table = nodes.iter().find(|n| n.1.role() == Role::Table);
+    assert_eq!(table.expect("a table").1.column_count(), Some(3));
+    let one = |at: usize, name: &str| (Some(at), None, name.to_owned());
+    let rows = heard(&out);
+    assert_eq!(rows[0], [one(0, "D"), one(1, "C"), one(2, "A")]);
+    assert_eq!(rows[1], [one(0, "d"), one(1, "c"), one(2, "a")]);
+    // The span over a hidden column is a cell of one.
+    let span = (Some(0), Some(2), String::new());
+    assert_eq!(rows[2], [span, one(2, "")]);
+    // A row that can be clicked takes its name from its texts.
+    let row = nodes
+        .iter()
+        .find(|n| n.1.row_index() == Some(1) && n.1.role() == Role::Row);
+    texts.reverse();
+    let texts: Vec<_> = texts.iter().map(|id| id.accesskit_id()).collect();
+    assert_eq!(row.expect("a row").1.labelled_by(), texts);
 }
 
 // ------------------------------------------------------------------ Tab order

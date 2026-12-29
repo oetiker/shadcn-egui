@@ -2,8 +2,9 @@
 
 use super::columns::covered;
 use super::content::{Content, Painted};
+use super::memory::{CellMemory, RowMemory};
 use super::tab_order::TabOrder;
-use super::{hide, node_bounds, Part, RowMemory, TableState, TOLERANCE};
+use super::{hide, node_bounds, Part, TableState, TOLERANCE};
 use crate::components::shared::{
     content_ui, interaction_state, on_pixels, part_painter, part_ui, pressable,
     widget_info_with_role, ActivationKeys, RecipeBox,
@@ -255,6 +256,7 @@ impl TableRow<'_> {
                 cells: vec![None; columns],
             },
             names: Vec::new(),
+            nodes: Vec::new(),
             tab,
             table,
         };
@@ -267,7 +269,8 @@ impl TableRow<'_> {
             row.table.repaint = true;
         }
         let room = row.cells.height();
-        let (filled, next, names, unsure) = (row.column, row.next, row.names, row.unsure);
+        let (filled, next, unsure) = (row.column, row.next, row.unsure);
+        let (mut names, nodes) = (row.names, row.nodes);
         if let Some(tab) = row.tab {
             tab.end(&ctx);
         }
@@ -276,8 +279,13 @@ impl TableRow<'_> {
             "a table row fills its {columns} columns, this one filled {filled}"
         );
         table.window.unsure |= unsure;
+        if table.moved {
+            read_as_shown(&row_ui, nodes);
+            names.sort_by_key(|name| name.0);
+        }
         if sense.senses_click() {
             // What the focus lands on has a name: the row's texts.
+            let names: Vec<_> = names.into_iter().map(|name| name.1).collect();
             ui.ctx()
                 .accesskit_node_builder(key, |node| node.set_labelled_by(names));
         }
@@ -307,6 +315,23 @@ impl TableRow<'_> {
         }
         InnerResponse::new(inner, response)
     }
+}
+
+/// Puts the accessibility `nodes` of the cells in the `Ui` of a row into the
+/// order of their places: they came in the order of the calls. What an app put
+/// beside them stays where it is.
+fn read_as_shown(row: &Ui, mut nodes: Vec<(usize, accesskit::NodeId)>) {
+    nodes.sort_by_key(|node| node.0);
+    row.ctx().accesskit_node_builder(row.unique_id(), |parent| {
+        let mut children = parent.children().to_vec();
+        let cells = children
+            .iter_mut()
+            .filter(|child| nodes.iter().any(|node| node.1 == **child));
+        for (child, node) in cells.zip(&nodes) {
+            *child = node.1;
+        }
+        parent.set_children(children);
+    });
 }
 
 /// Whether the pointer is held, or was released in this frame: a widget that
@@ -355,10 +380,13 @@ pub struct TableRowUi<'a> {
     column: usize,
     /// Each cell's content in the previous pass, by the column
     /// the cell starts in, and what this pass measures.
-    prev: Vec<Option<Content>>,
+    prev: Vec<Option<CellMemory>>,
     next: RowMemory,
-    /// The accessibility nodes of the row's texts.
-    names: Vec<accesskit::NodeId>,
+    /// The accessibility nodes of the row's texts, by their places on the
+    /// screen.
+    names: Vec<(usize, accesskit::NodeId)>,
+    /// Where columns moved: the nodes of the cells, by their places.
+    nodes: Vec<(usize, accesskit::NodeId)>,
     /// Where columns moved: Tab goes as they stand.
     tab: Option<TabOrder>,
 }
@@ -448,6 +476,8 @@ impl TableRowUi<'_> {
         let ctx = self.ui.ctx().clone();
         let frame = ctx.cumulative_frame_nr();
         let prev = self.prev.get(slot.declared.start).copied().flatten();
+        let prev = prev.filter(|cell| cell.span == slot.declared.len());
+        let prev = prev.map(|cell| cell.content);
         // A slider would take its value from the place it has in the
         // measuring pass: none while the pointer is held or released, nor
         // later in that frame, where egui no longer tells the release.
@@ -460,8 +490,9 @@ impl TableRowUi<'_> {
         self.table.repaint |= stale && waits && !down;
         // A row that comes into a windowed body is measured beside the
         // view, where nobody misses it. One that is in view at once is
-        // shown with the columns as they are.
-        let comes = self.windowed && !self.table.measuring && prev.is_none();
+        // shown with the columns as they are, unless one of these is new.
+        let measures = self.table.measuring || self.table.renews;
+        let comes = self.windowed && !measures && prev.is_none();
         let at_once = comes && (held || !self.beside);
         let prev = prev.filter(|_| waits || !stale);
         let looks = self.table.looks.clone();
@@ -549,7 +580,10 @@ impl TableRowUi<'_> {
                 content
             }
         };
-        self.next.cells[slot.declared.start] = Some(content);
+        self.next.cells[slot.declared.start] = Some(CellMemory {
+            span: slot.declared.len(),
+            content,
+        });
         self.measured(&slot, content.size);
         Some(InnerResponse::new(inner, response))
     }
@@ -572,7 +606,7 @@ impl TableRowUi<'_> {
         self.ui
             .ctx()
             .accesskit_node_builder(slot.id, |node| node.push_labelled_by(name));
-        self.names.push(name);
+        self.names.push((slot.places.start, name));
         self.measured(&slot, size);
         Some(response)
     }
@@ -678,6 +712,10 @@ impl TableRowUi<'_> {
         let mut cell = self.ui.new_child(builder.max_rect(rect));
         if content.is_none() {
             hide(&mut cell);
+        }
+        if self.table.moved {
+            let node = (slot.places.start, slot.id.accesskit_id());
+            self.nodes.push(node);
         }
         cell.ctx().accesskit_node_builder(slot.id, |node| {
             node.set_row_index(self.row_index);

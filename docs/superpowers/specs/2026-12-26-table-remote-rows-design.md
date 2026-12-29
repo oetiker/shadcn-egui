@@ -259,15 +259,20 @@ ui.add(TableColumnsMenu::new("Columns", &columns, &mut self.view));
   one checkbox per hideable column. The last visible column cannot be hidden. Upstream uses a DropdownMenu, which the crate
   does not have yet.
 - Column widths are kept by column id, so a column keeps its width when it moves
-  or comes back. `.view` needs an id on every column (`debug_assert!`).
+  or comes back, also when the app declares its columns in another order, adds one
+  or drops one. Columns without ids are measured anew when the declaration differs. `.view` needs an id on every column (`debug_assert!`).
 - Tab follows the order on the screen, not the declared order. egui's own Tab
   order is the order of the calls, so before a row draws its cells it names its
   focusable widgets of the previous pass to egui in screen order (proven in a
-  trial, section 9). Only a view with moved columns does this.
+  trial, section 9). While the trigger of an open popup has the focus and Tab goes
+  forward, the names stop before the trigger, so that Tab enters the popup.
+  Shift+Tab from the widget after the trigger goes to the trigger. Only a view with
+  moved columns does this. A row's accessibility children stand in the same order.
 - Hiding the column that holds the focus drops the focus, as a browser does when
   the focused element is removed.
-- A `cell_span` covers its declared columns. It starts at the first visible one of
-  them and covers those that stand together from there; it is left out only when
+- A `cell_span` covers its declared columns. It starts at the one of them
+  that is visible and leftmost on the screen, and covers those that stand together
+  from there; it is left out only when
   all of them are hidden.
 - A saved `TableView` may be older than the app: unknown ids are ignored, new
   columns stand at their declared place, a `hideable(false)` column always shows.
@@ -554,7 +559,8 @@ focus that lands on a widget which is gone moves on in the same direction.
 Entry and exit at both ends, rows that come and go, and frames with several
 passes were tested. Shift+Tab, and Tab into a row that was not drawn before, can
 take one pass more. Tab from the trigger of an open popup must still enter the
-popup: the row names nothing after a trigger whose popup is open.
+popup: the row names neither the trigger nor what follows it, but only while the
+trigger has the focus and Tab goes forward. In all other cases it names all.
 
 **`ScrollArea` over a stretch: works.** Rows sit within 0.02 points of their place
 at 1'000'000 rows; wheel, drag, fling, thumb, keys, focus scroll and rows inserted

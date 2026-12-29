@@ -86,8 +86,9 @@ impl TableView {
     }
 
     /// Moves the column `id` to the place `to` among the visible `columns`,
-    /// counted without it; past the end means last. Hidden columns stay
-    /// beside the column they follow. A column that is not movable keeps its
+    /// counted without it; past the end means last. The others keep their
+    /// order, hidden ones included: one that followed the moved column stays
+    /// where it was. A column that is not movable keeps its
     /// place, also when `to` is that place.
     #[cfg_attr(not(test), expect(dead_code, reason = "used by Task 15"))]
     pub(crate) fn move_column(&mut self, columns: &[Column], id: &str, to: usize) {

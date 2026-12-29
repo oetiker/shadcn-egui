@@ -34,6 +34,10 @@ struct Seen {
     /// It painted something else while it was cut off at other places: the
     /// scroll did that, or a change of the content.
     doubt: bool,
+    /// The frame in which the app declared other columns, until the cell was in
+    /// view after it: it can be cut off at other places, so what it painted
+    /// before is not compared.
+    redeclared: Option<u64>,
 }
 
 /// What a cell's widgets measured.
@@ -88,6 +92,17 @@ impl Content {
         self.changed.is_some()
     }
 
+    /// The content in a table that declares other columns from `frame` on.
+    pub(super) fn redeclared(mut self, frame: u64) -> Self {
+        if let Some(seen) = &mut self.seen {
+            seen.doubt = false;
+            if seen.painted.take().is_some() {
+                seen.redeclared = Some(frame);
+            }
+        }
+        self
+    }
+
     /// Whether the next pass is to look at it again.
     pub(super) fn is_doubtful(&self) -> bool {
         self.seen.is_some_and(|seen| seen.doubt)
@@ -139,6 +154,7 @@ impl Content {
                 notes,
                 painted,
                 doubt: false,
+                redeclared: None,
             }),
             changed: (grows && (fills || notes.capped || too_high)).then_some(frame),
         }
@@ -157,10 +173,18 @@ impl Content {
     ) -> Self {
         let near = |a: f32, b: f32| (a - b).abs() <= EDGE;
         let last = self.seen.filter(|seen| near(seen.offered, offered));
-        let before = last.and_then(|l| l.painted);
+        // The widths can still change in the passes of that frame.
+        let redeclared = self.seen.and_then(|seen| {
+            let at = seen.redeclared?;
+            (at == frame || seen.painted.is_none()).then_some(at)
+        });
+        let before = last
+            .and_then(|l| l.painted)
+            .filter(|_| redeclared.is_none());
         // In view for the first time since it was measured: a change of
         // content whose width hides its need went unseen until now.
         let unseen = painted.is_some()
+            && redeclared.is_none()
             && self.seen.is_some_and(|seen| seen.painted.is_none())
             && (notes.fills || notes.capped);
         let both = before.zip(painted);
@@ -193,6 +217,7 @@ impl Content {
                 notes,
                 painted,
                 doubt: doubt && !repainted,
+                redeclared,
             }),
             changed: self.changed.or((changed && !known).then_some(frame)),
         }

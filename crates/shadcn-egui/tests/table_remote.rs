@@ -50,14 +50,16 @@ struct App {
     room: Vec2,
     store: Store,
     server: Server,
-    /// Of the columns "a", "b" and "c".
-    view: TableView,
+    /// A view of the columns "a", "b" and "c", where a test needs one.
+    view: Option<TableView>,
     /// egui discards the first pass of the next frame.
     discard: bool,
     /// Rows hold a text field for this map, in place of a button.
     texts: Option<HashMap<Key, String>>,
     /// Rows hold a label in place of a button.
     plain: bool,
+    /// The text of the button.
+    button: &'static str,
     /// Request the focus for the widget of this row.
     focus: Option<Key>,
     name: fn(Key) -> String,
@@ -78,10 +80,11 @@ impl App {
             room: vec2(640.0, HEADER + VIEW),
             store,
             server: Server::new(rows),
-            view: TableView::new(),
+            view: None,
             discard: false,
             texts: None,
             plain: false,
+            button: "Go",
             focus: None,
             name: |key| format!("Row {key}"),
             out: None,
@@ -138,6 +141,7 @@ impl App {
         let mut seen = Seen::default();
         let mut discard = std::mem::take(&mut self.discard);
         let (room, name, plain) = (self.room, self.name, self.plain);
+        let button = self.button;
         let view = &mut self.view;
         let (store, texts, focus) = (&mut self.store, &mut self.texts, self.focus.take());
         let out = ctx.run_ui(raw, |ui| {
@@ -148,11 +152,14 @@ impl App {
             };
             let place = Rect::from_min_size(Pos2::ZERO, room);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
-            let table = Table::new().view(view).columns([
+            let mut table = Table::new().columns([
                 Column::auto().id("a"),
                 Column::auto().id("b"),
                 Column::remainder().id("c"),
             ]);
+            if let Some(view) = view.as_mut() {
+                table = table.view(view);
+            }
             table.row_height(LINE).show(&mut ui, |t| {
                 let header = t.header(|r| {
                     r.head("Head");
@@ -175,7 +182,7 @@ impl App {
                                     let text = texts.entry(key).or_default();
                                     ui.add(Input::new(text))
                                 }
-                                None => ui.add(Button::new("Go").size(ButtonSize::Xs)),
+                                None => ui.add(Button::new(button).size(ButtonSize::Xs)),
                             };
                             if focus == Some(key) {
                                 widget.request_focus();
@@ -836,6 +843,36 @@ fn widths_after_a_reset_need_no_input() {
     assert!(narrow < wide - 50.0, "{narrow} {wide}");
 }
 
+/// A column that is hidden over a reset is measured when it comes back, also in
+/// rows with the keys of old ones.
+#[test]
+fn a_hidden_column_is_measured_after_a_reset() {
+    for id in ["a", "b"] {
+        let mut hidden = TableView::new();
+        hidden.set_hidden(id, true);
+        // The left edge of the column after the one that comes back.
+        let after = |seen: &Seen| if id == "a" { seen.second } else { seen.third };
+        let mut app = App::new(1000);
+        app.view = Some(TableView::new());
+        app.name = |key| format!("A long name for row {key}");
+        app.button = "A button with a long text";
+        let wide = after(&app.rest());
+        app.view = Some(hidden);
+        app.rest();
+        app.name = |key| format!("{key}");
+        app.button = "Go";
+        app.store.reset();
+        app.rest();
+        app.view = Some(TableView::new());
+        let back = after(&app.frame(vec![]));
+        let mut new = App::new(1000);
+        (new.name, new.button) = (app.name, app.button);
+        assert_eq!(back, after(&new.rest()), "{id}: {wide}");
+        assert_eq!(after(&app.rest()), back);
+        assert!(back < wide - 50.0, "{id}: {back} {wide}");
+    }
+}
+
 #[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "call RemoteRows::scroll_to_index")]
@@ -1146,7 +1183,7 @@ fn tab(app: &mut App, back: bool) -> Option<egui::Id> {
 fn placeholders_leave_out_hidden_columns() {
     let bars = |view: TableView| {
         let mut app = App::new(1000);
-        app.view = view;
+        app.view = Some(view);
         app.frame(vec![]);
         app.frame(vec![]);
         app.bars()
@@ -1159,13 +1196,32 @@ fn placeholders_leave_out_hidden_columns() {
     assert_eq!(some.len(), all.len() / 3 * 2);
 }
 
+/// Screen readers hear the bars of moved columns in the order of the screen.
+#[test]
+fn placeholders_are_heard_as_on_the_screen() {
+    let mut app = App::new(1000);
+    app.view = Some(moved(["c", "b", "a"]));
+    app.frame(vec![]);
+    assert!(!app.bars().is_empty());
+    let update = &app.out.as_ref().expect("a frame").platform_output;
+    let nodes = &update.accesskit_update.as_ref().expect("nodes").nodes;
+    let column = |id| nodes.iter().find(|n| n.0 == id)?.1.column_index();
+    let rows = nodes.iter().map(|n| {
+        let columns = n.1.children().iter().filter_map(|id| column(*id));
+        columns.collect::<Vec<_>>()
+    });
+    let rows: Vec<_> = rows.filter(|columns| !columns.is_empty()).collect();
+    assert!(rows.len() > 5, "{rows:?}");
+    assert!(rows.iter().all(|columns| *columns == [0, 1, 2]), "{rows:?}");
+}
+
 /// A row that is gone from the list is drawn after the last one while it has
 /// the focus. Tab goes on from it, and it goes.
 #[test]
 fn tab_leaves_a_deleted_row_of_moved_columns() {
     for back in [false, true] {
         let mut app = App::new(5000);
-        app.view = moved(["c", "b", "a"]);
+        app.view = Some(moved(["c", "b", "a"]));
         app.rest();
         app.store.scroll_to_index(300);
         app.rest();
@@ -1191,7 +1247,7 @@ fn tab_leaves_a_deleted_row_of_moved_columns() {
 fn tab_passes_a_row_that_shows_twice() {
     for back in [false, true] {
         let mut app = App::new(1000);
-        app.view = moved(["c", "b", "a"]);
+        app.view = Some(moved(["c", "b", "a"]));
         app.rest();
         app.store.scroll_to_index(300);
         app.rest();

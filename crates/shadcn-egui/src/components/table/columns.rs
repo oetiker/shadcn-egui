@@ -155,6 +155,12 @@ impl Column {
         self.checkbox
     }
 
+    /// Whether it is the column `old` was, and what that one measured holds
+    /// for it. The cells of an exact column do not tell what they need.
+    pub(super) fn measures_as(&self, old: &Self) -> bool {
+        self.id == old.id && self.checkbox == old.checkbox && (self.is_exact() || !old.is_exact())
+    }
+
     /// Whether its width does not come from its cells.
     pub(super) fn is_exact(&self) -> bool {
         matches!(self.width, Width::Exact(_))

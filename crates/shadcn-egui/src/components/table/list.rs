@@ -2,7 +2,7 @@
 //! rows in view are drawn.
 
 use super::row::pointer_held;
-use super::{Column, Looks, Part, RowInfo, TableRow, TableState, TableUi, TOLERANCE};
+use super::{Looks, Part, RowInfo, TableRow, TableState, TableUi, TOLERANCE};
 use crate::components::scroll_area::{List, ScrollArea};
 use crate::components::shared::RecipeBox;
 use crate::style::State;
@@ -101,7 +101,6 @@ pub(super) struct Window {
 struct Basis {
     theme: u64,
     pixels_per_point: f32,
-    columns: Vec<Column>,
 }
 
 /// What a windowed body keeps between passes.
@@ -216,15 +215,14 @@ impl Stand {
 }
 
 impl BodyMemory {
-    /// Whether the widths still hold for `columns`: they only grow, until
-    /// the columns, the theme or the scale change. While the pointer is held
+    /// Whether the widths still hold: they only grow, until the theme or the
+    /// scale change. While the pointer is held
     /// they hold in any case, as nothing is measured then.
-    pub(super) fn holds(&self, ctx: &egui::Context, columns: &[Column]) -> bool {
+    pub(super) fn holds(&self, ctx: &egui::Context) -> bool {
         self.basis.as_ref().is_none_or(|basis| {
             pointer_held(ctx)
                 || basis.theme == theme_generation(ctx)
                     && basis.pixels_per_point == ctx.pixels_per_point()
-                    && basis.columns == columns
         })
     }
 }
@@ -241,7 +239,7 @@ impl TableState {
 
     /// Whether this pass sets the widths anew after a reset: it has rows of the
     /// new list, and knows what all of them need.
-    fn renews_widths(&self) -> bool {
+    pub(super) fn renews_widths(&self) -> bool {
         let window = &self.window;
         window.old_widths && window.filled && !window.unsure && !window.moving && !self.held
     }
@@ -268,7 +266,6 @@ impl TableState {
         let basis = Basis {
             theme: theme_generation(ctx),
             pixels_per_point: ctx.pixels_per_point(),
-            columns: std::mem::take(&mut self.columns),
         };
         // Until the rows after a reset are measured. A held pointer ends with a
         // frame of its own.
@@ -530,8 +527,9 @@ impl TableUi<'_> {
     /// `debug_assert!`.
     ///
     /// A column is as wide as the widest cell drawn so far and does not get
-    /// narrower while the rows scroll. A change of the columns, the theme or
-    /// the scale measures it again.
+    /// narrower while the rows scroll. A change of the theme or the scale
+    /// measures it again, and one of the columns as
+    /// [`Table::columns`](super::Table::columns) says.
     ///
     /// A row is known by its index: the list may grow at its end, but rows
     /// that come or go above the view move what is in it; for such a list

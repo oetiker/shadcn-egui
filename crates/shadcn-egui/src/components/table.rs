@@ -15,6 +15,7 @@
 mod columns;
 mod content;
 mod list;
+mod memory;
 mod remote;
 mod row;
 mod store;
@@ -40,13 +41,13 @@ use crate::layout;
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len, Prop, Recipe, State, Style};
 use crate::Theme;
-use content::Content;
 use egui::accesskit::{self, Role};
 use egui::layers::ShapeIdx;
 use egui::{
-    Align, CornerRadius, Id, IdMap, IdSalt, InnerResponse, Layout, Painter, Rect, Sense, Shape,
-    Stroke, StrokeKind, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
+    Align, CornerRadius, Id, IdSalt, InnerResponse, Layout, Painter, Rect, Sense, Shape, Stroke,
+    StrokeKind, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
 };
+use memory::Memory;
 use row::Kind;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -168,6 +169,12 @@ impl<'a> Table<'a> {
     }
 
     /// The columns, from left to right. Every row fills all of them.
+    ///
+    /// An app that declares other columns than in the frame before gives them
+    /// a [`Column::id`] each: a column then keeps its width wherever it is
+    /// declared, and only a new one is measured. Columns without an id are all
+    /// measured again after any change of the declaration, also of an
+    /// [exact](Column::exact) width.
     #[inline]
     pub fn columns(mut self, columns: impl IntoIterator<Item = impl Into<Column>>) -> Self {
         self.columns = columns.into_iter().map(Into::into).collect();
@@ -249,11 +256,18 @@ impl<'a> Table<'a> {
     /// hidden columns, whose closures do not run. A column keeps its width when
     /// it moves or comes back, and Tab goes through the cells as they stand on
     /// the screen. Where a hidden column has the focus, nothing has it after
-    /// that.
+    /// that. Shift+Tab from the widget after the trigger of an open popup goes to
+    /// the trigger, not back into the popup, where columns moved. Widgets that
+    /// are put on the row's `Ui` outside its cells get no place in the Tab order
+    /// of moved columns.
     ///
     /// The table keeps the view for the time of [`Table::show`], so its closure
-    /// cannot use it; change it before or after. The table shows a change of
-    /// the view in the next pass.
+    /// cannot use it; change it before or after. A change before it shows at
+    /// once, one after it in the next pass.
+    ///
+    /// When the app declares its columns in another order, the view and the
+    /// widths follow the ids; the focus and the state of the widgets in the cells
+    /// stay with the declared place.
     #[inline]
     pub fn view(mut self, view: &'a mut TableView) -> Self {
         self.view = Some(view);
@@ -293,16 +307,29 @@ impl<'a> Table<'a> {
         });
         let old = ui.data(|d| d.get_temp::<Memory>(id));
         let body = old.as_ref().map(|old| old.body.clone());
-        // Columns that came or went are measured from the start.
-        let prev = old.filter(|memory| {
-            memory.content.len() == columns.len() && memory.body.holds(ui.ctx(), &columns)
-        });
+        let held = row::pointer_held(ui.ctx());
+        let declared = old.as_ref().is_some_and(|old| *old.columns == *columns);
+        let prev = old
+            .filter(|old| old.body.holds(ui.ctx()))
+            .and_then(|old| match declared {
+                true => Some(old),
+                false => old.redeclared(&columns, held, ui.ctx().cumulative_frame_nr()),
+            });
         let measuring = prev.is_none();
-        // As `may_store` of the layout helpers: an outer sizing pass has a
-        // room of its own and must not replace what a shown pass measured.
-        let keeps = measuring || !ui.is_sizing_pass();
         let mut prev = prev.unwrap_or_default();
         prev.body = body.unwrap_or_default();
+        // This pass measures what is new, and the next one shows it.
+        let renews = !measuring && !held && !(declared && prev.has_measured(&order));
+        // As `may_store` of the layout helpers: an outer sizing pass has a
+        // room of its own and must not replace what a shown pass measured.
+        let keeps = measuring || renews || !ui.is_sizing_pass();
+        let names = if measuring {
+            columns.as_slice().into()
+        } else {
+            prev.columns.clone()
+        };
+        // Columns that stand in for new ones until the pointer is released.
+        let waits = *names != *columns;
 
         let st = looks.state(ui, State::NONE);
         let container = [looks.container()];
@@ -367,6 +394,7 @@ impl<'a> Table<'a> {
                 ui.ctx().content_rect().width()
             },
             next: Memory {
+                columns: names,
                 content: vec![0.0; columns.len()],
                 ..Memory::default()
             },
@@ -378,9 +406,10 @@ impl<'a> Table<'a> {
             open: None,
             rows: [0; 3],
             window,
-            held: row::pointer_held(ui.ctx()),
+            held,
+            renews,
             redo: false,
-            repaint: false,
+            repaint: waits && !ui.input(|i| i.pointer.any_down()),
         };
         // Rows follow each other without a gap; cells get the caller's
         // spacing back.
@@ -522,29 +551,6 @@ enum Part {
     Footer,
 }
 
-/// What a row measured.
-#[derive(Clone, Debug, Default)]
-struct RowMemory {
-    /// The height of its cells: the row without its lines.
-    height: f32,
-    /// Of a row of a windowed body: the pass it came with.
-    born: u64,
-    /// The content of each [`TableRowUi::cell`], by the column it starts
-    /// in; text is measured before it is placed and needs no entry.
-    cells: Vec<Option<Content>>,
-}
-
-/// What a table keeps from one pass to the next, under its id.
-#[derive(Clone, Debug, Default)]
-struct Memory {
-    /// The widest cell of each column, padding included.
-    content: Vec<f32>,
-    /// The number of rows of each [`Part`].
-    counts: [usize; 3],
-    rows: IdMap<RowMemory>,
-    body: list::BodyMemory,
-}
-
 /// A part whose rows are being drawn: where it began, and the place its box
 /// is painted into when its height is known.
 #[derive(Clone, Copy, Debug)]
@@ -589,6 +595,9 @@ pub(crate) struct TableState {
     /// The pointer is held or was released ([`row::pointer_held`]): nothing is
     /// measured.
     held: bool,
+    /// Columns are new, or were never measured: cells without a measure are
+    /// measured in this pass, also in a windowed body.
+    renews: bool,
     /// This pass used a measure that turned out to be wrong.
     redo: bool,
     /// A cell's content changed: the next frame measures it.
@@ -672,22 +681,47 @@ impl TableState {
                 .sum();
             self.next.content[last] += (width - has).max(0.0);
         }
-        // A hidden column comes back with the width it had.
-        for (c, old) in self.prev.content.iter().enumerate() {
+        // A hidden column comes back with the width it had, but for one from
+        // the rows before a reset.
+        let reset = self.renews_widths();
+        let mut measured = vec![true; self.columns.len()];
+        for (c, measured) in measured.iter_mut().enumerate() {
             if !self.order.contains(&c) {
-                self.next.content[c] = *old;
+                *measured = !reset && self.prev.has_measured(&[c]);
+                self.next.content[c] = match *measured {
+                    true => self.prev.content[c],
+                    false => 0.0,
+                };
             }
+        }
+        self.next.measured = measured;
+        if reset {
+            self.forget_hidden_cells();
         }
         if self.keeps_widths() {
             for (new, old) in self.next.content.iter_mut().zip(&self.prev.content) {
                 *new = new.max(*old);
             }
         }
-        let widths = self.next.content.iter().zip(&self.prev.content);
-        let changed = widths
-            .zip(&self.columns)
-            .any(|((new, old), column)| !column.is_exact() && (new - old).abs() > TOLERANCE);
-        self.redo |= self.measuring || changed || self.next.counts != self.prev.counts;
+        let changed = |&c: &usize| {
+            let (new, old) = (self.next.content[c], self.prev.content[c]);
+            !self.columns[c].is_exact() && (new - old).abs() > TOLERANCE
+        };
+        self.redo |= self.measuring
+            || self.next.counts != self.prev.counts
+            || self.order.iter().any(changed);
+    }
+
+    /// Drops what the cells in hidden columns measured.
+    fn forget_hidden_cells(&mut self) {
+        for row in self.next.rows.values_mut() {
+            for (c, cell) in row.cells.iter_mut().enumerate() {
+                let shows = |cell: &mut memory::CellMemory| {
+                    columns::covered(&self.order, c..c + cell.span).is_some()
+                };
+                *cell = cell.take_if(shows);
+            }
+        }
     }
 }
 
