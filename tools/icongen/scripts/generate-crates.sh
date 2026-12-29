@@ -17,11 +17,11 @@ slots() {
   # One icon per IconSlots field (icongen's SLOT_NAMES), as upstream's
   # IconPlaceholder names them for that library.
   case $1 in
-    lucide) echo check=check,select_trigger=chevron-down,chevron_down_plain=chevron-down,chevron_up=chevron-up,chevron_left=chevron-left,chevron_right=chevron-right,more_horizontal=more-horizontal,close=x,loader=loader-circle ;;
-    tabler) echo check=check,select_trigger=selector,chevron_down_plain=chevron-down,chevron_up=chevron-up,chevron_left=chevron-left,chevron_right=chevron-right,more_horizontal=dots,close=x,loader=loader ;;
-    phosphor) echo check=check,select_trigger=caret-down,chevron_down_plain=caret-down,chevron_up=caret-up,chevron_left=caret-left,chevron_right=caret-right,more_horizontal=dots-three,close=x,loader=spinner ;;
-    remixicon) echo check=check-line,select_trigger=arrow-down-s-line,chevron_down_plain=arrow-down-s-line,chevron_up=arrow-up-s-line,chevron_left=arrow-left-s-line,chevron_right=arrow-right-s-line,more_horizontal=more-line,close=close-line,loader=loader-line ;;
-    hugeicons) echo check=tick-02,select_trigger=unfold-more,chevron_down_plain=arrow-down-01,chevron_up=arrow-up-01,chevron_left=arrow-left-01,chevron_right=arrow-right-01,more_horizontal=more-horizontal-circle-01,close=cancel-01,loader=loading-03 ;;
+    lucide) echo check=check,select_trigger=chevron-down,chevron_down_plain=chevron-down,chevron_up=chevron-up,chevron_left=chevron-left,chevron_right=chevron-right,more_horizontal=more-horizontal,close=x,loader=loader-circle,sort_none=arrow-up-down,sort_ascending=arrow-up,sort_descending=arrow-down,filter=list-filter ;;
+    tabler) echo check=check,select_trigger=selector,chevron_down_plain=chevron-down,chevron_up=chevron-up,chevron_left=chevron-left,chevron_right=chevron-right,more_horizontal=dots,close=x,loader=loader,sort_none=arrows-sort,sort_ascending=arrow-up,sort_descending=arrow-down,filter=filter-2 ;;
+    phosphor) echo check=check,select_trigger=caret-down,chevron_down_plain=caret-down,chevron_up=caret-up,chevron_left=caret-left,chevron_right=caret-right,more_horizontal=dots-three,close=x,loader=spinner,sort_none=arrows-down-up,sort_ascending=arrow-up,sort_descending=arrow-down,filter=funnel-simple ;;
+    remixicon) echo check=check-line,select_trigger=arrow-down-s-line,chevron_down_plain=arrow-down-s-line,chevron_up=arrow-up-s-line,chevron_left=arrow-left-s-line,chevron_right=arrow-right-s-line,more_horizontal=more-line,close=close-line,loader=loader-line,sort_none=arrow-up-down-line,sort_ascending=arrow-up-line,sort_descending=arrow-down-line,filter=filter-3-line ;;
+    hugeicons) echo check=tick-02,select_trigger=unfold-more,chevron_down_plain=arrow-down-01,chevron_up=arrow-up-01,chevron_left=arrow-left-01,chevron_right=arrow-right-01,more_horizontal=more-horizontal-circle-01,close=cancel-01,loader=loading-03,sort_none=arrow-up-down,sort_ascending=arrow-up-02,sort_descending=arrow-down-02,filter=list-filter ;;
     *) echo "generate-crates: unknown lib $1" >&2; return 1 ;;
   esac
 }

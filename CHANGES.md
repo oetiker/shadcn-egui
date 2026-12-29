@@ -8,6 +8,8 @@ are recorded here. The format is based on
 
 ### New
 
+- `Theme::icons` has four new slots, `sort_none`, `sort_ascending`, `sort_descending` and `filter`, filled by every icon library. An app's own icon set built from `IconSlots::all(icon)` shows `icon` in these slots until it sets them.
+
 ### Changed
 
 - Tables built with `egui_extras` now look like shadcn's Table: no stripes, a line under the header and between the rows, shadcn's hover and selected row colours and wider cell padding. `egui_extras` still draws the text of a selected row in the focus ring colour.

@@ -193,7 +193,7 @@ cargo run --manifest-path tools/icongen/Cargo.toml --jobs 4 -- \
   tools/icongen/tests/fixtures/{mic,circle-alert,settings,x,power,monitor}.svg
 cargo run --manifest-path tools/icongen/Cargo.toml --jobs 4 -- \
   --crate-dir crates/shadcn-egui/tests/icons/fixture \
-  --slots check=mixed,select_trigger=ring,chevron_down_plain=ring,chevron_up=ring,chevron_left=ring,chevron_right=ring,more_horizontal=ring,close=x,loader=ring \
+  --slots check=mixed,select_trigger=ring,chevron_down_plain=ring,chevron_up=ring,chevron_left=ring,chevron_right=ring,more_horizontal=ring,close=x,loader=ring,sort_none=ring,sort_ascending=ring,sort_descending=ring,filter=ring \
   --provenance "icongen test fixtures (tools/icongen/tests/fixtures); x.svg is Lucide (ISC)" \
   tools/icongen/tests/fixtures/{big-box,faded,mixed,ring,square-hole,star-evenodd,x}.svg
 ```

@@ -1083,6 +1083,10 @@ fn icons_group(ui: &mut egui::Ui) {
         ("more_horizontal", &t.icons.more_horizontal),
         ("close", &t.icons.close),
         ("loader", &t.icons.loader),
+        ("sort_none", &t.icons.sort_none),
+        ("sort_ascending", &t.icons.sort_ascending),
+        ("sort_descending", &t.icons.sort_descending),
+        ("filter", &t.icons.filter),
     ];
     group(
         ui,

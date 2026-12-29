@@ -243,8 +243,8 @@ fn context_mode_sets_the_dark_state() {
 }
 
 use shadcn_egui::icons::lucide::{
-    CHECK, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP, LOADER_CIRCLE, MORE_HORIZONTAL,
-    SLOTS as LUCIDE_SLOTS, X as CLOSE,
+    ARROW_DOWN, ARROW_UP, ARROW_UP_DOWN, CHECK, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT,
+    CHEVRON_UP, LIST_FILTER, LOADER_CIRCLE, MORE_HORIZONTAL, SLOTS as LUCIDE_SLOTS, X as CLOSE,
 };
 use shadcn_egui::{FontName, IconLibrary, IconSlots};
 
@@ -260,6 +260,10 @@ fn a_new_theme_draws_lucide_and_its_own_menu_colours() {
     lucide.chevron_right = CHEVRON_RIGHT;
     lucide.more_horizontal = MORE_HORIZONTAL;
     lucide.loader = LOADER_CIRCLE;
+    lucide.sort_none = ARROW_UP_DOWN;
+    lucide.sort_ascending = ARROW_UP;
+    lucide.sort_descending = ARROW_DOWN;
+    lucide.filter = LIST_FILTER;
     assert_eq!(t.icons, lucide);
     assert_eq!(t.icons, LUCIDE_SLOTS);
     assert!(!t.menu_inverted);

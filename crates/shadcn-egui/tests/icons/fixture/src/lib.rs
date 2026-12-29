@@ -51,5 +51,9 @@ pub const SLOTS: IconSlots = {
     s.more_horizontal = RING;
     s.close = X;
     s.loader = RING;
+    s.sort_none = RING;
+    s.sort_ascending = RING;
+    s.sort_descending = RING;
+    s.filter = RING;
     s
 };

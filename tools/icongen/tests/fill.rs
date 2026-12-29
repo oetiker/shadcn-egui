@@ -395,7 +395,9 @@ fn crate_source_has_consts_all_and_slots() {
         "{src}"
     );
     assert!(
-        src.contains("    s.close = X;\n    s.loader = RING;\n    s\n};\n"),
+        src.contains(
+            "    s.close = X;\n    s.loader = RING;\n    s.sort_none = RING;\n    s.sort_ascending = RING;\n    s.sort_descending = RING;\n    s.filter = RING;\n    s\n};\n"
+        ),
         "{src}"
     );
     let total: usize = icons

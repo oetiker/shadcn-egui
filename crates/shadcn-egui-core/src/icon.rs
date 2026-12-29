@@ -145,6 +145,14 @@ pub struct IconSlots {
     pub close: Icon,
     /// Spinner: the loader icon, turning.
     pub loader: Icon,
+    /// Two arrows, up and down: a sortable table head that is not sorted.
+    pub sort_none: Icon,
+    /// An up arrow: a table head sorted ascending.
+    pub sort_ascending: Icon,
+    /// A down arrow: a table head sorted descending.
+    pub sort_descending: Icon,
+    /// Lines that get shorter downwards: a table head's filter button.
+    pub filter: Icon,
 }
 
 impl IconSlots {
@@ -172,6 +180,10 @@ impl IconSlots {
             more_horizontal: icon,
             close: icon,
             loader: icon,
+            sort_none: icon,
+            sort_ascending: icon,
+            sort_descending: icon,
+            filter: icon,
         }
     }
 }

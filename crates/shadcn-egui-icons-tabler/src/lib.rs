@@ -10407,5 +10407,9 @@ pub const SLOTS: IconSlots = {
     s.more_horizontal = DOTS;
     s.close = X;
     s.loader = LOADER;
+    s.sort_none = ARROWS_SORT;
+    s.sort_ascending = ARROW_UP;
+    s.sort_descending = ARROW_DOWN;
+    s.filter = FILTER_2;
     s
 };
