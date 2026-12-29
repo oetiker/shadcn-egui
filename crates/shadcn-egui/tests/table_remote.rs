@@ -126,7 +126,7 @@ impl App {
     /// A frame without a word from the server.
     fn show(&mut self, events: Vec<Event>) -> Seen {
         let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 700.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 1100.0))),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -534,6 +534,29 @@ fn a_slow_scroll_shows_no_placeholder() {
         assert!(app.bars().is_empty(), "frame {frame}");
     }
     assert!(app.rest().place() > 600.0);
+}
+
+/// A wheel with 8 notches of 100 points per second. A notch is a peak in the
+/// speed, and the lower the table, the higher the peak in screens per second.
+#[test]
+fn a_quick_wheel_shows_no_blank_rows_for_long() {
+    for rows in [10.0, 20.0] {
+        // A small page, so that the view is soon past the first rows loaded.
+        let mut app = App::with(Store::new().page_size(40), 5000);
+        app.plain = true;
+        app.room.y = HEADER + LINE * rows;
+        app.rest();
+        let (mut blank, mut longest) = (0, 0);
+        for frame in 0..300 {
+            let notch = frame * 8 / 60 != (frame + 1) * 8 / 60;
+            app.frame(if notch { wheel(-100.0) } else { vec![] });
+            blank = if app.bars().is_empty() { 0 } else { blank + 1 };
+            longest = longest.max(blank);
+        }
+        // 0.3 s.
+        assert!(longest <= 18, "{rows} rows: blank for {longest} frames");
+        assert!(app.rest().place() > 60.0);
+    }
 }
 
 #[test]

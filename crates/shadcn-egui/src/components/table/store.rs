@@ -12,7 +12,7 @@
 //!
 //! The submodules: `messages` has the types that go to and from the server;
 //! `ask` what to ask for; `held` the rows; `news` what the server tells unasked, and what of it is
-//! newer than the answer under way; `place` the first row in view, which keeps
+//! newer than the answer under way; `recent` how fast the user scrolls; `place` the first row in view, which keeps
 //! its place on the screen when its index changes, and the glide at the top.
 //!
 //! # Why no answer starts an endless loop of requests
@@ -50,6 +50,7 @@ mod held;
 mod messages;
 mod news;
 mod place;
+mod recent;
 
 use ask::{Ask, Limit, Target};
 use held::Held;
@@ -58,21 +59,15 @@ pub use messages::{
 };
 use news::News;
 use place::{diff, Found};
+use recent::Recent;
 use std::hash::Hash;
 use std::ops::Range;
 
 /// The rows loaded beyond the screen, on each side.
 const PAGE: usize = 100;
-/// Screens per second above which nothing is asked for.
-const FAST: f64 = 2.0; // behaviour-ok: a speed
-/// The seconds from the last fast movement to the next request.
-const QUIET: f64 = 0.15; // behaviour-ok: a time
 /// The least seconds between two requests for rows that are there, but may
 /// have changed.
 const AGAIN: f64 = 0.25; // behaviour-ok: a time
-/// The longest a movement took, in seconds: after a rest the last frame is
-/// long ago, the movement is not.
-const STEP: f64 = 0.1; // behaviour-ok: a time
 /// The seconds after which a request without an answer has failed.
 const TIMEOUT: f64 = 30.0; // behaviour-ok: a time
 /// The longest pause after a failure, in seconds.
@@ -167,14 +162,12 @@ struct Run {
     loaded: usize,
 }
 
-/// The place of the view, to take its speed from.
+/// The place of the view, to take its way from.
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     at: f64,
     /// In rows.
     place: f64,
-    /// The seconds to the frame before.
-    step: f64,
 }
 
 /// Where the app wants the view, as long as the index or the count is not
@@ -270,8 +263,8 @@ pub struct RemoteRows<T, K = String> {
     blank_failed: bool,
     /// `None` after a jump, which has no speed.
     sample: Option<Sample>,
-    /// When the user last moved the view fast.
-    last_fast: Option<f64>,
+    /// The way that the user moved the view lately.
+    recent: Recent,
 }
 
 impl<T, K: Clone + Eq + Hash> Default for RemoteRows<T, K> {
@@ -314,7 +307,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
             last_again: None,
             blank_failed: false,
             sample: None,
-            last_fast: None,
+            recent: Recent::default(),
         }
     }
 
@@ -597,7 +590,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
                     self.failures = 0;
                     return None;
                 };
-                let mut from = self.last_fast.map_or(now, |at| at + QUIET);
+                let mut from = self.recent.slow_from().unwrap_or(now);
                 let again = self.last_again.map_or(now, |at| at + AGAIN);
                 if ask.again && !reached(now, again) {
                     // Blank rows need not wait for old ones that do. But an
@@ -639,22 +632,13 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
     /// Takes over what the table showed.
     fn look(&mut self, now: f64, shown: RowsShown<K>, glide_rows: u64) {
         let place = shown.first as f64 + f64::from(shown.offset);
-        let (from, step) = match self.sample {
-            // Another pass of the same frame.
-            Some(last) if last.at >= now => (last.place, last.step),
-            Some(last) => (last.place, (now - last.at).min(STEP)),
-            None => (place, STEP),
-        };
+        let from = self.sample.map_or(place, |last| last.place);
         let screens = (place - from).abs() / f64::from(shown.screen_rows).max(1.0); // behaviour-ok: at least a row
-        if shown.user_input && screens / step > FAST {
-            self.last_fast = Some(now);
+        if shown.user_input {
+            self.recent.add(now, screens);
         }
         let before = self.sample.filter(|last| last.at < now);
-        self.sample = Some(Sample {
-            at: now,
-            place,
-            step,
-        });
+        self.sample = Some(Sample { at: now, place });
         // The table keeps its view in a list that became shorter. That comes
         // from an answer, so it begins no new run.
         let end = shown.first.saturating_add(shown.screen_rows.ceil() as u64);

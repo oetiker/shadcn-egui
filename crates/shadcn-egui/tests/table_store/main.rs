@@ -236,8 +236,10 @@ fn rule2_one_request_at_a_time() {
 fn rule3_quiet_while_fast_then_150_ms() {
     let mut d = at(100_000, 0);
     let before = d.requests();
-    d.scroll(2.2, 20.0);
-    assert_eq!(d.requests(), before, "above two screens per second");
+    d.scroll(4.4, 20.0);
+    assert_eq!(d.requests(), before, "above four screens per second");
+    d.scroll(50.0, 1.0);
+    assert_eq!(d.requests(), before);
     let stopped = d.now;
     while d.requests() == before {
         d.step(0.0);
@@ -250,13 +252,32 @@ fn rule3_quiet_while_fast_then_150_ms() {
     d.scroll(50.0, 1.0);
     let wake = d.wake.expect("a wake") - d.now;
     assert!((wake - 0.15).abs() < 1e-6, "{wake}");
+    // Sooner when the way of the last 150 ms is soon short enough again: nine
+    // frames of 0.073 screens are too much, eight are not.
+    let mut d = at(100_000, 0);
+    d.scroll(4.4, 20.0);
+    let wake = d.wake.expect("a wake") - d.now;
+    assert!((wake - server::FRAME).abs() < 1e-6, "{wake}");
 
     let mut d = at(100_000, 0);
     let before = d.requests();
-    d.scroll(1.8, 20.0);
-    assert!(d.requests() > before + 5, "below two screens per second");
+    d.scroll(3.6, 20.0);
+    assert!(d.requests() > before + 10, "below four screens per second");
     d.rest();
     d.check_drawn();
+}
+
+#[test]
+fn rule3_peaks_are_not_fast() {
+    // A wheel's notch moves the view by a quarter of a low screen at once, at
+    // 15 screens per second. Eight in a second are 2.
+    let mut d = at(100_000, 0);
+    let before = d.requests();
+    for frame in 0..1200 {
+        d.step(if frame % 8 == 0 { 5.0 } else { 0.0 });
+        assert_eq!(d.blank(), None, "frame {frame}");
+    }
+    assert!(d.requests() > before + 5);
 }
 
 #[test]

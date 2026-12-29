@@ -351,8 +351,13 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    has more. One request then fills one gap, the nearest to the screen, up to
    `page_size` rows beyond the screen. At most one request is under way, so slow
    scrolling costs one request per some 75 rows.
-3. **Fast scrolling.** Above two screens per second it asks nothing; it asks 150 ms
-   after the speed drops **(call: numbers to be tuned in the gallery demo)**.
+3. **Fast scrolling.** It asks nothing while the user has moved the view by more than
+   0.6 screens within the last 150 ms, that is, faster than four screens per second. So it
+   asks 150 ms after a fast movement at the latest, and the peaks of a wheel's notches
+   do not count as fast. Measured with 10, 20 and 40 rows at 50 and 300 ms latency: rows
+   stay blank only under a wheel that really goes faster than that (six screens per
+   second in a table of 10 rows).
+
 4. **Answers.** The store first finds the first visible row again (rule 8), then
    takes `count` and moves the position into the list if it lies past the end.
    Fewer rows than asked are fine: the next request starts at the first drawn row
