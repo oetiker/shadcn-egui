@@ -3,18 +3,18 @@
 //! Upstream's Table has neither. Its Data Table guide puts a ghost button with
 //! an arrow icon into the head; a filter per column is the crate's own.
 
-use super::row::Kind;
+use super::row::{Kind, Slot};
 use super::TableRowUi;
 use crate::components::button::{Button, ButtonBox, ButtonSize, ButtonVariant};
 use crate::components::popover::Popover;
 use crate::components::scroll_area::focus_without_scroll;
 use crate::components::shared::{content_ui, part_ui};
 use crate::components::text::TextLook;
-use crate::style::{pick, Prop, Recipe, Rule, TextSize, When};
+use crate::style::{pick, Prop, Recipe, Rule, State, TextSize, When};
 use crate::Theme;
 use egui::accesskit::SortDirection;
 use egui::emath::GuiRounding as _;
-use egui::{Popup, Rect, Response, TextWrapMode, Ui, UiBuilder, Vec2};
+use egui::{Id, Popup, Rect, Response, TextWrapMode, Ui, UiBuilder, Vec2};
 
 /// How the rows are sorted by a column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,6 +31,12 @@ pub enum SortState {
 /// A column's heading with a button that sorts by the column, one that opens
 /// a filter for it, or both. Without them it is a
 /// [`TableRowUi::head`].
+///
+/// In a centred or right-aligned column the text and its buttons are aligned
+/// together, as one group. A
+/// [`Column::exact`](super::Column::exact) that is too narrow for a head with
+/// buttons cuts its text with an ellipsis; one narrower than the buttons alone
+/// lets them run over its edge.
 ///
 /// The table orders and filters nothing. It shows the state that the app
 /// gives it and tells what the user asks for; the app picks the next state and
@@ -124,11 +130,13 @@ impl TableHead {
     }
 
     /// Shows the head with a filter button behind its text, filled while the
-    /// filter is `active`. The button is named "Filter" and the head's text.
+    /// filter is `active`. The button is named "Filter" and the head's text;
+    /// assistive technology hears `active` as its toggled state.
     ///
     /// It opens a [`Popover`] with what `add` draws; `add` runs only while that
-    /// is open. A click outside or Escape closes it, and so does hiding the
-    /// column. Escape gives the focus back to the button.
+    /// is open. A click outside or Escape closes it and gives the focus back to
+    /// the button, unless the click gave it to another control. Hiding the column
+    /// closes it too.
     ///
     /// egui keeps one popup open per window, so the filter cannot hold a widget
     /// that opens another: a [`Select`](crate::components::select::Select) in
@@ -163,120 +171,238 @@ impl TableHead {
         let Some(slot) = r.next_slot(Kind::Head, 1) else {
             return output(None);
         };
-
-        let (part, state) = (r.part, r.state);
-        let looks = r.table.looks.clone();
-        let layers = looks.text(part, Kind::Head);
-        let look = TextLook::resolve(r, &layers, state);
-        let line = look.line_height();
-        let icons = Theme::current(r.ctx()).icons;
-        let [_, pad_right, _, pad_left] = slot.padding;
-
-        // Each part's box, and how far the first and the last one reach out
-        // into the cell's padding: their content stands where a plain head's
-        // does. The focus ring stays in the cell.
-        let into = |padding: f32, inset: f32, b: &ButtonBox| inset.min(padding - b.ring).max(0.0);
-        let plain = |icon| {
-            Button::new(text.as_str())
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .icon_end(icon)
-        };
-        let b = plain(icons.sort_none).measure(r);
-        let gap = b.gap;
-        let mut out = [0.0; 2];
-        let (head, head_size) = match sort {
-            Some(sort) => {
-                let icon = match sort {
-                    SortState::Unsorted => icons.sort_none,
-                    SortState::Ascending => icons.sort_ascending,
-                    SortState::Descending => icons.sort_descending,
-                };
-                let sides = [
-                    into(pad_left, b.inset[0], &b),
-                    into(pad_right, b.inset[1], &b),
-                ];
-                let fixed = |value| Prop {
-                    base: None,
-                    rules: vec![Rule::important(When::ALWAYS, value)],
-                };
-                let inherit = Recipe {
-                    text_size: Prop::fixed(TextSize::Px(look.size())),
-                    line_height: Prop::fixed(line / look.size()),
-                    weight: of(pick(&layers, |r| &r.weight, state)),
-                    tracking: of(pick(&layers, |r| &r.tracking, state)),
-                    uppercase: of(pick(&layers, |r| &r.uppercase, state)),
-                    text: of(pick(&layers, |r| &r.text, state)),
-                    pad_left: fixed((sides[0] - b.border).max(0.0)),
-                    pad_right: fixed((sides[1] - b.border).max(0.0)),
-                    ..Recipe::default()
-                };
-                let button = plain(icon).extra_layer(inherit);
-                let measured = button.measure(r);
-                out = measured.inset;
-                (Some(button), measured.size)
-            }
-            None => {
-                let mode = TextWrapMode::Extend;
-                let block = look.layout(r, text.as_str(), mode, f32::INFINITY);
-                (None, block.size())
-            }
-        };
-        let filter = filter.map(|(active, add)| {
-            let variant = if active {
-                ButtonVariant::Secondary
-            } else {
-                ButtonVariant::Ghost
-            };
-            let button = Button::new(format!("Filter {text}"))
-                .variant(variant)
-                .size(ButtonSize::IconSm)
-                .icon(icons.filter)
-                .has_popup(true);
-            let b = button.measure(r);
-            out[1] = into(pad_right, b.inset[1], &b);
-            (button, b.size, add)
-        });
-
-        let boxes = head_size.x + filter.as_ref().map_or(0.0, |f| gap + f.1.x);
-        let height = filter.as_ref().map_or(0.0, |f| f.1.y).max(head_size.y);
-        let [out_left, out_right] = out;
-        let size = Vec2::new(boxes - out_left - out_right, height.max(line));
-        let centre = slot.inner.center().y;
-        // The box of `size` that begins at `left`, centred in the row.
-        let at = |left: f32, size: Vec2| {
-            let top = centre - size.y / 2.0; // behaviour-ok: centred
-            Rect::from_min_size(egui::pos2(left, top), size)
-        };
-        let chain = looks.chain(part, Kind::Head);
+        let (active, add) = filter.unzip();
+        let parts = Parts::fit(r, &slot, &text, sort, active);
+        let (size, line) = (parts.size(), parts.look.line_height());
+        let (looks, state) = (r.table.looks.clone(), r.state);
+        let chain = looks.chain(r.part, Kind::Head);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
         let shown = r.sized_cell(&slot, size, line, |ui| {
-            let left = ui.max_rect().left() - out_left;
-            let response = match head {
-                Some(button) => content_ui(ui, slot.id, &chain, state, |ui| {
-                    let builder = UiBuilder::new().id_salt("sort");
-                    ui.new_child(builder.max_rect(at(left, head_size)))
-                        .add(button)
-                }),
-                None => part_ui(ui, slot.id, &chain, state, |ui| {
-                    let rect = at(left, Vec2::new(head_size.x, line)).round_ui();
-                    let builder = UiBuilder::new().id_salt("text");
-                    let mut ui = ui.new_child(builder.max_rect(rect));
-                    look.label(&mut ui, text.as_str(), TextWrapMode::Extend)
-                }),
-            };
-            let inner = filter.and_then(|(button, size, add)| {
-                content_ui(ui, slot.id, &chain, state, |ui| {
-                    show_filter_at(ui, at(left + head_size.x + gap, size), button, add)
-                })
-            });
-            (response, inner)
+            parts.draw(ui, &slot, &chain, state, active.zip(add))
         });
         if let Some(direction) = sort.and_then(direction) {
             r.ctx()
                 .accesskit_node_builder(slot.id, |node| node.set_sort_direction(direction));
         }
         output(Some(shown))
+    }
+}
+
+/// The parts of a head with buttons, before they are drawn: its size is known
+/// without a pass to measure it.
+struct Parts<'a> {
+    text: &'a str,
+    look: TextLook,
+    text_width: f32,
+    /// Whether the text ends in an ellipsis.
+    is_cut: bool,
+    /// The text as a button, in a head that sorts.
+    sort: Option<Button>,
+    /// The size of that button, or else of the text.
+    head: Vec2,
+    filter: Option<(Button, Vec2)>,
+    /// Between the head and the filter's button.
+    gap: f32,
+    /// How far the first and the last part reach out into the cell's padding:
+    /// their content stands where a plain head's does.
+    out: [f32; 2],
+}
+
+impl<'a> Parts<'a> {
+    /// The parts for the cell at `slot`: in an exact column that is too narrow
+    /// the text is cut, so that the buttons stay in the cell.
+    fn fit(
+        r: &TableRowUi<'_>,
+        slot: &Slot,
+        text: &'a str,
+        sort: Option<SortState>,
+        active: Option<bool>,
+    ) -> Self {
+        let parts = Self::new(r, slot, text, sort, active, f32::INFINITY);
+        let over = parts.size().x - slot.inner.width();
+        if over <= 0.0 || !r.is_exact(slot) {
+            return parts;
+        }
+        let width = (parts.text_width - over).max(0.0);
+        Self::new(r, slot, text, sort, active, width)
+    }
+
+    /// The parts with a text of `width` at most.
+    fn new(
+        r: &TableRowUi<'_>,
+        slot: &Slot,
+        text: &'a str,
+        sort: Option<SortState>,
+        active: Option<bool>,
+        width: f32,
+    ) -> Self {
+        let looks = r.table.looks.clone();
+        let layers = looks.text(r.part, Kind::Head);
+        let look = TextLook::resolve(r, &layers, r.state);
+        let is_cut = width.is_finite();
+        let mode = wrap_mode(is_cut);
+        let text_size = look.layout(r, text, mode, width).size();
+        let [_, pad_right, _, pad_left] = slot.padding;
+
+        let button = sort_button(text, sort.unwrap_or_default(), r);
+        let plain = button.measure(r);
+        let mut out = [0.0; 2];
+        // Where not even the ellipsis has room.
+        let mut head = Vec2::new(text_size.x.min(width), text_size.y);
+        let sort = sort.map(|_| {
+            let pads = [
+                reach(pad_left, plain.inset[0], &plain),
+                reach(pad_right, plain.inset[1], &plain),
+            ];
+            let pads = pads.map(|pad| (pad - plain.border).max(0.0));
+            let inherit = text_recipe(&look, &layers, r.state, pads);
+            let mut button = button.extra_layer(inherit);
+            if is_cut {
+                button = button.text_width(width);
+            }
+            let measured = button.measure(r);
+            (out, head) = (measured.inset, measured.size);
+            button
+        });
+        let filter = active.map(|active| {
+            let button = filter_button(text, active, r);
+            let measured = button.measure(r);
+            out[1] = reach(pad_right, measured.inset[1], &measured);
+            (button, measured.size)
+        });
+        Self {
+            text,
+            look,
+            text_width: text_size.x.min(width),
+            is_cut,
+            sort,
+            head,
+            filter,
+            gap: plain.gap,
+            out,
+        }
+    }
+
+    /// The size of the cell's content.
+    fn size(&self) -> Vec2 {
+        let filter = self.filter.as_ref().map(|f| f.1);
+        let width = self.head.x + filter.map_or(0.0, |size| self.gap + size.x);
+        let height = filter.map_or(0.0, |size| size.y).max(self.head.y);
+        let [left, right] = self.out;
+        Vec2::new(width - left - right, height.max(self.look.line_height()))
+    }
+
+    /// Draws the parts in the cell's `ui`. Gives the response of the sort button
+    /// or the text, and what the open filter's closure gave.
+    fn draw<R>(
+        self,
+        ui: &mut Ui,
+        slot: &Slot,
+        chain: &[&[&Recipe]],
+        state: State,
+        filter: Option<(bool, impl FnOnce(&mut Ui) -> R)>,
+    ) -> (Response, Option<R>) {
+        let left = ui.max_rect().left() - self.out[0];
+        let filter_left = left + self.head.x + self.gap;
+        // The box of `size` that begins at `left`, centred in the row.
+        let at = |left: f32, size: Vec2| {
+            let top = slot.inner.center().y - size.y / 2.0; // behaviour-ok: centred
+            Rect::from_min_size(egui::pos2(left, top), size)
+        };
+        let response = if let Some(button) = self.sort {
+            content_ui(ui, slot.id, chain, state, |ui| {
+                let builder = UiBuilder::new().id_salt("sort");
+                ui.new_child(builder.max_rect(at(left, self.head)))
+                    .add(button)
+            })
+        } else {
+            part_ui(ui, slot.id, chain, state, |ui| {
+                let size = Vec2::new(self.text_width, self.look.line_height());
+                let rect = at(left, size).round_ui();
+                let builder = UiBuilder::new().id_salt("text");
+                let mut ui = ui.new_child(builder.max_rect(rect));
+                if self.is_cut {
+                    // Where not even the ellipsis has room.
+                    let mut clip = ui.clip_rect();
+                    clip.max.x = clip.max.x.min(rect.right());
+                    ui.set_clip_rect(clip);
+                }
+                self.look.label(&mut ui, self.text, wrap_mode(self.is_cut))
+            })
+        };
+        let inner = self
+            .filter
+            .zip(filter)
+            .and_then(|((button, size), (active, add))| {
+                content_ui(ui, slot.id, chain, state, |ui| {
+                    show_filter_at(ui, at(filter_left, size), button, active, add)
+                })
+            });
+        (response, inner)
+    }
+}
+
+/// How a text is laid out that `is_cut` or has its whole width.
+fn wrap_mode(is_cut: bool) -> TextWrapMode {
+    if is_cut {
+        TextWrapMode::Truncate
+    } else {
+        TextWrapMode::Extend
+    }
+}
+
+/// How far the button `b` reaches out into the cell's `padding`, with its
+/// content `inset` from its edge. Its focus ring stays in the cell.
+fn reach(padding: f32, inset: f32, b: &ButtonBox) -> f32 {
+    inset.min(padding - b.ring).max(0.0)
+}
+
+/// The head's text as a button, the arrow for `sort` at its end.
+fn sort_button(text: &str, sort: SortState, ui: &Ui) -> Button {
+    let icons = Theme::current(ui.ctx()).icons;
+    let icon = match sort {
+        SortState::Unsorted => icons.sort_none,
+        SortState::Ascending => icons.sort_ascending,
+        SortState::Descending => icons.sort_descending,
+    };
+    Button::new(text)
+        .variant(ButtonVariant::Ghost)
+        .size(ButtonSize::Sm)
+        .icon_end(icon)
+}
+
+/// The button that opens the filter of the head with this text.
+fn filter_button(text: &str, active: bool, ui: &Ui) -> Button {
+    let variant = if active {
+        ButtonVariant::Secondary
+    } else {
+        ButtonVariant::Ghost
+    };
+    Button::new(format!("Filter {text}"))
+        .variant(variant)
+        .size(ButtonSize::IconSm)
+        .icon(Theme::current(ui.ctx()).icons.filter)
+        .has_popup(true)
+}
+
+/// A layer that gives a button the text of the head's `layers`, and the
+/// padding `pads` left and right of it.
+fn text_recipe(look: &TextLook, layers: &[&Recipe], state: State, pads: [f32; 2]) -> Recipe {
+    let fixed = |value| Prop {
+        base: None,
+        rules: vec![Rule::important(When::ALWAYS, value)],
+    };
+    let [pad_left, pad_right] = pads;
+    Recipe {
+        text_size: Prop::fixed(TextSize::Px(look.size())),
+        line_height: Prop::fixed(look.line_height() / look.size()),
+        weight: of(pick(layers, |r| &r.weight, state)),
+        tracking: of(pick(layers, |r| &r.tracking, state)),
+        uppercase: of(pick(layers, |r| &r.uppercase, state)),
+        text: of(pick(layers, |r| &r.text, state)),
+        pad_left: fixed(pad_left),
+        pad_right: fixed(pad_right),
+        ..Recipe::default()
     }
 }
 
@@ -299,6 +425,7 @@ fn show_filter_at<R>(
     ui: &mut Ui,
     rect: Rect,
     button: Button,
+    active: bool,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let mut child = ui.new_child(UiBuilder::new().id_salt("filter").max_rect(rect));
@@ -308,14 +435,39 @@ fn show_filter_at<R>(
     let was_open = Popup::is_id_open(&ctx, popup);
     let trigger = child.add(button.expanded(was_open));
     debug_assert_eq!(popup, Popup::default_response_id(&trigger));
-    if !was_open && !trigger.clicked() {
-        return None;
-    }
+    ctx.accesskit_node_builder(trigger.id, |node| node.set_toggled(active.into()));
     let inner = Popover::new(&trigger).show(add);
     let closed = was_open && !Popup::is_id_open(&ctx, popup);
-    // A click leaves the focus to what it hit.
-    if closed && !ctx.input(|i| i.pointer.any_click()) {
-        focus_without_scroll(&trigger);
-    }
+    return_focus(&trigger, popup, closed);
     inner
+}
+
+/// Gives the focus back to the `trigger` one pass after its `popup` `closed`,
+/// where nothing has it then: what the press hit keeps it.
+fn return_focus(trigger: &Response, popup: Id, closed: bool) {
+    let ctx = &trigger.ctx;
+    let key = popup.with("shadcn_egui::table::return_focus");
+    let pass = ctx.cumulative_pass_nr();
+    let noted = ctx.data_mut(|d| d.remove_temp::<u64>(key));
+    let waits = noted.is_some_and(|at| at + 1 == pass);
+    if !closed && !waits {
+        return;
+    }
+    // A press that came with Escape takes the focus away when it ends.
+    let down = ctx.input(|i| i.pointer.any_down());
+    if closed || down {
+        ctx.data_mut(|d| d.insert_temp(key, pass));
+        if !down {
+            ctx.request_repaint();
+        }
+        return;
+    }
+    let focused = ctx.memory(|m| m.focused());
+    let is_inside = |id: Id| {
+        ctx.read_response(id)
+            .is_some_and(|r| r.layer_id.id == popup)
+    };
+    if focused.is_none_or(is_inside) {
+        focus_without_scroll(trigger);
+    }
 }

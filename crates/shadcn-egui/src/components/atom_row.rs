@@ -100,7 +100,8 @@ impl<'a> AtomRow<'a> {
         self
     }
 
-    /// `truncate`: each text ends in an ellipsis where it is wider than this.
+    /// `truncate`: each text ends in an ellipsis where it is wider than this;
+    /// one without room for the ellipsis makes no item.
     pub(crate) fn text_width(mut self, width: f32) -> Self {
         self.text_width = width;
         self
@@ -132,6 +133,10 @@ impl<'a> AtomRow<'a> {
                 AtomKind::Text(text) => {
                     let block = lay_out_text(ui, look, text.clone(), self.text_width);
                     let size = block.size();
+                    let pixel = 1.0 / ui.ctx().pixels_per_point(); // behaviour-ok: one device pixel of rounding
+                    if size.x > self.text_width + pixel {
+                        continue;
+                    }
                     (ItemKind::Text { text, block }, size)
                 }
                 kind => {

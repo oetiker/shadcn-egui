@@ -179,8 +179,9 @@ impl App {
         app.rest(declared, view).cells
     }
 
-    /// The first frame with `declared` shows all of it as a new table does,
-    /// and nothing is left to do.
+    /// The first frame with `declared` shows all of it as a new table does, and
+    /// nothing is left to do. Only where the room cuts cells off, their pictures
+    /// do not tell whether they changed: they are measured once.
     fn check(&mut self, declared: &str, view: Option<&TableView>) {
         let what = format!(
             "{:?}, room {}, ids {}, view {view:?}: {declared}",
@@ -194,7 +195,15 @@ impl App {
         for (id, ..) in fresh.iter().filter(|(_, left, w)| left + w <= self.room) {
             assert!(seen.painted.contains(id), "{what}: {id} is blank, {seen:?}");
         }
-        let next = self.frame(declared, view);
+        let cuts = fresh.iter().any(|(_, left, w)| left + w > self.room);
+        let mut measured = 0;
+        let mut next = self.frame(declared, view);
+        for _ in 0..if cuts { 3 } else { 0 } {
+            assert_same(&next.cells, &fresh, &what);
+            measured += usize::from(next.passes > 1);
+            next = self.frame(declared, view);
+        }
+        assert!(measured <= 1, "{what}: measured {measured} times");
         assert_eq!(next.cells, seen.cells, "{what}");
         assert!(next.passes == 1 && !next.wakes, "{what}: {next:?}");
     }
@@ -353,58 +362,185 @@ fn a_column_changes_its_kind() {
     }
 }
 
-/// The text of a cell that fills its room gets shorter or longer in the very
-/// frame that declares other columns: its width does not tell, its text does.
-#[test]
-fn content_that_changes_with_the_declaration() {
-    let show = |app: &mut App, ids: &str, len: usize| {
-        let mut width = 0.0;
-        let room = app.room;
-        app.run(vec![], |ui| {
-            ui.set_max_width(room);
-            let columns = ids.chars().map(|id| Column::auto().id(id));
-            Table::new().columns(columns).show(ui, |t| {
-                t.row().show(|r| {
-                    for id in ids.chars() {
-                        let label = "m".repeat(if id == 'a' { len } else { 4 });
-                        let cell = r.cell(|ui| {
-                            let size = vec2(ui.available_width(), 20.0);
-                            ui.add_sized(size, Button::new(label))
-                        });
-                        if id == 'a' {
-                            width = cell.expect("shown").response.rect.width();
-                        }
+/// One frame of a table whose cells fill their columns, as many letters in the
+/// cell `a` as `len` and 12 in the others: the width of `a`, the passes, and
+/// whether another frame is due.
+fn filled(app: &mut App, ids: &str, len: usize) -> (f32, usize, bool) {
+    let mut width = 0.0;
+    let room = app.room;
+    let out = app.run(vec![], |ui| {
+        ui.set_max_width(room);
+        let columns = ids.chars().map(|id| Column::auto().id(id));
+        Table::new().columns(columns).show(ui, |t| {
+            t.row().show(|r| {
+                for id in ids.chars() {
+                    let label = "m".repeat(if id == 'a' { len } else { 12 });
+                    let cell = r.cell(|ui| {
+                        let size = vec2(ui.available_width(), 20.0);
+                        ui.add_sized(size, Button::new(label))
+                    });
+                    if id == 'a' {
+                        width = cell.expect("shown").response.rect.width();
                     }
-                });
+                }
             });
         });
-        width
-    };
-    let rest = |app: &mut App, ids: &str, len: usize| {
-        for _ in 0..5 {
-            show(app, ids, len);
-        }
-        show(app, ids, len)
-    };
-    // The same columns, one more behind and before, two swapped, one for
-    // another. In a room of 10 points the cell is cut off: it tells of a change
-    // where it is cut off as before.
-    let all = ["abc", "abcx", "xabc", "cba", "abx"];
-    let in_place = ["abc", "abcx", "abx"];
-    for (room, declared) in [(1000.0, &all[..]), (f32::INFINITY, &all), (10.0, &in_place)] {
-        for (from, to) in [(20, 5), (5, 20)] {
-            for &ids in declared {
-                let mut app = App::new(Body::Static, room, true);
-                rest(&mut app, "abc", from);
-                let fresh = rest(&mut App::new(Body::Static, room, true), ids, to);
-                let seen = rest(&mut app, ids, to);
-                assert!(
-                    (seen - fresh).abs() < 0.1,
-                    "room {room}, {from} to {to}, {ids}: {seen}, a new table {fresh}"
-                );
-            }
+    });
+    let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let passes = out.platform_output.num_completed_passes;
+    (width, passes, delay < Duration::from_secs(1))
+}
+
+/// Draws frames as long as one is due; the width of `a` then.
+fn filled_at_rest(app: &mut App, ids: &str, len: usize) -> f32 {
+    for _ in 0..10 {
+        let (width, _, wakes) = filled(app, ids, len);
+        if !wakes {
+            return width;
         }
     }
+    panic!("no rest: {ids}, {len}")
+}
+
+/// The text of a cell that fills its room gets shorter or longer in the very
+/// frame that declares other columns: its width does not tell, its text does, or
+/// it is measured once where it was or is cut off.
+#[test]
+fn content_that_changes_with_the_declaration() {
+    // The same columns, one more behind and before, two swapped, one for
+    // another.
+    let all = ["abc", "abcx", "xabc", "cba", "abx"].map(|to| ("abc", to));
+    let cut = [("bca", "abc"), ("abc", "bac"), ("ba", "ab")];
+    let mut cases = vec![];
+    for (room, declared) in [
+        (1000.0, &all[..]),
+        (f32::INFINITY, &all),
+        (10.0, &all),
+        (300.0, &cut),
+        (400.0, &cut),
+    ] {
+        cases.extend(declared.iter().map(|&(from, to)| (room, from, to)));
+    }
+    for (room, from, to) in cases {
+        for (old, new) in [(20, 5), (5, 20)] {
+            let mut app = App::new(Body::Static, room, true);
+            filled_at_rest(&mut app, from, old);
+            let fresh = filled_at_rest(&mut App::new(Body::Static, room, true), to, new);
+            let seen = filled_at_rest(&mut app, to, new);
+            assert!(
+                (seen - fresh).abs() < 0.1,
+                "room {room}, {old} to {new}, {from} to {to}: {seen}, a new table {fresh}"
+            );
+        }
+    }
+}
+
+/// Where the cell shows all of its text before and after, nothing is measured;
+/// where it was cut off, once.
+#[test]
+fn the_same_content_in_other_columns() {
+    // The passes of the frames after the new declaration.
+    let passes = |room: f32, from: &str, to: &str| {
+        let mut app = App::new(Body::Static, room, true);
+        filled_at_rest(&mut app, from, 20);
+        let mut frames = vec![];
+        loop {
+            let (_, passes, wakes) = filled(&mut app, to, 20);
+            frames.push(passes);
+            assert!(frames.len() < 10, "no rest: {from} to {to}");
+            if !wakes {
+                return frames;
+            }
+        }
+    };
+    for to in ["acb", "cba", "ab"] {
+        assert_eq!(passes(1000.0, "abc", to), [1], "{to}");
+    }
+    let cut = passes(300.0, "bca", "abc");
+    assert_eq!(
+        cut.iter().filter(|&&passes| passes > 1).count(),
+        1,
+        "{cut:?}"
+    );
+}
+
+/// A cell that was cut off is not measured either where its width tells what it
+/// needs, or where its column does not follow it.
+#[test]
+fn a_cut_cell_that_needs_no_measure() {
+    for exact in [false, true] {
+        let mut app = App::new(Body::Static, 300.0, true);
+        let mut show = |ids: &str| {
+            let out = app.run(vec![], |ui| {
+                ui.set_max_width(300.0);
+                let columns = ids.chars().map(|id| {
+                    let column = if exact {
+                        Column::exact(200.0)
+                    } else {
+                        Column::auto()
+                    };
+                    column.id(id)
+                });
+                Table::new().columns(columns).show(ui, |t| {
+                    t.header(|r| ids.chars().for_each(|_| drop(r.head("m".repeat(20)))));
+                    t.row().show(|r| {
+                        for _ in ids.chars() {
+                            r.cell(|ui| {
+                                let width = if exact { ui.available_width() } else { 10.0 };
+                                ui.add_sized(vec2(width, 20.0), Button::new("m"))
+                            });
+                        }
+                    });
+                });
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            let passes = out.platform_output.num_completed_passes;
+            (passes, delay < Duration::from_secs(1))
+        };
+        for _ in 0..5 {
+            show("bca");
+        }
+        for frame in 0..3 {
+            assert_eq!(show("abc"), (1, false), "exact {exact}, frame {frame}");
+        }
+    }
+}
+
+/// The content changed with a declaration that did not tell it, and the next frame
+/// declares one that would.
+#[test]
+fn content_that_changes_before_the_last_declaration() {
+    let mut app = App::new(Body::Static, 300.0, true);
+    filled_at_rest(&mut app, "bca", 20);
+    filled(&mut app, "abc", 5);
+    filled(&mut app, "abcx", 5);
+    // The frame that finds the columns standing.
+    filled(&mut app, "abcx", 5);
+    let fresh = filled_at_rest(&mut App::new(Body::Static, 300.0, true), "abcx", 5);
+    let seen = filled_at_rest(&mut app, "abcx", 5);
+    assert!((seen - fresh).abs() < 0.1, "{seen}, a new table {fresh}");
+}
+
+/// An app that declares other columns in every frame comes to rest, and the
+/// width is right once the columns stand.
+#[test]
+fn other_columns_in_every_frame_come_to_rest() {
+    let mut app = App::new(Body::Static, 300.0, true);
+    filled_at_rest(&mut app, "bca", 20);
+    let mut wakes = vec![];
+    for step in 0..10 {
+        let ids = ["abc", "bca"][step % 2];
+        let (_, passes, due) = filled(&mut app, ids, 5);
+        assert_eq!(passes, 1, "step {step}");
+        wakes.push(due);
+    }
+    // Each cell asks for a frame the first time that it cannot tell.
+    assert!(wakes[2..].iter().all(|&due| !due), "{wakes:?}");
+    // The frame that finds them standing measures in the next one.
+    filled(&mut app, "bca", 5);
+    let fresh = filled_at_rest(&mut App::new(Body::Static, 300.0, true), "bca", 5);
+    let seen = filled_at_rest(&mut app, "bca", 5);
+    assert!((seen - fresh).abs() < 0.1, "{seen}, a new table {fresh}");
 }
 
 /// A cell over two columns gives its measure to no other cell: where the

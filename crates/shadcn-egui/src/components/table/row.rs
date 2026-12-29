@@ -573,6 +573,7 @@ impl TableRowUi<'_> {
                 self.table.repaint |= content.changed_in(frame);
                 // Out of view there is nothing to look at: it waits.
                 self.table.repaint |= painted.is_some() && content.is_doubtful();
+                self.table.repaint |= content.is_untold();
                 self.unsure |= content.is_pending();
                 let room = slot.inner.width();
                 let moved = (content.width_in(room) - prev.width_in(room)).abs();
@@ -691,6 +692,12 @@ impl TableRowUi<'_> {
             padding,
             inner: Rect::from_min_max(min, max.max(min)),
         })
+    }
+
+    /// Whether the column of the cell at `slot` has an exact width.
+    pub(super) fn is_exact(&self, slot: &Slot) -> bool {
+        let columns = &self.table.order[slot.places.clone()];
+        columns.iter().all(|&c| self.table.columns[c].is_exact())
     }
 
     /// The `Ui` of the cell at `slot`, one line high, for content of

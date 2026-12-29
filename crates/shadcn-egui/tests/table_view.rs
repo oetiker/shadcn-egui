@@ -12,6 +12,7 @@ use shadcn_egui::components::checkbox::Checkbox;
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::label::Label;
 use shadcn_egui::components::popover::Popover;
+use shadcn_egui::components::scroll_area::ScrollArea;
 use shadcn_egui::components::table::{
     Column, RemoteRows, RowWindow, SortState, Table, TableHead, TableRowUi, TableView,
 };
@@ -1348,6 +1349,20 @@ impl Heads {
     }
 }
 
+/// One step of a mouse wheel over `at`.
+fn wheel(at: Pos2, delta: Vec2) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(at),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
 #[test]
 fn sort_click_enter_space() {
     for body in BODIES {
@@ -1511,6 +1526,380 @@ fn filter_opens_and_closes() {
     }
 }
 
+/// A press that hits nothing leaves the focus nowhere: the filter's button gets
+/// it one pass later, also where the press came with Escape.
+#[test]
+fn filter_button_gets_the_focus_back_after_a_press() {
+    use common::{pointer_down, pointer_up, Backend};
+    let ground = egui::pos2(700.0, 700.0);
+    let escape = || common::key(Key::Escape);
+    // The frames of each way to close it; the last one is that of the release.
+    let ways = |at: Pos2| -> Vec<(&str, Vec<Vec<Event>>)> {
+        let [winit, web] = [Backend::Winit, Backend::Web];
+        vec![
+            ("click", vec![pointer_down(at), pointer_up(at)]),
+            ("click in one frame", vec![common::click(at)]),
+            ("tap", vec![winit.touch_down(at), winit.touch_up(at)]),
+            ("tap on the web", vec![web.touch_down(at), web.touch_up(at)]),
+            (
+                "Escape and click",
+                vec![[escape(), common::click(at)].concat()],
+            ),
+            (
+                "Escape and press",
+                vec![
+                    [escape(), pointer_down(at)].concat(),
+                    vec![],
+                    pointer_up(at),
+                ],
+            ),
+            (
+                "Escape under a press",
+                vec![pointer_down(at), escape(), vec![], pointer_up(at)],
+            ),
+        ]
+    };
+    for inside in [false, true] {
+        for on_control in [false, true] {
+            for way in 0..ways(ground).len() {
+                let mut app = Heads::new(Body::Static);
+                app.open_filter();
+                if inside {
+                    app.click(app.response("input").rect.center());
+                    app.idle(2);
+                    assert_eq!(app.focus(), "input");
+                }
+                let at = if on_control {
+                    app.response("before").rect.center()
+                } else {
+                    ground
+                };
+                let (name, frames) = ways(at).swap_remove(way);
+                // egui takes the focus from the pressed control on Escape.
+                let focus = if on_control && name != "Escape under a press" {
+                    "before"
+                } else {
+                    "Filter Status"
+                };
+                for events in frames {
+                    app.run(events);
+                }
+                let out = app.out.as_ref().expect("a frame");
+                let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                assert!(delay.is_zero(), "{name}: another pass is due");
+                if !name.contains("press") {
+                    assert_ne!(app.focus(), "Filter Status", "{name}: one pass later");
+                }
+                app.idle(1);
+                let what = format!("{name}, from inside {inside}, on {focus}");
+                assert_eq!((app.inner, app.focus()), (None, focus.into()), "{what}");
+                app.idle(3);
+                assert_eq!(app.focus(), focus, "{what}, later");
+            }
+        }
+    }
+}
+
+/// A control in the filter closes it: it had the focus and is gone.
+#[test]
+fn a_filter_that_closes_itself_gives_the_focus_back() {
+    let ctx = context();
+    let mut time = 1.0;
+    let mut run = |events: Vec<Event>| {
+        time += 1.0 / 60.0;
+        let (out, _) = frame(&ctx, time, events, |ui| {
+            Table::new().columns([Column::auto()]).show(ui, |t| {
+                t.header(|r| {
+                    TableHead::new("Head").show_filter(r, false, |ui| {
+                        if ui.add(Button::new("Apply")).clicked() {
+                            ui.close();
+                        }
+                    });
+                });
+            });
+        });
+        let at = |name: &str| common::bounds_by_label(&out, name).map(|r| r.center());
+        (at("Filter Head"), at("Apply"), ctx.memory(|m| m.focused()))
+    };
+    run(vec![]);
+    let button = run(vec![]).0.expect("a button");
+    run(common::click(button));
+    let trigger = run(vec![]).2.expect("the button has the focus");
+    let apply = run(vec![]).1.expect("open");
+    run(common::click(apply));
+    let one_later = run(vec![]);
+    assert_eq!((one_later.1, one_later.2), (None, Some(trigger)));
+}
+
+/// The page stays where it is when the filter's button gets the focus back.
+#[test]
+fn focus_back_to_a_filter_does_not_scroll() {
+    for by_click in [false, true] {
+        let ctx = context();
+        let (mut time, mut offset, mut open) = (1.0, 0.0, false);
+        let mut run = |events: Vec<Event>| {
+            time += 1.0 / 60.0;
+            let (out, _) = frame(&ctx, time, events, |ui| {
+                let area = ScrollArea::vertical().max_height(300.0);
+                let shown = area.show(ui, |ui| {
+                    ui.add_space(50.0);
+                    Table::new().columns([Column::auto()]).show(ui, |t| {
+                        t.header(|r| {
+                            let head = TableHead::new("Head").show_filter(r, false, |_| ());
+                            open = head.inner.is_some();
+                        });
+                    });
+                    ui.add_space(1000.0);
+                });
+                offset = shown.state.clamped_offset().y;
+            });
+            let focus = ctx.memory(|m| m.focused());
+            (
+                common::bounds_by_label(&out, "Filter Head"),
+                offset,
+                open,
+                focus,
+            )
+        };
+        run(vec![]);
+        let button = run(vec![]).0.expect("a button").center();
+        run(common::click(button));
+        let mut seen = run(vec![]);
+        let focus = seen.3;
+        assert!(seen.2 && focus.is_some());
+        run(wheel(egui::pos2(600.0, 200.0), vec2(0.0, -200.0)));
+        for _ in 0..30 {
+            seen = run(vec![]);
+        }
+        assert!(seen.2, "still open");
+        let scrolled = seen.1;
+        assert!(scrolled > 150.0, "out of view: {scrolled}");
+        run(if by_click {
+            common::click(egui::pos2(700.0, 700.0))
+        } else {
+            common::key(Key::Escape)
+        });
+        for _ in 0..30 {
+            seen = run(vec![]);
+        }
+        assert_eq!((seen.1, seen.2, seen.3), (scrolled, false, focus));
+    }
+}
+
+/// A screen reader hears whether the filter is active.
+#[test]
+fn an_active_filter_for_screen_readers() {
+    let mut app = Heads::new(Body::Static);
+    for active in [false, true] {
+        app.active = active;
+        app.idle(1);
+        let out = app.out.as_ref().expect("a frame");
+        let update = out.platform_output.accesskit_update.as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        let toggled = |name: &str| {
+            let node = nodes.iter().find(|n| n.1.label() == Some(name));
+            node.expect("a node").1.toggled()
+        };
+        assert_eq!(toggled("Filter Status"), Some(active.into()));
+        assert_eq!(toggled("Filter Amount"), Some(false.into()));
+        assert_eq!(toggled("Amount"), None);
+    }
+}
+
+/// A button that opens a popup does not move down under a press.
+#[test]
+fn a_pressed_filter_button_stays() {
+    let mut app = Heads::new(Body::Static);
+    app.active = true;
+    app.idle(1);
+    let button = app.named("Filter Status");
+    let shown = |app: &Heads| {
+        let fills = common::box_fills(app.out.as_ref().expect("a frame"));
+        let near = |r: &Rect| (r.size() - button.size()).length() < 0.1;
+        let mut fills = fills.into_iter().filter(|f| near(&f.0));
+        fills.next().expect("its fill").0
+    };
+    let still = shown(&app);
+    app.run(common::pointer_down(button.center()));
+    app.idle(20);
+    assert_eq!(shown(&app), still);
+}
+
+/// A finger that goes down on a head scrolls the table and sorts nothing.
+#[test]
+fn a_pan_from_a_head_does_not_sort() {
+    for by in [common::Backend::Winit, common::Backend::Web] {
+        let ctx = context();
+        let (mut time, mut sorts) = (1.0, 0);
+        let mut run = |events: Vec<Event>| {
+            time += 1.0 / 60.0;
+            let mut rect = Rect::NOTHING;
+            frame(&ctx, time, events, |ui| {
+                ui.set_max_width(200.0);
+                let columns = [Column::auto(), Column::exact(600.0)];
+                Table::new().columns(columns).show(ui, |t| {
+                    t.header(|r| {
+                        let head = TableHead::new("Head").sort(SortState::Unsorted).show(r);
+                        sorts += usize::from(head.sort_clicked());
+                        rect = head.response.expect("shown").rect;
+                        r.head("Wide");
+                    });
+                });
+            });
+            (rect.left(), rect.center(), sorts)
+        };
+        let ground = egui::pos2(700.0, 700.0);
+        // egui scrolls by touch from the second one on.
+        run(by.touch_down(ground));
+        run(by.touch_up(ground));
+        let (left, at, _) = run(vec![]);
+        run(by.touch_down(at));
+        for step in 1..=4 {
+            run(by.touch_move(at - vec2(10.0 * step as f32, 0.0)));
+        }
+        run(by.touch_up(at - vec2(40.0, 0.0)));
+        let (now, _, sorts) = run(vec![]);
+        assert!(now < left - 30.0, "{by:?}: {left} to {now}");
+        assert_eq!((sorts, ctx.memory(|m| m.focused())), (0, None), "{by:?}");
+    }
+}
+
+/// Where a style asks for no height of a head, its buttons make the row's.
+#[test]
+fn a_filter_button_holds_the_row() {
+    let ctx = context();
+    let theme = Theme::new(Style::nova(), Palette::light(), Palette::dark(), 10.0);
+    let theme = common::restyled(theme, |s| s.table_head.height = Default::default());
+    theme.apply(&ctx);
+    let mut rows = vec![];
+    for time in [1.0, 1.1, 1.2] {
+        let (out, _) = frame(&ctx, time, vec![], |ui| {
+            Table::new().columns([Column::auto()]).show(ui, |t| {
+                t.header(|r| drop(TableHead::new("Head").show_filter(r, false, |_| ())));
+            });
+        });
+        let button = common::bounds_by_label(&out, "Filter Head").expect("a button");
+        let update = out.platform_output.accesskit_update.as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        let head = nodes.iter().find(|n| n.1.role() == Role::ColumnHeader);
+        let bounds = head.expect("a head").1.bounds().expect("its box");
+        rows.push((bounds, button));
+    }
+    let (cell, button) = rows[2];
+    assert!(cell.y0 as f32 <= button.top() && button.bottom() <= cell.y1 as f32);
+}
+
+/// In an exact column too narrow for its head the text is cut; the buttons stay
+/// in the cell, where the pointer reaches all of them.
+#[test]
+fn a_narrow_head_keeps_its_buttons() {
+    let long = "A long name of a column";
+    for align in [Align::Min, Align::Center, Align::Max] {
+        for (sorts, filters, widths) in [
+            (true, true, [74.0, 90.0, 120.0]),
+            (true, false, [38.0, 60.0, 120.0]),
+            (false, true, [48.0, 60.0, 120.0]),
+        ] {
+            for width in widths {
+                let what = format!("{align:?}, sort {sorts}, filter {filters}, {width}");
+                let ctx = context();
+                let mut time = 1.0;
+                let mut run = |events: Vec<Event>| {
+                    time += 1.0 / 60.0;
+                    let mut head = None;
+                    let (out, _) = frame(&ctx, time, events, |ui| {
+                        let column = || Column::exact(width).align(align);
+                        Table::new().columns([column(), column()]).show(ui, |t| {
+                            t.header(|r| {
+                                head = Some(match (sorts, filters) {
+                                    (true, false) => {
+                                        let shown = TableHead::new(long).sort(SortState::Unsorted);
+                                        (shown.show(r).sort_clicked(), false)
+                                    }
+                                    (sort, _) => {
+                                        let mut shown = TableHead::new(long);
+                                        if sort {
+                                            shown = shown.sort(SortState::Unsorted);
+                                        }
+                                        let shown = shown.show_filter(r, false, |_| ());
+                                        (shown.sort_clicked(), shown.inner.is_some())
+                                    }
+                                });
+                                TableHead::new(long).sort(SortState::Unsorted).show_filter(
+                                    r,
+                                    false,
+                                    |_| (),
+                                );
+                            });
+                        });
+                    });
+                    (out, head.expect("shown"))
+                };
+                run(vec![]);
+                let (out, _) = run(vec![]);
+                let update = out.platform_output.accesskit_update.as_ref();
+                let nodes = &update.expect("nodes").nodes;
+                let bounds = |n: &Node| {
+                    let b = n.bounds().expect("a box");
+                    let min = egui::pos2(b.x0 as f32, b.y0 as f32);
+                    Rect::from_min_max(min, egui::pos2(b.x1 as f32, b.y1 as f32))
+                };
+                let head = nodes.iter().find(|n| n.1.role() == Role::ColumnHeader);
+                let cell = bounds(&head.expect("a head").1);
+                assert!((cell.width() - width).abs() < 0.1, "{what}");
+                // The first of each name is that of the first column.
+                let named = |name: &str| {
+                    let by = |n: &&(NodeId, Node)| {
+                        n.1.label() == Some(name) || n.1.value() == Some(name)
+                    };
+                    let found = nodes.iter().filter(by).map(|n| bounds(&n.1));
+                    let first = found.min_by(|a, b| a.left().total_cmp(&b.left()));
+                    first.unwrap_or_else(|| panic!("no {name:?}: {what}"))
+                };
+                let text = named(long);
+                let texts = common::text_shapes(&out);
+                assert!(texts.iter().all(|t| t.galley.elided), "{what}");
+                let mut hits = vec![];
+                if sorts {
+                    hits.push((text, (true, false)));
+                }
+                if filters {
+                    let button = named(&format!("Filter {long}"));
+                    assert!(!sorts || text.right() <= button.left(), "{what}");
+                    // Nor does the text show under the button.
+                    let texts = out.shapes.iter().filter(|s| match &s.shape {
+                        egui::Shape::Text(t) => t.pos.x < cell.right(),
+                        _ => false,
+                    });
+                    let rights = texts.map(|s| {
+                        s.clip_rect
+                            .right()
+                            .min(s.shape.visual_bounding_rect().right())
+                    });
+                    let right = rights.fold(0.0, f32::max);
+                    assert!(right <= button.left(), "{what}: {right} {button:?}");
+                    hits.push((button, (false, true)));
+                }
+                for (button, expected) in hits {
+                    assert!(
+                        cell.left() <= button.left() && button.right() <= cell.right(),
+                        "{what}: {button:?} in {cell:?}"
+                    );
+                    let inner = button.shrink(1.0);
+                    for at in [inner.left_center(), inner.center(), inner.right_center()] {
+                        run(common::pointer_down(at));
+                        let (_, hit) = run(common::pointer_up(at));
+                        assert_eq!(hit, expected, "{what}: {at:?} on {button:?}");
+                        run(common::key(Key::Escape));
+                        run(vec![]);
+                        run(vec![]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn filter_controls_work() {
     let mut app = Heads::new(Body::Remote);
@@ -1552,16 +1941,7 @@ fn open_filter_stays_over_moving_rows() {
         app.open_filter();
         let at = app.response("input").rect;
         let row = app.response("row 0").rect;
-        app.run(vec![
-            Event::PointerMoved(row.center()),
-            Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -400.0),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
-            },
-        ]);
+        app.run(wheel(row.center(), vec2(0.0, -400.0)));
         app.idle(30);
         assert!(app.drawn.iter().all(|d| d.0 != "row 0"), "it scrolled");
         assert_eq!((app.inner, app.response("input").rect), (Some(7), at));

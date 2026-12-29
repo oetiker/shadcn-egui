@@ -187,6 +187,7 @@ pub struct Button {
     invalid: Option<bool>,
     has_popup: bool,
     align_start: bool,
+    text_width: Option<f32>,
     extra: Option<Recipe>,
 }
 
@@ -202,6 +203,7 @@ impl Button {
             invalid: None,
             has_popup: false,
             align_start: false,
+            text_width: None,
             extra: None,
         }
     }
@@ -251,6 +253,13 @@ impl Button {
     /// and a text wider than the `Ui` ends in an ellipsis. Without icons.
     pub(crate) fn align_start(mut self) -> Self {
         self.align_start = true;
+        self
+    }
+
+    /// `truncate`: a text wider than this ends in an ellipsis. The button gets
+    /// as narrow as that makes it.
+    pub(crate) fn text_width(mut self, width: f32) -> Self {
+        self.text_width = Some(width);
         self
     }
 
@@ -320,7 +329,7 @@ impl Button {
             );
             row.text_width((ui.available_width() - pad_l - pad_r - border * 2.0).max(0.0))
         } else {
-            row
+            row.text_width(self.text_width.unwrap_or(f32::INFINITY))
         };
         let (pad_t, pad_b) = (get(|r| &r.pad_top), get(|r| &r.pad_bottom));
         let row = row

@@ -47,6 +47,9 @@ struct Seen {
     /// What it showed before the app declared other columns, until it was in
     /// view after that.
     before: Option<Before>,
+    /// The content can have changed with that declaration, and neither its
+    /// picture nor its width tells.
+    untold: bool,
 }
 
 /// What a cell showed before the app declared other columns.
@@ -56,18 +59,20 @@ struct Before {
     frame: u64,
     offered: f32,
     painted: Painted,
+    /// An earlier declaration, right before this one, left it untold.
+    untold: bool,
 }
 
 impl Before {
-    /// Whether the cell now `painted` other content in its `offered` width. In
-    /// full view it paints the same text in any width. Where the columns around it
-    /// cut it off at other places, what it paints tells nothing: such a cell is
-    /// looked at again when it is scrolled into view.
-    fn differs(&self, offered: f32, painted: Painted) -> bool {
+    /// Whether what the cell now `painted` in its `offered` width tells if its
+    /// content changed. In full view it paints the same text in any width.
+    /// Where the columns around it cut it off at other places, the two pictures
+    /// show different parts.
+    fn compares(&self, offered: f32, painted: Painted) -> bool {
         let is_whole = |painted: Painted| painted.cut.iter().all(|&cut| near(cut, 0.0));
         let whole = is_whole(self.painted) && is_whole(painted);
         let same_part = near(self.offered, offered) && self.painted.is_cut_as(&painted);
-        self.painted.hash != painted.hash && (whole || same_part)
+        !self.untold && (whole || same_part)
     }
 }
 
@@ -127,11 +132,13 @@ impl Content {
     pub(super) fn redeclared(mut self, frame: u64) -> Self {
         if let Some(seen) = &mut self.seen {
             seen.doubt = false;
+            let untold = std::mem::take(&mut seen.untold);
             if let Some(painted) = seen.painted.take() {
                 seen.before = Some(Before {
                     frame,
                     offered: seen.offered,
                     painted,
+                    untold,
                 });
             }
         }
@@ -141,6 +148,14 @@ impl Content {
     /// Whether the next pass is to look at it again.
     pub(super) fn is_doubtful(&self) -> bool {
         self.seen.is_some_and(|seen| seen.doubt)
+    }
+
+    /// Whether this frame could not tell if the content changed with the declared
+    /// columns: the next one measures it, if the columns stand. No repaint is due where the frame before was one like it, so an
+    /// app that declares other columns in every frame comes to rest.
+    pub(super) fn is_untold(&self) -> bool {
+        self.seen
+            .is_some_and(|seen| seen.untold && seen.before.is_some_and(|before| !before.untold))
     }
 
     /// The content that took `size` in the measuring `room`.
@@ -190,6 +205,7 @@ impl Content {
                 painted,
                 doubt: false,
                 before: None,
+                untold: false,
             }),
             changed: (grows && (fills || notes.capped || too_high)).then_some(frame),
         }
@@ -212,9 +228,17 @@ impl Content {
             let before = seen.before?;
             (before.frame == frame || seen.painted.is_none()).then_some(before)
         });
-        let replaced = redeclared
+        let replaced = redeclared.zip(painted).is_some_and(|(before, painted)| {
+            before.compares(offered, painted) && before.painted.hash != painted.hash
+        });
+        let incomparable = redeclared
             .zip(painted)
-            .is_some_and(|(before, painted)| before.differs(offered, painted));
+            .is_some_and(|(before, painted)| !before.compares(offered, painted));
+        // The columns stand since the frame that could not tell.
+        let settles = self.seen.is_some_and(|seen| {
+            let stands = seen.before.is_none_or(|before| before.frame != frame);
+            seen.untold && stands
+        });
         let before = last
             .and_then(|l| l.painted)
             .filter(|_| redeclared.is_none());
@@ -237,7 +261,8 @@ impl Content {
         let changed = last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes)
             || repainted
             || unseen
-            || replaced;
+            || replaced
+            || settles;
         let fills = notes.fills || (self.fills && near(size.x, offered));
         // Only a measuring pass knows what a widget needs that fills its
         // room or got less than it asked for. Content that ran over before
@@ -256,6 +281,7 @@ impl Content {
                 painted,
                 doubt: doubt && !repainted,
                 before: redeclared,
+                untold: incomparable && grows && hides,
             }),
             changed: self.changed.or((changed && !known).then_some(frame)),
         }
