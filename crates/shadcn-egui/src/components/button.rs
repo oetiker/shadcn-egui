@@ -20,7 +20,7 @@ use crate::style::{
     VariantEnum,
 };
 use crate::Theme;
-use egui::{Response, Sense, Ui, Vec2, Widget};
+use egui::{Rect, Response, Sense, Ui, Vec2, Widget};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -173,6 +173,7 @@ pub struct Button {
     expanded: bool,
     invalid: Option<bool>,
     has_popup: bool,
+    align_start: bool,
     extra: Option<Recipe>,
 }
 
@@ -187,6 +188,7 @@ impl Button {
             expanded: false,
             invalid: None,
             has_popup: false,
+            align_start: false,
             extra: None,
         }
     }
@@ -228,6 +230,14 @@ impl Button {
     /// when pressed.
     pub fn has_popup(mut self, yes: bool) -> Self {
         self.has_popup = yes;
+        self
+    }
+
+    /// `justify-start truncate`: in a box wider than the content, as in a
+    /// justified layout, the content sits at the start instead of the centre,
+    /// and a text wider than the `Ui` ends in an ellipsis. Without icons.
+    pub(crate) fn align_start(mut self) -> Self {
+        self.align_start = true;
         self
     }
 
@@ -310,6 +320,11 @@ impl Widget for Button {
         let row = match icon_only {
             Some(icon) => AtomRow::new(ui, "").icons(Some(icon), None),
             None => AtomRow::new(ui, self.text.as_str()).icons(self.icon, self.icon_end),
+        };
+        let row = if self.align_start {
+            row.text_width((ui.available_width() - pad_l - pad_r - border_w * 2.0).max(0.0))
+        } else {
+            row
         };
         let (pad_t, pad_b) = (get(|r| &r.pad_top), get(|r| &r.pad_bottom));
         let row = row
@@ -401,8 +416,13 @@ impl Widget for Button {
         RecipeBox::resolve(ctx, &t, l, st)
             .transitioned(ctx, id, l, st)
             .paint(&painter, rect);
+        let content = if self.align_start {
+            Rect::from_min_size(rect.min, Vec2::new(row.size().x, rect.height()))
+        } else {
+            rect
+        };
         // A state's `underline` (the link variant on hover) lays out again.
-        row.paint(ui, &painter, rect, &TextLook::resolve(ui, l, st), fg);
+        row.paint(ui, &painter, content, &TextLook::resolve(ui, l, st), fg);
         resp
     }
 }

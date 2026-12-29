@@ -11,7 +11,7 @@
 //! The same example runs in the browser: `scripts/build-web-gallery.sh`
 //! builds it, and the page takes `?preset=<code>&mode=dark`; it always
 //! draws with WebGPU or WebGL. `#remote-table` at the end of the address
-//! opens the page "Remote table" (`remote.rs`).
+//! scrolls to the section "Remote table" (`remote.rs`).
 
 #[cfg(not(target_arch = "wasm32"))]
 mod cpu;
@@ -19,81 +19,49 @@ mod cpu;
 mod raster;
 mod remote;
 
-use remote::RemotePage;
-use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
-use shadcn_egui::reference::{gallery_ui, GalleryState};
-use shadcn_egui::{Preset, Theme};
+use remote::RemoteTable;
+use shadcn_egui::reference::{gallery_ui_with, GallerySection, GalleryState};
+use shadcn_egui::Preset;
 
-/// The last part of the browser's address that opens the page "Remote table".
+/// The last part of the browser's address that shows the section "Remote
+/// table".
 #[cfg(any(test, target_arch = "wasm32"))]
 const REMOTE_TABLE: &str = "#remote-table";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Page {
-    Components,
-    RemoteTable,
-}
-
-/// The gallery's pages, and the bar that switches between them. Both renderers
-/// show it.
+/// The gallery with the section "Remote table" below the components. Both
+/// renderers show it.
 struct Gallery {
     components: GalleryState,
-    remote: RemotePage,
-    page: Page,
+    remote: RemoteTable,
+    /// The next pass scrolls to the section "Remote table".
+    show_remote: bool,
 }
 
 impl Gallery {
     fn new(components: GalleryState) -> Self {
         Self {
             components,
-            remote: RemotePage::new(),
-            page: Page::Components,
+            remote: RemoteTable::new(),
+            show_remote: false,
         }
     }
 
-    /// Opens the page that the last part of the browser's address, from its `#`
-    /// on, names.
+    /// Shows the section that the last part of the browser's address, from its
+    /// `#` on, names.
     #[cfg(any(test, target_arch = "wasm32"))]
     fn open(&mut self, hash: &str) {
-        self.page = match hash {
-            REMOTE_TABLE => Page::RemoteTable,
-            _ => Page::Components,
-        };
+        self.show_remote = hash == REMOTE_TABLE;
     }
 
     fn show(&mut self, ui: &mut egui::Ui) {
-        let (text, other) = match self.page {
-            Page::Components => ("Remote table", Page::RemoteTable),
-            Page::RemoteTable => ("Components", Page::Components),
-        };
-        let background = Theme::current(ui.ctx()).palette().background;
-        let switch = egui::Panel::top("gallery_pages")
-            .frame(
-                egui::Frame::new()
-                    .fill(background)
-                    .inner_margin(egui::Margin::symmetric(32, 8)),
-            )
-            .show(ui, |ui| {
-                let button = Button::new(text)
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm);
-                ui.add(button).clicked()
-            });
-        match self.page {
-            Page::Components => gallery_ui(ui, &mut self.components),
-            Page::RemoteTable => self.remote.show(ui),
-        }
-        if switch.inner {
-            self.page = other;
-            // So that a reload, a bookmark and the browser's way back know the
-            // page. On the desktop this would open a browser.
-            #[cfg(any(test, target_arch = "wasm32"))]
-            ui.ctx().open_url(egui::OpenUrl::same_tab(match other {
-                Page::Components => "#",
-                Page::RemoteTable => REMOTE_TABLE,
-            }));
-            ui.ctx().request_repaint();
-        }
+        let show_remote = std::mem::take(&mut self.show_remote);
+        let remote = GallerySection::new(
+            "Remote table",
+            "A table over 1'000'000 records of a slow server, simulated in the app.",
+            |ui| self.remote.show(ui),
+        );
+        let remote = remote.scroll_here(show_remote);
+        gallery_ui_with(ui, &mut self.components, [remote]);
     }
 }
 
@@ -109,7 +77,7 @@ struct GalleryApp {
 
 impl GalleryApp {
     /// The app for `state`, its preset and mode applied before the first
-    /// pass, so the first frame is in the preset's fonts. `gallery_ui`
+    /// pass, so the first frame is in the preset's fonts. `gallery_ui_with`
     /// applies them again in its first pass, which then changes nothing.
     fn new(ctx: &egui::Context, state: GalleryState) -> Self {
         state.preset.apply(ctx);
@@ -126,7 +94,7 @@ impl GalleryApp {
 }
 
 impl eframe::App for GalleryApp {
-    // gallery_ui applies the preset itself, only when a picker changed it.
+    // The gallery applies the preset itself, only when a picker changed it.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(seconds) = frame.info().cpu_usage.filter(|_| self.stats) {
             // eframe's own measure: pass, tessellation and the wgpu
@@ -521,49 +489,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_button_and_the_address_switch_the_page() {
-        use egui_kittest::kittest::Queryable as _;
-        let gallery = Gallery::new(GalleryState::default());
-        let mut themed = false;
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1280.0, 900.0))
-            .build_ui_state(
-                move |ui, gallery: &mut Gallery| {
-                    if !std::mem::replace(&mut themed, true) {
-                        Preset::default().apply(ui.ctx());
-                    }
-                    gallery.show(ui);
-                },
-                gallery,
-            );
-        assert!(h.query_by_label("Preset code").is_some());
-        for (button, page, address) in [
-            ("Remote table", Page::RemoteTable, "#remote-table"),
-            ("Components", Page::Components, "#"),
-        ] {
-            h.get_by_label(button).click();
-            // The browser's address follows the button.
-            let mut commands = Vec::new();
-            for _ in 0..3 {
-                h.step();
-                commands.extend(h.output().platform_output.commands.clone());
-            }
-            let there = egui::OpenUrl::same_tab(address);
-            assert_eq!(commands, [egui::OutputCommand::OpenUrl(there)]);
-            h.state_mut().open(address);
-            assert_eq!(h.state().page, page);
-            let components = h.query_by_label("Preset code").is_some();
-            assert_eq!(components, page == Page::Components);
-        }
-        assert!(h.query_by_label("Preset code").is_some());
-
-        h.state_mut().open("#remote-table");
-        assert_eq!(h.state().page, Page::RemoteTable);
-        h.state_mut().open("");
-        assert_eq!(h.state().page, Page::Components);
-    }
 
     #[test]
     fn nothing_given_is_the_default_preset_in_light_mode() {

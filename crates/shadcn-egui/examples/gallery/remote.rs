@@ -1,6 +1,7 @@
-//! The gallery's "Remote table" page: a table over 1'000'000 records of a
+//! The gallery's section "Remote table": a table over 1'000'000 records of a
 //! server, which this file simulates. It has no thread and no clock of its own,
 //! as it also runs in the browser: the time comes from egui.
+//! While the section is scrolled out of view, all of it stands still.
 
 use shadcn_egui::components::badge::{Badge, BadgeVariant};
 use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
@@ -11,14 +12,14 @@ use shadcn_egui::components::table::{
     Table,
 };
 use shadcn_egui::icons::lucide;
-use shadcn_egui::{layout, Theme};
+use shadcn_egui::layout;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
 const RECORDS: u64 = 1_000_000;
 /// Milliseconds.
 const LATENCY: RangeInclusive<f32> = 50.0..=2000.0;
-/// The space between the page's parts (`gap-4`).
+/// The space between the section's parts (`gap-4`).
 const GAP: f32 = 16.0;
 /// The space between badges (`gap-2`).
 const BADGE_GAP: f32 = 8.0;
@@ -26,8 +27,8 @@ const BADGE_GAP: f32 = 8.0;
 const CONTROL_GAP: f32 = 32.0;
 /// The width of a control (`w-56`).
 const CONTROL_WIDTH: f32 = 224.0;
-/// The space around the page, as around the components.
-const MARGIN: i8 = 32;
+/// The height of the table (`h-96`).
+const TABLE_HEIGHT: f32 = 384.0;
 
 /// A record's contents.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,7 +68,7 @@ struct Server {
     /// New payments per second.
     inserts: f64,
     /// The time of the last insert, or since when there are none. `None` until
-    /// the page is first shown.
+    /// the section is first in view.
     inserted: Option<f64>,
     list: Option<ListId>,
     requests: u64,
@@ -101,6 +102,13 @@ impl Server {
         } else if new >= 1.0 {
             self.inserted = Some(since + new / self.inserts);
             self.insert(now, new as u64);
+        }
+    }
+
+    /// No payments come for this long.
+    fn pause(&mut self, seconds: f64) {
+        if let Some(inserted) = &mut self.inserted {
+            *inserted += seconds;
         }
     }
 
@@ -182,10 +190,12 @@ impl Server {
     }
 }
 
-/// The page: the store of the table, the server and the controls for it.
-pub struct RemotePage {
+/// The section: the store of the table, the server and the controls for it.
+pub struct RemoteTable {
     rows: RemoteRows<Payment, u64>,
     server: Server,
+    /// The time of the last pass, and whether the section was in view in it.
+    last: (f64, bool),
     /// Milliseconds.
     latency: f32,
     /// Percent of the requests.
@@ -194,7 +204,7 @@ pub struct RemotePage {
     inserts: f32,
 }
 
-impl RemotePage {
+impl RemoteTable {
     pub fn new() -> Self {
         let server = Server::new();
         Self {
@@ -203,22 +213,38 @@ impl RemotePage {
             failures: (server.failures * 100.0) as f32,
             inserts: server.inserts as f32,
             server,
+            last: (0.0, false),
         }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|i| i.time);
+        let (last, in_view) = self.last;
+        if !in_view {
+            self.server.pause(now - last);
+        }
         self.receive(now);
-        let background = Theme::current(ui.ctx()).palette().background;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(background).inner_margin(MARGIN))
-            .show(ui, |ui| {
-                layout::vstack(ui, GAP, |ui| {
-                    self.controls(ui);
-                    self.state(ui);
+        let place = layout::vstack(ui, GAP, |ui| {
+            self.controls(ui);
+            self.state(ui);
+            let size = egui::vec2(ui.available_width(), TABLE_HEIGHT);
+            // Out of view the store would still wake the app, to ask again
+            // for rows that do not come.
+            if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+                ui.scope(|ui| {
+                    ui.set_min_height(TABLE_HEIGHT);
                     self.table(ui);
                 });
-            });
+            } else {
+                ui.allocate_space(size);
+            }
+            ui.min_rect()
+        });
+        let in_view = ui.is_rect_visible(place);
+        self.last = (now, in_view);
+        if !in_view {
+            return;
+        }
         for request in self.rows.take_requests() {
             self.server.ask(now, &request);
         }
@@ -288,6 +314,8 @@ impl RemotePage {
 
     fn table(&mut self, ui: &mut egui::Ui) {
         Table::new()
+            .id_salt("remote")
+            .height(TABLE_HEIGHT)
             .columns([
                 Column::auto(),
                 Column::auto(),
@@ -339,48 +367,83 @@ fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Gallery, GalleryState};
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::Harness;
     use shadcn_egui::components::table::RequestKind;
 
-    type Page = Harness<'static, RemotePage>;
+    type Section = Harness<'static, RemoteTable>;
 
-    /// The page at 60 frames per second. No rows come before the test says so.
-    fn page() -> Page {
-        page_of(egui::vec2(1000.0, 700.0))
+    /// The section alone at 60 frames per second. No rows come before the test
+    /// says so.
+    fn section() -> Section {
+        let mut section = RemoteTable::new();
+        section.inserts = 0.0;
+        harness(1.0 / 60.0, egui::vec2(1000.0, 700.0), section, |ui, s| {
+            s.show(ui)
+        })
     }
 
-    fn page_of(size: egui::Vec2) -> Page {
-        let mut page = RemotePage::new();
-        page.inserts = 0.0;
+    /// The whole gallery. No rows come before the test says so.
+    fn gallery(step: f32, size: egui::Vec2) -> Harness<'static, Gallery> {
+        let mut gallery = Gallery::new(GalleryState::default());
+        gallery.remote.inserts = 0.0;
+        harness(step, size, gallery, |ui, g| g.show(ui))
+    }
+
+    fn harness<S: 'static>(
+        step: f32,
+        size: egui::Vec2,
+        state: S,
+        show: fn(&mut egui::Ui, &mut S),
+    ) -> Harness<'static, S> {
         let mut themed = false;
         Harness::builder()
             .with_size(size)
-            .with_step_dt(1.0 / 60.0)
+            .with_step_dt(step)
             .build_ui_state(
-                move |ui, page: &mut RemotePage| {
+                move |ui, state: &mut S| {
                     if !std::mem::replace(&mut themed, true) {
                         shadcn_egui::Preset::default().apply(ui.ctx());
                     }
-                    page.show(ui);
+                    show(ui, state);
                 },
-                page,
+                state,
             )
     }
 
-    fn frames(h: &mut Page, seconds: f32) {
+    /// Turns the wheel over the table by this many points.
+    fn wheel(h: &mut Harness<'_, Gallery>, at: egui::Pos2, down: f32) {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -down),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(30);
+    }
+
+    /// Whether some of the section is in the window.
+    fn in_view(h: &Harness<'_, Gallery>) -> bool {
+        let button = h.get_by_label("Show new rows").rect();
+        h.ctx.content_rect().contains_rect(button)
+    }
+
+    fn frames(h: &mut Section, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
             h.step();
         }
     }
 
-    fn text_top(h: &Page, text: &str) -> Option<f32> {
+    fn text_top<S>(h: &Harness<'_, S>, text: &str) -> Option<f32> {
         let node = h.query_all_by_label(text).next()?;
         Some(node.rect().top())
     }
 
-    fn delay(h: &Page) -> Duration {
+    fn delay<S>(h: &Harness<'_, S>) -> Duration {
         h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
     }
 
@@ -440,32 +503,114 @@ mod tests {
     }
 
     #[test]
-    fn every_control_is_in_the_window() {
-        for width in [800.0, 480.0, 360.0] {
-            let mut h = page_of(egui::vec2(width, 640.0));
-            h.state_mut().failures = 100.0;
-            h.state_mut().rows.reset();
-            frames(&mut h, 2.0);
-            assert!(text_top(&h, "503 Service Unavailable").is_some());
-            let sliders = h.query_all_by_role(Role::Slider).count();
-            assert_eq!(sliders, 3);
-            let margin = f32::from(MARGIN);
-            let inside = h.ctx.content_rect().shrink(margin - 0.5);
-            let buttons = h.query_all_by_label("Show new rows");
-            let parts = h.query_all_by_role(Role::Slider).chain(buttons);
-            let badges = h.query_all_by_label_contains(": ");
-            for part in parts.chain(badges) {
-                let (rect, name) = (part.rect(), part.accesskit_node().label());
-                assert!(inside.contains_rect(rect), "{width}: {name:?} at {rect:?}");
+    fn every_control_can_be_reached() {
+        for width in [1280.0, 800.0, 480.0, 360.0] {
+            let mut h = gallery(1.0 / 60.0, egui::vec2(width, 900.0));
+            h.state_mut().remote.failures = 100.0;
+            h.state_mut().open("#remote-table");
+            h.run_steps(60);
+            let why = h.get_by_label("503 Service Unavailable").rect();
+            let sliders = h.query_all_by_role(Role::Slider);
+            let names = ["Latency", "Failed requests", "New rows per second"];
+            let sliders = sliders.filter(|s| {
+                let name = s.accesskit_node().label().unwrap_or_default();
+                names.contains(&name.as_str())
+            });
+            let mut parts: Vec<_> = sliders.map(|s| s.rect()).collect();
+            assert_eq!(parts.len(), 3, "{width}");
+            parts.push(why);
+            for text in ["Show new rows", "Rows: …", "Requests: 1", "New above: 0"] {
+                parts.push(h.get_by_label(text).rect());
+            }
+            let window = h.ctx.content_rect().shrink2(egui::vec2(32.0, 0.0));
+            for rect in parts {
+                assert!(window.contains_rect(rect), "{width}: {rect:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_address_scrolls_to_the_section() {
+        let mut h = gallery(1.0 / 60.0, egui::vec2(1280.0, 900.0));
+        h.run_steps(10);
+        assert!(!in_view(&h));
+        h.state_mut().open("#remote-table");
+        h.run_steps(10);
+        assert!(in_view(&h));
+        // Another address leaves the page where it is, and the first one shows
+        // the section again.
+        wheel(&mut h, egui::pos2(300.0, 600.0), -5000.0);
+        wheel(&mut h, egui::pos2(300.0, 600.0), -5000.0);
+        h.state_mut().open("");
+        h.run_steps(10);
+        assert!(!in_view(&h));
+        h.state_mut().open("#remote-table");
+        h.run_steps(10);
+        assert!(in_view(&h));
+    }
+
+    /// Out of view no payments come, no requests go out, and nothing wakes the
+    /// app; back in view the payments go on at their rate.
+    #[test]
+    fn out_of_view_it_stands_still() {
+        for failures in [0.0, 100.0] {
+            let mut h = gallery(0.1, egui::vec2(1280.0, 900.0));
+            (h.state_mut().remote.inserts, h.state_mut().remote.failures) = (10.0, failures);
+            let state = |h: &Harness<'_, Gallery>| {
+                let server = &h.state().remote.server;
+                (server.count, server.requests)
+            };
+            h.run_steps(50);
+            assert_eq!(state(&h), (RECORDS, 0));
+            assert_eq!(delay(&h), Duration::MAX);
+
+            h.state_mut().open("#remote-table");
+            h.run_steps(25);
+            let (count, requests) = state(&h);
+            assert!((RECORDS + 20..=RECORDS + 25).contains(&count), "{count}");
+            assert!(requests > 0);
+            assert!(delay(&h) < Duration::from_secs(1));
+
+            for _ in 0..3 {
+                wheel(&mut h, egui::pos2(40.0, 600.0), 1.0);
+                wheel(&mut h, egui::pos2(1250.0, 600.0), -5000.0);
+            }
+            assert!(!in_view(&h));
+            let left = state(&h);
+            h.run_steps(100);
+            assert_eq!(state(&h), left);
+            assert_eq!(delay(&h), Duration::MAX, "{failures}");
+
+            h.state_mut().open("#remote-table");
+            h.run_steps(12);
+            let new = state(&h).0 - left.0;
+            assert!((8..=12).contains(&new), "{new} in 1.2 s");
+        }
+    }
+
+    /// The wheel scrolls the table, and at its end the page.
+    #[test]
+    fn the_wheel_goes_on_from_the_table_to_the_page() {
+        let mut h = gallery(1.0 / 60.0, egui::vec2(1280.0, 900.0));
+        h.state_mut().open("#remote-table");
+        h.run_steps(60);
+        let row = h.get_by_label("PAY-0999998").rect();
+        let page = h.get_by_label("Show new rows").rect();
+        wheel(&mut h, row.center(), 40.0);
+        assert_eq!(h.get_by_label("Show new rows").rect(), page);
+        assert!(text_top(&h, "PAY-0999998") < Some(row.top() - 30.0));
+        wheel(&mut h, row.center(), -40.0);
+        assert_eq!(text_top(&h, "PAY-0999998"), Some(row.top()));
+        assert_eq!(h.get_by_label("Show new rows").rect(), page);
+        wheel(&mut h, row.center(), -40.0);
+        assert!(h.get_by_label("Show new rows").rect().top() > page.top() + 30.0);
     }
 
     #[test]
     fn inserts_keep_their_rate_after_a_long_pause() {
         let mut server = Server::new();
         server.inserts = 4.0;
-        // The page was opened late: none for the time before.
+        // The section was shown late: none for the time before.
         server.insert_due(600.0);
         assert_eq!(server.count, RECORDS);
 
@@ -486,7 +631,7 @@ mod tests {
 
     #[test]
     fn it_wakes_for_an_answer_and_is_still_after_it() {
-        let mut h = page();
+        let mut h = section();
         h.state_mut().latency = 2000.0;
         frames(&mut h, 4.0);
         assert!(text_top(&h, "PAY-1000000").is_some());
@@ -501,7 +646,7 @@ mod tests {
 
     #[test]
     fn rows_that_come_above_do_not_move_the_view() {
-        let mut h = page();
+        let mut h = section();
         frames(&mut h, 1.0);
         h.state_mut().rows.scroll_to_index(500_000);
         frames(&mut h, 1.0);
@@ -529,7 +674,7 @@ mod tests {
 
     #[test]
     fn a_failure_is_shown_until_rows_come() {
-        let mut h = page();
+        let mut h = section();
         h.state_mut().failures = 100.0;
         h.state_mut().rows.reset();
         frames(&mut h, 1.0);

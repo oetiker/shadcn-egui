@@ -502,10 +502,10 @@ One branch and one pull request, in four steps that each pass the gates:
 
 1. Generator, static Table, theme values for `egui_extras`.
 2. The `ScrollArea` hook of 3.3; `rows`, `rows_by_key`.
-3. `RemoteRows`, `remote_rows`, a gallery page with a simulated slow server (latency,
+3. `RemoteRows`, `remote_rows`, a gallery section with a simulated slow server (latency,
    failures, live inserts, 1'000'000 rows; no network), a build-ui recipe for a
    remote table, the component map, CHANGES.
-4. Section 3.4: heads, view, columns menu, icons, the gallery page with a server
+4. Section 3.4: heads, view, columns menu, icons, the gallery section with a server
    that sorts and filters.
 
 Tests:

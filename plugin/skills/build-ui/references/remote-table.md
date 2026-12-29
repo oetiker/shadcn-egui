@@ -17,8 +17,8 @@ In each frame, in this order:
 
 For rows that are all in memory use `TableUi::rows` or `rows_by_key`; the table
 draws only those in view. `cargo run --example gallery --features
-fonts-all,icons-all`, page "Remote table", plays a slow server with failures and
-live inserts.
+fonts-all,icons-all`, section "Remote table", plays a slow server with failures
+and live inserts.
 
 ## An `offset`/`limit` endpoint
 

@@ -2,10 +2,10 @@
 
 mod common;
 
-use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::{AriaCurrent, Role};
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
-use shadcn_egui::reference::{gallery_ui, GalleryState};
+use shadcn_egui::reference::{gallery_ui, gallery_ui_with, GallerySection, GalleryState};
 use shadcn_egui::{Preset, Theme};
 
 /// Tall enough that nothing needs scrolling.
@@ -176,5 +176,306 @@ fn the_gallery_applied_before_the_first_pass_is_in_its_fonts_in_its_first_frame(
     for frames in [early, late] {
         let passes: Vec<usize> = frames[1..].iter().map(|f| f.0).collect();
         assert_eq!(passes, [1, 1]);
+    }
+}
+
+// The sidebar and the sections.
+
+/// As the example's window.
+const WINDOW: egui::Vec2 = egui::vec2(1280.0, 900.0);
+
+type Page = Harness<'static, GalleryState>;
+
+/// The rect of the title on a section's card.
+fn card<S>(h: &Harness<'_, S>, title: &str) -> egui::Rect {
+    h.get_by_role_and_label(Role::Label, title).rect()
+}
+
+/// Where the preset bar ends, but for its padding.
+fn bar_bottom<S>(h: &Harness<'_, S>) -> f32 {
+    let selects = h.query_all_by_role(Role::ComboBox);
+    let last = selects.filter(|s| s.accesskit_node().label().as_deref() == Some("Menu accent"));
+    last.map(|s| s.rect().bottom()).fold(0.0, f32::max)
+}
+
+fn is_marked<S>(h: &Harness<'_, S>, title: &str) -> bool {
+    let entry = h.get_by_role_and_label(Role::Button, title);
+    entry.accesskit_node().aria_current() == Some(AriaCurrent::True)
+}
+
+/// The names of the entries, in their order: the buttons left of the page.
+fn entries(h: &Page) -> Vec<String> {
+    let page = card(h, "Component gallery").left();
+    let top = card(h, "Actions").top();
+    let entries = h.query_all_by_role(Role::Button);
+    entries
+        .filter(|b| b.rect().right() < page && b.rect().top() > top)
+        .map(|b| b.accesskit_node().label().unwrap_or_default())
+        .collect()
+}
+
+fn wheel<S>(h: &mut Harness<'_, S>, at: egui::Pos2, down: f32) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -down),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+}
+
+/// Every component module of the crate is named by an entry, and every entry
+/// has its card.
+#[test]
+fn every_component_has_an_entry() {
+    let h = stateful(GalleryState::default());
+    let entries = entries(&h);
+    let modules = include_str!("../src/components/mod.rs");
+    // On every card, or no component to look at.
+    let elsewhere = ["card", "icon_atom", "motion", "shared", "text"];
+    for module in modules.lines().filter_map(|l| l.strip_prefix("pub mod ")) {
+        let module = module.trim_end_matches(';');
+        let name = module.replace('_', " ");
+        let named = entries.iter().any(|e| e.to_lowercase().contains(&name));
+        assert!(
+            named || elsewhere.contains(&module),
+            "{module} in {entries:?}"
+        );
+    }
+    for entry in &entries {
+        assert!(card(&h, entry).width() > 0.0, "{entry}");
+    }
+}
+
+/// The sidebar goes down the left column of the page, then down the right one.
+#[test]
+fn the_page_runs_in_the_order_of_the_sidebar() {
+    let h = stateful(GalleryState::default());
+    let places: Vec<egui::Pos2> = entries(&h).iter().map(|e| card(&h, e).min).collect();
+    assert!(places.len() > 10, "{places:?}");
+    for pair in places.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(a.x < b.x || (a.x == b.x && a.y < b.y), "{a:?} {b:?}");
+    }
+}
+
+/// A click brings the card to the top of the view, or as near as the page's
+/// end allows, and marks its entry alone.
+#[test]
+fn a_click_on_an_entry_shows_its_section() {
+    let mut h = harness(GalleryState::default(), WINDOW);
+    let all = entries(&h);
+    let (mut at_top, mut lower) = (Vec::new(), Vec::new());
+    for title in &all {
+        // The focus brings an entry below the edge of the sidebar into view.
+        h.get_by_role_and_label(Role::Button, title).focus();
+        h.run();
+        h.get_by_role_and_label(Role::Button, title).click();
+        h.run();
+        let place = card(&h, title);
+        assert!(
+            h.ctx.content_rect().contains_rect(place),
+            "{title} {place:?}"
+        );
+        for entry in &all {
+            assert_eq!(is_marked(&h, entry), entry == title, "{entry} for {title}");
+        }
+        let before = place.top();
+        wheel(&mut h, egui::pos2(1240.0, 800.0), 60.0);
+        if card(&h, title).top() < before {
+            at_top.push((title.clone(), before));
+        } else {
+            lower.push(title.clone());
+        }
+    }
+    // The first, some in the middle, and some of the right column.
+    for title in ["Button", "Alert", "Avatar", "Scroll Area"] {
+        assert!(at_top.iter().any(|(t, _)| t == title), "{title}: {lower:?}");
+    }
+    let top = at_top[0].1;
+    assert!(
+        at_top.iter().all(|(_, y)| (y - top).abs() <= 1.0),
+        "{at_top:?}"
+    );
+    let below = top - bar_bottom(&h);
+    assert!((0.0..100.0).contains(&below), "{below}");
+}
+
+#[test]
+fn enter_and_space_on_an_entry_show_its_section() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut h = harness(GalleryState::default(), WINDOW);
+        let before = card(&h, "Alert").top();
+        h.get_by_role_and_label(Role::Button, "Alert").focus();
+        h.run();
+        h.key_press(key);
+        h.run();
+        let after = card(&h, "Alert").top();
+        assert!(is_marked(&h, "Alert"), "{key:?}");
+        assert_eq!(common::focused_label(&h).as_deref(), Some("Alert"));
+        // It is the first of its column, below the page's title.
+        assert!(after < before - 40.0, "{key:?}: {before} {after}");
+    }
+}
+
+/// Tab goes from the bar into the sidebar and from there into the page, and
+/// back; an entry below the edge of a low window comes into view.
+#[test]
+fn tab_goes_through_the_sidebar_into_the_page() {
+    let mut h = harness(GalleryState::default(), egui::vec2(1280.0, 500.0));
+    let all = entries(&h);
+    h.get_by_role_and_label(Role::Button, &all[0]).focus();
+    h.run();
+    for entry in &all[1..] {
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(common::focused_label(&h).as_ref(), Some(entry));
+        let place = h.get_by_role_and_label(Role::Button, entry).rect();
+        assert!(
+            h.ctx.content_rect().contains_rect(place),
+            "{entry} {place:?}"
+        );
+    }
+    h.key_press(egui::Key::Tab);
+    h.run();
+    // The page's scroll area is itself a stop only without controls in it.
+    assert_eq!(common::focused_label(&h).as_deref(), Some("Default"));
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run();
+    assert_eq!(common::focused_label(&h).as_ref(), all.last());
+}
+
+/// A long name is cut where a style's font is wide, and its entry stays in the
+/// sidebar.
+#[test]
+fn every_entry_fits_in_the_sidebar() {
+    for &style in shadcn_egui::StyleName::ALL {
+        let preset = Preset::default().style(style);
+        #[cfg(feature = "font-jetbrains-mono")]
+        let preset = preset.font(shadcn_egui::preset::FontName::JetbrainsMono);
+        let h = harness(GalleryState::new(preset, egui::Theme::Light), WINDOW);
+        let page = card(&h, "Component gallery").left() - 32.0;
+        for entry in entries(&h) {
+            let place = h.get_by_role_and_label(Role::Button, &entry).rect();
+            assert!(place.right() < page - 8.0, "{style:?} {entry}: {place:?}");
+        }
+    }
+}
+
+#[test]
+fn a_narrow_window_has_no_sidebar_and_all_sections() {
+    let all = entries(&harness(GalleryState::default(), WINDOW));
+    // The harness leaves 8 points free on each side.
+    for (width, shown) in [(784.0, true), (783.0, false), (360.0, false)] {
+        let mut h = harness(GalleryState::default(), egui::vec2(width, 700.0));
+        assert_eq!(h.query_by_label("Actions").is_some(), shown, "{width}");
+        if shown {
+            continue;
+        }
+        let last = |h: &Page| all.iter().map(|t| card(h, t).top()).fold(0.0, f32::max);
+        assert!(last(&h) > 700.0);
+        for _ in 0..20 {
+            wheel(&mut h, egui::pos2(width - 10.0, 690.0), 1000.0);
+        }
+        assert!(last(&h) < 700.0, "{width}: {}", last(&h));
+    }
+}
+
+#[test]
+fn the_mark_goes_when_the_user_scrolls_away() {
+    let mut h = harness(GalleryState::default(), WINDOW);
+    h.get_by_role_and_label(Role::Button, "Alert").click();
+    h.run();
+    // The sidebar's own scrolling and a new look are no scrolling of the page.
+    wheel(&mut h, egui::pos2(60.0, 800.0), 60.0);
+    h.state_mut().mode = egui::Theme::Dark;
+    h.run();
+    assert!(is_marked(&h, "Alert"));
+    wheel(&mut h, egui::pos2(1240.0, 800.0), 60.0);
+    assert!(!is_marked(&h, "Alert"));
+}
+
+/// The page glides to the section, and the wheel takes over at any time.
+#[test]
+fn the_page_glides_unless_the_wheel_stops_it() {
+    let glide = |stop: bool| {
+        let mut h = Harness::builder()
+            .with_size(WINDOW)
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(page, GalleryState::default());
+        // The harness switches all motion off.
+        h.ctx.all_styles_mut(|s| {
+            s.animation_time = egui::Style::default().animation_time;
+            s.scroll_animation = egui::style::ScrollAnimation::default();
+        });
+        h.run_steps(60);
+        h.get_by_role_and_label(Role::Button, "Textarea").click();
+        let mut tops = vec![card(&h, "Textarea").top()];
+        for step in 0..60 {
+            if stop && step == 6 {
+                h.event(egui::Event::PointerMoved(egui::pos2(1240.0, 800.0)));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 100.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.step();
+            tops.push(card(&h, "Textarea").top());
+        }
+        (tops, is_marked(&h, "Textarea"))
+    };
+    let (tops, marked) = glide(false);
+    let mut places = tops.clone();
+    places.dedup();
+    assert!(places.len() > 5, "{places:?}");
+    assert!(places.windows(2).all(|p| p[1] < p[0]), "{places:?}");
+    assert!(marked);
+    let (stopped, marked) = glide(true);
+    assert!(stopped.last() > tops.last(), "{stopped:?}");
+    assert!(!marked);
+}
+
+/// An app's section is the last card, over both columns, and the last entry;
+/// `scroll_here` shows it.
+#[test]
+fn an_added_section_is_the_last_one() {
+    for width in [1280.0, 800.0, 360.0] {
+        let state = (GalleryState::default(), false);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(width, 900.0))
+            .build_ui_state(
+                |ui, (state, show): &mut (GalleryState, bool)| {
+                    let mine = GallerySection::new("Mine", "Of the app.", |ui| {
+                        ui.add(egui::Label::new("content"));
+                        let (_, r) = ui.allocate_space(egui::vec2(ui.available_width(), 700.0));
+                        ui.interact(r, egui::Id::unique("mine"), egui::Sense::click())
+                            .widget_info(|| egui::WidgetInfo::labeled(Role::Image, true, "room"));
+                    });
+                    let mine = mine.scroll_here(std::mem::take(show));
+                    gallery_ui_with(ui, state, [mine]);
+                },
+                state,
+            );
+        h.ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        h.run();
+        let mine = card(&h, "Mine");
+        assert!(mine.top() > 900.0, "{width}: {mine:?}");
+        assert!(mine.top() > card(&h, "Table").top());
+        assert!(mine.top() > card(&h, "Item").top());
+        h.state_mut().1 = true;
+        h.run();
+        let below = card(&h, "Mine").top() - bar_bottom(&h);
+        assert!((0.0..100.0).contains(&below), "{width}: {below}");
+        let room = h.get_by_role_and_label(Role::Image, "room").rect();
+        assert!(room.right() <= width - 32.0, "{width}: {room:?}");
+        assert!(room.left() < card(&h, "Table").left(), "{width}: {room:?}");
+        if width > 768.0 {
+            assert!(is_marked(&h, "Mine"));
+        }
     }
 }

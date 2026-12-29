@@ -260,7 +260,7 @@ fn on_grid(seed: u64, i: usize, j: usize) -> bool {
 /// `damage_equals_full_redraw_on_the_gallery_long`.
 #[test]
 fn damage_equals_full_redraw_on_the_gallery() {
-    gallery_damage_check(640.0, 480.0, 24);
+    gallery_damage_check(800.0, 480.0, 24);
 }
 
 /// The same check at 900x700 points and 160 frames per set-up, about 15 s
@@ -275,9 +275,12 @@ fn damage_equals_full_redraw_on_the_gallery_long() {
 fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
     for (ppp, dark) in [(1.0f32, false), (1.5, true), (2.0, false)] {
         let ctx = egui::Context::default();
-        let (mut state, _) = crate::initial_state(None, Some(if dark { "dark" } else { "light" }));
+        let (state, _) = crate::initial_state(None, Some(if dark { "dark" } else { "light" }));
         state.preset.apply(&ctx);
         ctx.set_theme(state.mode);
+        let mut gallery = crate::Gallery::new(state);
+        // One of the three on the remote table, which scrolls in the page.
+        gallery.open(if dark { "#remote-table" } else { "" });
         let (w, h) = ((wp * ppp) as usize, (hp * ppp) as usize);
         let mut canvas = Canvas::new(w, h);
         let mut inc = Rasterizer::default();
@@ -324,7 +327,7 @@ fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
                 ..Default::default()
             };
             ctx.set_pixels_per_point(ppp);
-            let mut out = ctx.run_ui(raw, |ui| shadcn_egui::reference::gallery_ui(ui, &mut state));
+            let mut out = ctx.run_ui(raw, |ui| gallery.show(ui));
             let ppp_out = out.pixels_per_point;
             let prims = ctx.tessellate(out.shapes, ppp_out);
             inc.set_textures(&out.textures_delta);

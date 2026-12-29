@@ -305,11 +305,11 @@ Decisions: a placeholder is one `skeleton` bar per visible column, as high as th
 
 ### Task 11: Remote demo and recipe
 
-**Files:** Modify `examples/gallery/main.rs` (a "Remote table" page; a button at the top of the gallery switches between the components and it, and `#remote-table` in the browser's address opens it), `plugin/skills/build-ui/references/component-map.md`; create `plugin/skills/build-ui/references/remote-table.md` and link it from `plugin/skills/build-ui/SKILL.md`; modify `src/lib.rs` (`skill_docs`).
+**Files:** Modify `examples/gallery/main.rs` (a "Remote table" section below the components; its entry in the sidebar and `#remote-table` in the browser's address scroll to it), `plugin/skills/build-ui/references/component-map.md`; create `plugin/skills/build-ui/references/remote-table.md` and link it from `plugin/skills/build-ui/SKILL.md`; modify `src/lib.rs` (`skill_docs`).
 
-Decisions: the page simulates a server in the app, without threads (it also runs in the browser): latency 50 to 2000 ms, failure rate, live inserts per second, 1'000'000 rows, all set by controls; it shows the number of requests and `new_above`. The recipe shows an `offset`/`limit` endpoint and a server with list handles, both with a stub transport, and names the limits (repaint from the network thread, index anchors and 100 rows, a restart opens at the top).
+Decisions: the section simulates a server in the app, without threads (it also runs in the browser): latency 50 to 2000 ms, failure rate, live inserts per second, 1'000'000 rows, all set by controls; it shows the number of requests and `new_above`. The recipe shows an `offset`/`limit` endpoint and a server with list handles, both with a stub transport, and names the limits (repaint from the network thread, index anchors and 100 rows, a restart opens at the top).
 
-- [ ] **Step 1:** Write page and recipe; `cargo test --doc -p shadcn-egui --jobs 4` compiles the recipe; the wasm clippy gate of `CLAUDE.md` passes.
+- [ ] **Step 1:** Write section and recipe; `cargo test --doc -p shadcn-egui --jobs 4` compiles the recipe; the wasm clippy gate of `CLAUDE.md` passes.
 - [ ] **Step 2:** Play fling, slow wheel and thumb drag at 50, 300 and 2000 ms through a test driver in `tests/table_remote.rs` and print requests and the time until rows show, for limits of 1, 2 and 4 screens per second and 80, 150 and 250 ms. Report the table; the controller picks the numbers of rule 3; design, constants and the tests of Task 8 change together.
 - [ ] **Step 3:** Commit `docs: remote table demo and recipe`.
 
@@ -378,7 +378,7 @@ Decisions: the sort button is `ButtonVariant::Ghost`, its text in line with a pl
 Decisions: one row per column in screen order: a checkbox (hideable columns), the name, up and down icon buttons (movable columns; disabled at the ends and next to a fixed column). The popover stays open over a change, and the focus stays on the pressed button's column. The last visible column cannot be hidden. A head is dragged once egui counts the press as a drag and no longer as a click, so one gesture never moves and sorts; the line shows at the nearest gap between movable columns, in the primary role at the hairline's double width; Escape ends the drag without a change; near the sideways edge the table scrolls.
 
 - [ ] **Step 1:** Tests: `menu_hides_and_shows`, `menu_moves_by_keyboard`, `last_column_stays`, `drag_moves_the_column`, `short_drag_sorts_long_drag_does_not`, `escape_cancels`, `fixed_column_is_no_target`, `drag_scrolls_sideways`.
-- [ ] **Step 2:** They fail; implement; `TEST table_view` passes. Snapshots `table_columns_menu`, `table_drag`. The gallery's remote page gets sort, filter and columns menu; its server sorts and filters.
+- [ ] **Step 2:** They fail; implement; `TEST table_view` passes. Snapshots `table_columns_menu`, `table_drag`. The gallery's remote section gets sort, filter and columns menu; its server sorts and filters.
 - [ ] **Step 3:** Commit `feat: columns menu and movable heads`.
 
 ## Finish
