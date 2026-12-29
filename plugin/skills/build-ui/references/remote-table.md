@@ -311,8 +311,8 @@ store reads rows again every 250 ms at most.
 ## Limits
 
 - The table takes the height that its `Ui` has left. In a vertical scroll area
-  that is what the view leaves below the content above the table, which can be
-  nothing: give the table its height there, with `Table::height`.
+  that is what the view leaves below the content above the table, and one row
+  at least: give the table its height there, with `Table::height`.
 - All rows have one height, that of a line of text. Rows with widgets need
   `Table::row_height`: what is higher is cut off.
 - Without `anchor_by_key` the view keeps its row while about 100 rows at most come

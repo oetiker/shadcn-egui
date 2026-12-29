@@ -172,9 +172,11 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
 - The closure returns any `R`, so it may end in `row.show(..)`.
 - The table takes the height the `Ui` has, or `Table::height`: that of the whole table,
   with header, footer and caption. The body gets what they leave, and shrinks to its rows
-  when they fit. In a `Ui` without a finite height (inside a vertical scroll
-  area) `Table::height` is required: a `debug_assert!` says so, and a release build
-  takes the window's height.
+  when they fit. egui gives the content of a vertical scroll area the height of the
+  view, so there the table takes what the content above it leaves of the view: pass
+  `Table::height`. Without it the body there has room for one row at least, so that a
+  table is never silently empty. A `Ui` of infinite height requires `Table::height`: a
+  `debug_assert!` says so, and a release build takes the window's height.
 - Header and footer stay in place while the rows scroll **(call: upstream
   scrolls them away; in a long table that hides the column names)**. They
   share only the sideways scroll with the rows.
@@ -352,7 +354,9 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
    `page_size` rows beyond the screen. At most one request is under way, so slow
    scrolling costs one request per some 75 rows.
 3. **Fast scrolling.** It asks nothing while the user has moved the view by more than
-   0.6 screens within the last 150 ms, that is, faster than four screens per second. So it
+   0.6 screens within the last 150 ms, that is, faster than four screens per second. A
+   movement counts with the share of its time in these 150 ms, so the limit is the same
+   at every frame rate; the first one after a rest counts in full. So it
    asks 150 ms after a fast movement at the latest, and the peaks of a wheel's notches
    do not count as fast. Measured with 10, 20 and 40 rows at 50 and 300 ms latency: rows
    stay blank only under a wheel that really goes faster than that (six screens per

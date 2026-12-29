@@ -245,19 +245,19 @@ fn rule3_quiet_while_fast_then_150_ms() {
         d.step(0.0);
         assert!(d.now < stopped + 1.0);
     }
+    // Until 0.6 screens at most lie in the window, of the 50 per second.
     let after = d.server.log[before].0 - stopped;
-    assert!((0.149..0.17).contains(&after), "{after}");
+    assert!((0.138..0.155).contains(&after), "{after}");
     // The store says itself when that is.
     let mut d = at(100_000, 0);
     d.scroll(50.0, 1.0);
     let wake = d.wake.expect("a wake") - d.now;
-    assert!((wake - 0.15).abs() < 1e-6, "{wake}");
-    // Sooner when the way of the last 150 ms is soon short enough again: nine
-    // frames of 0.073 screens are too much, eight are not.
+    assert!((wake - (0.15 - 0.6 / 50.0)).abs() < 1e-6, "{wake}");
+    // Sooner when the way of the last 150 ms is soon short enough again.
     let mut d = at(100_000, 0);
     d.scroll(4.4, 20.0);
     let wake = d.wake.expect("a wake") - d.now;
-    assert!((wake - server::FRAME).abs() < 1e-6, "{wake}");
+    assert!((wake - (0.15 - 0.6 / 4.4)).abs() < 1e-6, "{wake}");
 
     let mut d = at(100_000, 0);
     let before = d.requests();
@@ -265,6 +265,28 @@ fn rule3_quiet_while_fast_then_150_ms() {
     assert!(d.requests() > before + 10, "below four screens per second");
     d.rest();
     d.check_drawn();
+}
+
+#[test]
+fn rule3_the_limit_is_the_same_at_every_frame_rate() {
+    for rate in [2, 10, 15, 30, 60, 240] {
+        let dt = 1.0 / f64::from(rate);
+        let scroll = |speed: f64| {
+            let mut d = at(100_000, 0);
+            let before = d.requests();
+            for _ in 0..rate * 15 {
+                d.now += dt;
+                d.show(speed * f64::from(d.screen) * dt);
+            }
+            let asked = d.requests() - before;
+            d.rest();
+            d.check_drawn();
+            asked
+        };
+        assert_eq!(scroll(4.4), 0, "above the limit, {rate} frames per second");
+        let asked = scroll(3.6);
+        assert!(asked > 5, "{asked} below it, {rate} frames per second");
+    }
 }
 
 #[test]

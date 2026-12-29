@@ -70,6 +70,8 @@ pub(crate) struct Shown {
 pub(super) struct Window {
     /// The height for the table without its container's padding.
     pub(super) room: f32,
+    /// The rows get the height of one at least.
+    pub(super) least_row: bool,
     /// The top of the table.
     pub(super) top: f32,
     /// The table's right edge in view, whatever its sideways scroll.
@@ -321,8 +323,9 @@ pub(crate) fn show_body(
     };
     let min = egui::pos2(ui.max_rect().left(), ui.cursor().top());
     let above = min.y - table.window.top;
-    let room = (room - above - table.prev.body.below).max(0.0);
     let height = table.looks.windowed_row(ui, table.window.row_height);
+    let least = if table.window.least_row { height } else { 0.0 };
+    let room = (room - above - table.prev.body.below).max(least);
     let fill = (room / height).ceil().max(1.0) as u64; // behaviour-ok: at least a row
     let count = body.count.unwrap_or(fill);
     let endless = body.count.is_none();

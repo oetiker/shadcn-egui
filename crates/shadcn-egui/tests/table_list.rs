@@ -645,6 +645,52 @@ fn height_setter() {
     assert!(seen.footer.bottom() < 300.0 - 30.0);
 }
 
+/// In a scroll area the table has the height that the view leaves below the
+/// content above it, and a row where it leaves nothing.
+#[test]
+fn in_a_scroll_area_a_table_shows_at_least_a_row() {
+    // The rows' height in a view of 400 points, and the table's.
+    let shown = |above: f32, height: Option<f32>| {
+        let ctx = App::new(1).ctx;
+        let (mut rows, mut table) = (0, 0.0);
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 400.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                rows = 0;
+                let shown = egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(above);
+                    let table = Table::new().columns([Column::auto()]);
+                    let table = match height {
+                        Some(height) => table.height(height),
+                        None => table,
+                    };
+                    table.show(ui, |t| {
+                        t.header(|r| drop(r.head("A")));
+                        t.rows(1000, |row, _| {
+                            rows += 1;
+                            row.show(|r| drop(r.text("A")));
+                        });
+                    })
+                });
+                table = shown.inner.response.rect.height();
+            })
+            .drop_without_applying_deltas();
+        }
+        (rows, table)
+    };
+    let (rows, table) = shown(100.0, None);
+    assert!(rows > 5 && (table - 300.0).abs() < 10.0, "{rows} {table}");
+    for above in [390.0, 400.0, 2000.0] {
+        let (rows, table) = shown(above, None);
+        assert!(rows >= 1 && (60.0..90.0).contains(&table), "{rows} {table}");
+    }
+    let (rows, table) = shown(2000.0, Some(200.0));
+    assert!(rows >= 4 && (table - 200.0).abs() < 1.0, "{rows} {table}");
+}
+
 #[test]
 fn row_height_is_whole_pixels() {
     let mut app = App::new(M);

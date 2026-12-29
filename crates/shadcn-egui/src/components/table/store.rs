@@ -634,9 +634,8 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         let place = shown.first as f64 + f64::from(shown.offset);
         let from = self.sample.map_or(place, |last| last.place);
         let screens = (place - from).abs() / f64::from(shown.screen_rows).max(1.0); // behaviour-ok: at least a row
-        if shown.user_input {
-            self.recent.add(now, screens);
-        }
+        self.recent
+            .pass(now, if shown.user_input { screens } else { 0.0 });
         let before = self.sample.filter(|last| last.at < now);
         self.sample = Some(Sample { at: now, place });
         // The table keeps its view in a list that became shorter. That comes
