@@ -173,8 +173,9 @@ impl<'a> Table<'a> {
     /// An app that declares other columns than in the frame before gives them
     /// a [`Column::id`] each: a column then keeps its width wherever it is
     /// declared, and only a new one is measured. Columns without an id are all
-    /// measured again after any change of the declaration, also of an
-    /// [exact](Column::exact) width.
+    /// measured again when their number changes, or one gets another alignment or
+    /// its width in another way. Another number in [`Column::exact`] measures
+    /// nothing, so it can follow the window's width.
     #[inline]
     pub fn columns(mut self, columns: impl IntoIterator<Item = impl Into<Column>>) -> Self {
         self.columns = columns.into_iter().map(Into::into).collect();
@@ -308,7 +309,9 @@ impl<'a> Table<'a> {
         let old = ui.data(|d| d.get_temp::<Memory>(id));
         let body = old.as_ref().map(|old| old.body.clone());
         let held = row::pointer_held(ui.ctx());
-        let declared = old.as_ref().is_some_and(|old| *old.columns == *columns);
+        let declared = old
+            .as_ref()
+            .is_some_and(|old| Column::same(&columns, &old.columns));
         let prev = old
             .filter(|old| old.body.holds(ui.ctx()))
             .and_then(|old| match declared {
@@ -329,7 +332,7 @@ impl<'a> Table<'a> {
             prev.columns.clone()
         };
         // Columns that stand in for new ones until the pointer is released.
-        let waits = *names != *columns;
+        let waits = !Column::same(&columns, &names);
 
         let st = looks.state(ui, State::NONE);
         let container = [looks.container()];

@@ -155,6 +155,17 @@ impl Column {
         self.checkbox
     }
 
+    /// Whether two declarations name the same columns: as many, with the same
+    /// ids, of the same kinds and aligned alike. The number of an exact width is
+    /// no measure: it can follow the window's width in each frame.
+    pub(super) fn same(new: &[Self], old: &[Self]) -> bool {
+        let kind = |column: &Self| std::mem::discriminant(&column.width);
+        let same = |(a, b): (&Self, &Self)| {
+            a.id == b.id && a.checkbox == b.checkbox && a.align == b.align && kind(a) == kind(b)
+        };
+        new.len() == old.len() && new.iter().zip(old).all(same)
+    }
+
     /// Whether it is the column `old` was, and what that one measured holds
     /// for it. The cells of an exact column do not tell what they need.
     pub(super) fn measures_as(&self, old: &Self) -> bool {

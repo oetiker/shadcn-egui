@@ -46,8 +46,8 @@ pub(super) struct Memory {
 impl Memory {
     /// The measures for a table that now declares `columns`: those of a column
     /// with an id go where it goes. Without an id nobody knows which column it
-    /// was, so any change makes it a new one. While the pointer is `held`,
-    /// when nothing is measured, it stands for the old one at its index, and
+    /// was, so it is a new one. While the pointer is `held`, when nothing is
+    /// measured, it stands for the old one at its index, and
     /// `columns` of the result still names that one. `None` where all columns
     /// are new.
     pub(super) fn redeclared(mut self, columns: &[Column], held: bool, frame: u64) -> Option<Self> {

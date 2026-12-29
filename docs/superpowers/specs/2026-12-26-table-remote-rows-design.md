@@ -260,7 +260,9 @@ ui.add(TableColumnsMenu::new("Columns", &columns, &mut self.view));
   does not have yet.
 - Column widths are kept by column id, so a column keeps its width when it moves
   or comes back, also when the app declares its columns in another order, adds one
-  or drops one. Columns without ids are measured anew when the declaration differs. `.view` needs an id on every column (`debug_assert!`).
+  or drops one. Columns without ids are measured anew when the declaration differs:
+  in the number of columns, their ids, their kind (auto, exact, remainder, checkbox) or
+  their alignment, not in the number of an exact width. `.view` needs an id on every column (`debug_assert!`).
 - Tab follows the order on the screen, not the declared order. egui's own Tab
   order is the order of the calls, so before a row draws its cells it names its
   focusable widgets of the previous pass to egui in screen order (proven in a

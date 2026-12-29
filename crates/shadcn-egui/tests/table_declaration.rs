@@ -398,3 +398,52 @@ fn a_span_keeps_its_measure_to_itself() {
         assert_eq!(show(&mut app, ids, false), fresh, "{ids:?}");
     }
 }
+
+/// An exact width that follows the window's: no other declaration, so nothing
+/// is measured, and the other columns keep their widths.
+#[test]
+fn an_exact_width_that_changes_in_every_frame() {
+    // The widths of the cells, the passes, and the texts that were painted.
+    let show = |app: &mut App, width: f32| {
+        let (body, ids) = (app.body, app.ids);
+        let mut cells = [0.0; 3];
+        let out = app.run(vec![], |ui| {
+            let columns = [Column::exact(width), Column::auto(), Column::remainder()];
+            let columns = columns.into_iter().zip(["a", "b", "c"]);
+            let columns = columns.map(|(c, id)| if ids { c.id(id) } else { c });
+            let mut row = |r: &mut TableRowUi<'_>| {
+                for (id, cell) in ['a', 'e', 'c'].into_iter().zip(&mut cells) {
+                    let button = Button::new(text(id)).size(ButtonSize::Xs);
+                    let shown = r.cell(|ui| ui.add(button));
+                    *cell = shown.expect("shown").response.rect.width();
+                }
+            };
+            let table = Table::new().columns(columns).height(400.0).row_height(48.0);
+            table.show(ui, |t| match body {
+                Body::Static => drop(t.row().show(&mut row)),
+                Body::Windowed => t.rows(1000, |r, _| r.show(&mut row)),
+            });
+        });
+        let texts = common::text_shapes(&out);
+        let painted = ['a', 'e', 'c'].map(|id| texts.iter().any(|t| t.galley.text() == text(id)));
+        (cells, out.platform_output.num_completed_passes, painted)
+    };
+    for body in [Body::Static, Body::Windowed] {
+        for ids in [false, true] {
+            let mut app = App::new(body, 1000.0, ids);
+            for _ in 0..5 {
+                show(&mut app, 300.0);
+            }
+            let auto = show(&mut app, 300.0).0[1];
+            for step in 1..=20 {
+                let width = 300.0 + 3.0 * step as f32;
+                let what = format!("{body:?}, ids {ids}, step {step}");
+                let (cells, passes, painted) = show(&mut app, width);
+                assert_eq!(passes, 1, "{what}");
+                assert_eq!(painted, [true; 3], "{what}");
+                assert!((cells[0] - width).abs() < 0.1, "{what}: {cells:?}");
+                assert!((cells[1] - auto).abs() < 0.1, "{what}: {cells:?} {auto}");
+            }
+        }
+    }
+}
