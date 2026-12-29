@@ -12,6 +12,10 @@ use egui::Vec2;
 /// egui rounds each edge to 1/32 point.
 const EDGE: f32 = 0.05; // behaviour-ok: float tolerance, not a design token
 
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= EDGE
+}
+
 /// What a cell in view painted.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Painted {
@@ -20,6 +24,12 @@ pub(super) struct Painted {
     /// The points of the cell cut off on the left and on the right: a
     /// sideways scroll brings text in and out.
     pub(super) cut: [f32; 2],
+}
+
+impl Painted {
+    fn is_cut_as(&self, other: &Self) -> bool {
+        (0..2).all(|side| near(self.cut[side], other.cut[side]))
+    }
 }
 
 /// What a shown pass saw of the content. Another view at the same offered
@@ -34,10 +44,31 @@ struct Seen {
     /// It painted something else while it was cut off at other places: the
     /// scroll did that, or a change of the content.
     doubt: bool,
-    /// The frame in which the app declared other columns, until the cell was in
-    /// view after it: it can be cut off at other places, so what it painted
-    /// before is not compared.
-    redeclared: Option<u64>,
+    /// What it showed before the app declared other columns, until it was in
+    /// view after that.
+    before: Option<Before>,
+}
+
+/// What a cell showed before the app declared other columns.
+#[derive(Clone, Copy, Debug)]
+struct Before {
+    /// The frame of the new declaration.
+    frame: u64,
+    offered: f32,
+    painted: Painted,
+}
+
+impl Before {
+    /// Whether the cell now `painted` other content in its `offered` width. In
+    /// full view it paints the same text in any width. Where the columns around it
+    /// cut it off at other places, what it paints tells nothing: such a cell is
+    /// looked at again when it is scrolled into view.
+    fn differs(&self, offered: f32, painted: Painted) -> bool {
+        let is_whole = |painted: Painted| painted.cut.iter().all(|&cut| near(cut, 0.0));
+        let whole = is_whole(self.painted) && is_whole(painted);
+        let same_part = near(self.offered, offered) && self.painted.is_cut_as(&painted);
+        self.painted.hash != painted.hash && (whole || same_part)
+    }
 }
 
 /// What a cell's widgets measured.
@@ -96,8 +127,12 @@ impl Content {
     pub(super) fn redeclared(mut self, frame: u64) -> Self {
         if let Some(seen) = &mut self.seen {
             seen.doubt = false;
-            if seen.painted.take().is_some() {
-                seen.redeclared = Some(frame);
+            if let Some(painted) = seen.painted.take() {
+                seen.before = Some(Before {
+                    frame,
+                    offered: seen.offered,
+                    painted,
+                });
             }
         }
         self
@@ -154,7 +189,7 @@ impl Content {
                 notes,
                 painted,
                 doubt: false,
-                redeclared: None,
+                before: None,
             }),
             changed: (grows && (fills || notes.capped || too_high)).then_some(frame),
         }
@@ -171,13 +206,15 @@ impl Content {
         grows: bool,
         frame: u64,
     ) -> Self {
-        let near = |a: f32, b: f32| (a - b).abs() <= EDGE;
         let last = self.seen.filter(|seen| near(seen.offered, offered));
         // The widths can still change in the passes of that frame.
         let redeclared = self.seen.and_then(|seen| {
-            let at = seen.redeclared?;
-            (at == frame || seen.painted.is_none()).then_some(at)
+            let before = seen.before?;
+            (before.frame == frame || seen.painted.is_none()).then_some(before)
         });
+        let replaced = redeclared
+            .zip(painted)
+            .is_some_and(|(before, painted)| before.differs(offered, painted));
         let before = last
             .and_then(|l| l.painted)
             .filter(|_| redeclared.is_none());
@@ -189,8 +226,7 @@ impl Content {
             && (notes.fills || notes.capped);
         let both = before.zip(painted);
         let other = both.is_some_and(|(old, new)| old.hash != new.hash);
-        let stands =
-            both.is_some_and(|(old, new)| (0..2).all(|side| near(old.cut[side], new.cut[side])));
+        let stands = both.is_some_and(|(old, new)| old.is_cut_as(&new));
         // A sideways scroll brings text in and out, so a change of the
         // content in the same pass does not show. Where its width does not
         // tell it either, it is measured when the scroll stands.
@@ -198,8 +234,10 @@ impl Content {
         let doubt = self.is_doubtful() || (grows && hides && other && !stands);
         let repainted = stands && (other || doubt);
         let painted = painted.or(before);
-        let changed =
-            last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes) || repainted || unseen;
+        let changed = last.is_some_and(|l| !near(l.width, size.x) || l.notes != notes)
+            || repainted
+            || unseen
+            || replaced;
         let fills = notes.fills || (self.fills && near(size.x, offered));
         // Only a measuring pass knows what a widget needs that fills its
         // room or got less than it asked for. Content that ran over before
@@ -217,7 +255,7 @@ impl Content {
                 notes,
                 painted,
                 doubt: doubt && !repainted,
-                redeclared,
+                before: redeclared,
             }),
             changed: self.changed.or((changed && !known).then_some(frame)),
         }

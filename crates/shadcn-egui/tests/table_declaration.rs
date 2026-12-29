@@ -353,6 +353,60 @@ fn a_column_changes_its_kind() {
     }
 }
 
+/// The text of a cell that fills its room gets shorter or longer in the very
+/// frame that declares other columns: its width does not tell, its text does.
+#[test]
+fn content_that_changes_with_the_declaration() {
+    let show = |app: &mut App, ids: &str, len: usize| {
+        let mut width = 0.0;
+        let room = app.room;
+        app.run(vec![], |ui| {
+            ui.set_max_width(room);
+            let columns = ids.chars().map(|id| Column::auto().id(id));
+            Table::new().columns(columns).show(ui, |t| {
+                t.row().show(|r| {
+                    for id in ids.chars() {
+                        let label = "m".repeat(if id == 'a' { len } else { 4 });
+                        let cell = r.cell(|ui| {
+                            let size = vec2(ui.available_width(), 20.0);
+                            ui.add_sized(size, Button::new(label))
+                        });
+                        if id == 'a' {
+                            width = cell.expect("shown").response.rect.width();
+                        }
+                    }
+                });
+            });
+        });
+        width
+    };
+    let rest = |app: &mut App, ids: &str, len: usize| {
+        for _ in 0..5 {
+            show(app, ids, len);
+        }
+        show(app, ids, len)
+    };
+    // The same columns, one more behind and before, two swapped, one for
+    // another. In a room of 10 points the cell is cut off: it tells of a change
+    // where it is cut off as before.
+    let all = ["abc", "abcx", "xabc", "cba", "abx"];
+    let in_place = ["abc", "abcx", "abx"];
+    for (room, declared) in [(1000.0, &all[..]), (f32::INFINITY, &all), (10.0, &in_place)] {
+        for (from, to) in [(20, 5), (5, 20)] {
+            for &ids in declared {
+                let mut app = App::new(Body::Static, room, true);
+                rest(&mut app, "abc", from);
+                let fresh = rest(&mut App::new(Body::Static, room, true), ids, to);
+                let seen = rest(&mut app, ids, to);
+                assert!(
+                    (seen - fresh).abs() < 0.1,
+                    "room {room}, {from} to {to}, {ids}: {seen}, a new table {fresh}"
+                );
+            }
+        }
+    }
+}
+
 /// A cell over two columns gives its measure to no other cell: where the
 /// columns moved apart, and where a row draws a cell of one in its place.
 #[test]
