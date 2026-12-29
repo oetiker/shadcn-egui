@@ -322,6 +322,10 @@ impl Widget for Button {
             None => AtomRow::new(ui, self.text.as_str()).icons(self.icon, self.icon_end),
         };
         let row = if self.align_start {
+            debug_assert!(
+                self.icon.is_none() && self.icon_end.is_none(),
+                "`align_start` cuts the text without room for an icon"
+            );
             row.text_width((ui.available_width() - pad_l - pad_r - border_w * 2.0).max(0.0))
         } else {
             row
@@ -435,6 +439,17 @@ mod tests {
     fn layers(s: &Style, v: ButtonVariant, z: ButtonSize) -> Vec<&Recipe> {
         let (l, n) = Button::layers(s, v.layer(s), z.layer(s), None);
         l[..n].to_vec()
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic = "`align_start` cuts the text without room for an icon"]
+    fn align_start_refuses_an_icon() {
+        egui::__run_test_ui(|ui| {
+            crate::Preset::default().apply(ui.ctx());
+            let button = Button::new("Close").icon(crate::icons::lucide::X);
+            let _ = ui.add(button.align_start());
+        });
     }
 
     #[test]

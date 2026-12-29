@@ -19,7 +19,7 @@ use crate::components::kbd::{kbd, Kbd, KbdGroup};
 use crate::components::label::label;
 use crate::components::popover::{popover_header, Popover};
 use crate::components::progress::Progress;
-use crate::components::scroll_area::ScrollArea;
+use crate::components::scroll_area::{self, ScrollArea};
 use crate::components::select::Select;
 use crate::components::separator::{separator, Separator};
 use crate::components::slider::Slider;
@@ -273,39 +273,120 @@ pub struct GalleryState {
     progress: f32,
     /// The section last chosen, until the user scrolls away from it.
     chosen: Option<Chosen>,
+    /// The height of the preset bar on top of the window, and for what.
+    bar: Option<(BarLook, f32)>,
+}
+
+/// What the height of the preset bar on top follows from.
+#[derive(Clone, Copy, PartialEq)]
+struct BarLook {
+    parts_per_row: usize,
+    preset: Preset,
+    /// Of a line of text: a new font arrives a pass late.
+    line: f32,
 }
 
 /// The section last chosen in the sidebar, or with
-/// [`GallerySection::scroll_here`].
+/// [`GallerySection::scroll_here`]. The page glides to it, until it is there
+/// or the user scrolls.
 struct Chosen {
     title: String,
-    /// The page does not go there any more: it has arrived.
-    arrived: bool,
-    /// The page's scroll offset at the end of the last pass; `None` in the
-    /// pass of the choice.
-    offset: Option<f32>,
+    /// The sidebar has shown the entry since the choice.
+    entry_shown: bool,
+    /// The page's scroll area; `None` in the pass of the choice.
+    page: Option<egui::Id>,
+    /// While the page glides: the input times of the start and the end, and
+    /// the offset it goes to in this pass.
+    glide: Option<((f64, f64), f32)>,
+    /// Once the page is there: how far below the top of the view the card
+    /// begins, and the size of the view.
+    arrived: Option<(f32, egui::Vec2)>,
 }
+
+/// How near the page comes to a place: it rounds its own to pixels.
+const NEAR: f32 = 1.0;
 
 impl Chosen {
     fn new(title: &str) -> Self {
         Self {
             title: title.to_owned(),
-            arrived: false,
-            offset: None,
+            entry_shown: false,
+            page: None,
+            glide: None,
+            arrived: None,
         }
     }
 
-    /// Takes the page's scroll offset after a pass, and the one that shows the
-    /// section. `false` once the user has scrolled away: only that leads away
-    /// from the section.
-    fn follow(&mut self, offset: f32, wanted: f32) -> bool {
-        /// The page rounds its place to pixels.
-        const NEAR: f32 = 1.0;
-        let left = |offset: f32| (offset - wanted).abs();
-        let before = self.offset.replace(offset).unwrap_or(offset);
-        self.arrived |= left(offset) < NEAR;
-        before == offset || left(offset) <= left(before)
+    /// The offset the page goes to in this pass, on its way from `shown` to
+    /// `wanted`. egui's own animation goes on when the user scrolls something
+    /// in the page, and nothing but another target ends it; so this is its
+    /// formula, step by step.
+    fn step(&mut self, ui: &egui::Ui, shown: f32, wanted: f32) -> f32 {
+        let animation = scroll_animation(ui);
+        let (now, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
+        let (span, at) = self.glide.get_or_insert_with(|| {
+            let duration = (wanted - shown).abs() / animation.points_per_second;
+            let duration = duration.clamp(animation.duration.min, animation.duration.max);
+            ((now, now + f64::from(duration)), shown)
+        });
+        *at = if now >= span.1 {
+            wanted
+        } else {
+            let ease = egui::emath::ease_in_ease_out;
+            let share = egui::emath::interpolation_factor(*span, now, dt, ease);
+            egui::lerp(*at..=wanted, share)
+        };
+        *at
     }
+
+    /// Takes where the card and the page are after a pass. `false` once the
+    /// card is no longer where the page brought it: the user scrolled, or the
+    /// window or the preset changed.
+    fn follow(&mut self, page: egui::Id, card: f32, left: f32, view: egui::Vec2) -> bool {
+        self.page = Some(page);
+        if let Some((place, size)) = self.arrived {
+            return (place - card).abs() < NEAR && size == view;
+        }
+        if left.abs() < NEAR {
+            self.arrived = Some((card, view));
+        }
+        true
+    }
+}
+
+/// egui's scroll animation, which does not know reduced motion, or none.
+fn scroll_animation(ui: &egui::Ui) -> egui::style::ScrollAnimation {
+    if ui.style().animation_time > 0.0 {
+        ui.style().scroll_animation
+    } else {
+        egui::style::ScrollAnimation::none()
+    }
+}
+
+/// Whether the user scrolls the page, or something in it, in this pass.
+fn user_scrolls(ui: &egui::Ui, page: egui::Id, view: egui::Rect) -> bool {
+    use egui::{Event, Key, TouchPhase};
+    // Space and Enter press the button that has the focus.
+    const KEYS: [Key; 6] = [
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Home,
+        Key::End,
+    ];
+    let ctx = ui.ctx();
+    let over = ui.rect_contains_pointer(view);
+    let typing = ctx.text_edit_focused();
+    let scrolls = |event: &Event| match event {
+        Event::MouseWheel { delta, .. } => over && *delta != egui::Vec2::ZERO,
+        Event::Touch { phase, pos, .. } => {
+            matches!(phase, TouchPhase::Start | TouchPhase::Move) && view.contains(*pos)
+        }
+        Event::Key { key, pressed, .. } => *pressed && !typing && KEYS.contains(key),
+        _ => false,
+    };
+    scroll_area::bar_held(ctx, page) || ui.input(|i| i.events.iter().any(scrolls))
 }
 
 impl GalleryState {
@@ -330,6 +411,7 @@ impl GalleryState {
             progress_shown: None,
             progress: 50.0,
             chosen: None,
+            bar: None,
         }
     }
 
@@ -369,22 +451,25 @@ impl Default for GalleryState {
 
 /// Render the gallery into the given root `Ui`: a preset bar on top (a
 /// preset code field and one select per preset part, and the mode) and every
-/// component below it in a scroll area. From 768 points of width on, a
-/// sidebar at the left lists the sections, and an entry scrolls the page to
-/// its card; in a narrower window the preset bar scrolls with the page.
+/// component below it in a scroll area, in two columns where they have room.
+/// From 768 points of width on, a sidebar at the left lists the sections, and
+/// an entry scrolls the page to its card. The preset bar scrolls with the page
+/// in a narrower window, and where it would take more than half of the height.
 ///
 /// The gallery applies `state.preset` and `state.mode` itself, on its first
-/// pass and whenever a picker changed them. Applied in the first pass, the preset's fonts arrive a pass late
-/// and the first frame shows the layout unsettled; an app applies both
-/// before the first pass too, as the `gallery` example does. Fonts and
-/// icon libraries whose feature is off are not offered.
+/// pass and whenever a picker changed them. Applied in the first pass, the
+/// preset's fonts arrive a pass late and the first frame shows the layout
+/// unsettled; an app applies both before the first pass too, as the `gallery`
+/// example does. Fonts and icon libraries whose feature is off are not
+/// offered.
 ///
 /// [`gallery_ui_with`] adds sections of the app's own.
 pub fn gallery_ui(ui: &mut egui::Ui, state: &mut GalleryState) {
-    gallery_ui_with(ui, state, []);
+    gallery_ui_with(ui, state, "", []);
 }
 
 /// A section an app adds to the gallery with [`gallery_ui_with`].
+#[must_use = "Pass it to `gallery_ui_with`"]
 pub struct GallerySection<'a> {
     title: &'a str,
     about: &'a str,
@@ -407,6 +492,7 @@ impl<'a> GallerySection<'a> {
 
     /// Scrolls the page to this section, as its entry in the sidebar does:
     /// `true` in one pass is enough.
+    #[inline]
     pub fn scroll_here(mut self, yes: bool) -> Self {
         self.scroll_here = yes;
         self
@@ -415,7 +501,9 @@ impl<'a> GallerySection<'a> {
 
 /// [`gallery_ui`] with sections of the app's own at the end: each a card over
 /// the full width below the components, and an entry at the end of the
-/// sidebar. Their titles differ from each other and from the gallery's own.
+/// sidebar, below `heading`. With the gallery's last heading, `"Data"`, they
+/// go on under that one. Their titles differ from each other and from the
+/// gallery's own.
 ///
 /// ```
 /// use shadcn_egui::reference::{gallery_ui_with, GallerySection, GalleryState};
@@ -426,59 +514,120 @@ impl<'a> GallerySection<'a> {
 ///             *clicks += 1;
 ///         }
 ///     });
-///     gallery_ui_with(ui, state, [counter]);
+///     gallery_ui_with(ui, state, "My parts", [counter]);
 /// }
 /// ```
 pub fn gallery_ui_with<'a>(
     ui: &mut egui::Ui,
     state: &mut GalleryState,
+    heading: &str,
     extra: impl IntoIterator<Item = GallerySection<'a>>,
 ) {
     let extra: Vec<_> = extra.into_iter().collect();
+    #[cfg(debug_assertions)]
+    check_titles(&extra);
     // Apply before anything reads the theme.
     state.apply_if_changed(ui.ctx());
     let wide = ui.available_width() >= SIDEBAR_FROM;
-    if wide {
-        let bar = egui::Panel::top("gallery_preset_bar");
-        let fill = Theme::current(ui.ctx()).palette().background;
-        let bar = bar.frame(egui::Frame::new().fill(fill));
-        bar.show(ui, |ui| preset_bar(ui, state));
-    }
+    // In a narrow or low window it would leave the page no room.
+    let bar_on_top = wide && preset_bar_on_top(ui, state);
     if let Some(s) = extra.iter().find(|s| s.scroll_here) {
         state.chosen = Some(Chosen::new(s.title));
     }
     if wide {
-        sidebar(ui, state, &extra);
+        sidebar(ui, state, heading, &extra);
     }
     let t = Theme::current(ui.ctx());
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.palette().background))
         .show(ui, |ui| {
+            let view = ui.available_rect_before_wrap();
+            let glides = state.chosen.as_ref().filter(|c| c.arrived.is_none());
+            if let Some(page) = glides.and_then(|c| c.page) {
+                if user_scrolls(ui, page, view) {
+                    state.chosen = None;
+                    // The step of the last pass still shows.
+                    ui.ctx().request_repaint();
+                }
+            }
             let page = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let (start, spacing) = (ui.min_rect().top(), ui.spacing().item_spacing.y);
-                if !wide {
-                    // On top it would leave a narrow window no room.
+                if !bar_on_top {
                     preset_bar(ui, state);
                 }
                 let top = egui::Frame::new()
                     .inner_margin(egui::Margin::same(32))
                     .show(ui, |ui| gallery_components(ui, state, extra))
-                    .inner;
+                    .inner?;
                 // Where egui scrolls to for `Align::TOP`.
-                top.map(|top| top - start - spacing)
+                let card = top - start - spacing;
+                let end = (ui.min_rect().height() - view.height()).max(0.0);
+                let wanted = card.clamp(0.0, end);
+                let chosen = state.chosen.as_mut()?;
+                if chosen.arrived.is_none() {
+                    let to = chosen.step(ui, view.top() - start, wanted);
+                    let top = egui::pos2(ui.min_rect().left(), start + to + spacing);
+                    ui.scroll_to_rect_animation(
+                        egui::Rect::from_min_size(top, egui::Vec2::ZERO),
+                        Some(egui::Align::TOP),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                    ui.ctx().request_repaint();
+                }
+                Some((card, wanted))
             });
-            let end = (page.content_size.y - page.inner_rect.height()).max(0.0);
+            let offset = page.state.clamped_offset().y;
+            let view = page.inner_rect.size();
             // A section that is gone leaves the choice with it.
-            let followed = page
-                .inner
-                .zip(state.chosen.as_mut())
-                .is_some_and(|(at, chosen)| {
-                    chosen.follow(page.state.clamped_offset().y, at.clamp(0.0, end))
-                });
+            let followed =
+                page.inner
+                    .zip(state.chosen.as_mut())
+                    .is_some_and(|((card, wanted), chosen)| {
+                        chosen.follow(page.id, card - offset, wanted - offset, view)
+                    });
             if !followed {
                 state.chosen = None;
             }
         });
+}
+
+/// An entry of the sidebar finds its card by the title.
+#[cfg(debug_assertions)]
+fn check_titles(extra: &[GallerySection<'_>]) {
+    let own = GROUPS.iter().flat_map(|g| g.sections).map(|s| s.title);
+    let mut seen = std::collections::HashSet::new();
+    for title in own.chain(extra.iter().map(|s| s.title)) {
+        assert!(seen.insert(title), "two sections have the title {title:?}");
+    }
+}
+
+/// Shows the preset bar on top of the window, unless it would take more than
+/// half of the height. `false` where the page has to show it.
+fn preset_bar_on_top(ui: &mut egui::Ui, state: &mut GalleryState) -> bool {
+    let room = ui.available_height() / 2.0;
+    let look = BarLook {
+        parts_per_row: parts_per_row(ui.available_width() - 2.0 * f32::from(BAR_PADDING.left)),
+        preset: state.preset,
+        line: ui.text_style_height(&egui::TextStyle::Body),
+    };
+    let known = state.bar.filter(|(of, _)| *of == look);
+    if known.is_some_and(|(_, height)| height > room) {
+        return false;
+    }
+    let fill = Theme::current(ui.ctx()).palette().background;
+    let bar = egui::Panel::top("gallery_preset_bar").frame(egui::Frame::new().fill(fill));
+    let bar = bar.show(ui, |ui| preset_bar(ui, state));
+    // The line of an error comes and goes, and the bar stays where it is.
+    if known.is_none() || state.code_error.is_none() {
+        let height = bar.response.rect.height();
+        state.bar = Some((look, height));
+        if height > room {
+            ui.ctx()
+                .request_discard("the preset bar is too high for the top");
+            ui.ctx().request_repaint();
+        }
+    }
+    true
 }
 
 /// The width of the gallery's sidebar: shadcn's (`w-64`) and the little more
@@ -491,7 +640,12 @@ const SIDEBAR_FROM: f32 = 768.0;
 
 /// Every section by name, below its group. The palette has no sidebar roles,
 /// so the page's colours and the border serve.
-fn sidebar(ui: &mut egui::Ui, state: &mut GalleryState, extra: &[GallerySection<'_>]) {
+fn sidebar(
+    ui: &mut egui::Ui,
+    state: &mut GalleryState,
+    extra_heading: &str,
+    extra: &[GallerySection<'_>],
+) {
     let background = Theme::current(ui.ctx()).palette().background;
     let entry = |ui: &mut egui::Ui, state: &mut GalleryState, title: &str| {
         let marked = state.chosen.as_ref().is_some_and(|c| c.title == title);
@@ -509,6 +663,12 @@ fn sidebar(ui: &mut egui::Ui, state: &mut GalleryState, extra: &[GallerySection<
         }
         if resp.clicked() {
             state.chosen = Some(Chosen::new(title));
+        }
+        // The one of an address, or in a low window, can be out of view.
+        let chosen = state.chosen.as_mut().filter(|c| c.title == title);
+        if let Some(chosen) = chosen.filter(|c| !c.entry_shown) {
+            chosen.entry_shown = true;
+            resp.scroll_to_me_animation(None, scroll_animation(ui));
         }
     };
     // In line with the text of the entries.
@@ -544,6 +704,11 @@ fn sidebar(ui: &mut egui::Ui, state: &mut GalleryState, extra: &[GallerySection<
                             for s in group.sections {
                                 entry(ui, state, s.title);
                             }
+                        }
+                        let last = GROUPS.last().map(|g| g.name);
+                        if !extra.is_empty() && last != Some(extra_heading) {
+                            ui.add_space(16.0);
+                            heading(ui, extra_heading);
                         }
                         for s in extra {
                             entry(ui, state, s.title);
@@ -624,46 +789,47 @@ fn enum_select<T: Copy + PartialEq>(
     }
 }
 
+/// The room around the preset bar's contents.
+const BAR_PADDING: egui::Margin = egui::Margin::symmetric(32, 16);
+
 /// The preset code field, the mode and the preset parts.
 fn preset_bar(ui: &mut egui::Ui, state: &mut GalleryState) {
     let t = Theme::current(ui.ctx());
     let before = (state.preset, state.mode);
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(32, 16))
-        .show(ui, |ui| {
-            layout::vstack(ui, 12.0, |ui| {
-                layout::row(ui, 8.0, |ui| {
-                    let name = label(ui, "Preset code");
-                    let resp = ui
-                        .add(
-                            Input::new(&mut state.code)
-                                .hint("b0")
-                                .max_width(160.0)
-                                .id_salt("gallery_preset_code")
-                                .invalid(state.code_error.is_some()),
-                        )
-                        .labelled_by(name.id);
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let apply = ui.add(Button::new("Apply").variant(ButtonVariant::Outline));
-                    if enter || apply.clicked() {
-                        state.apply_code();
-                    }
-                    ui.add_space(16.0);
-                    let mut dark = usize::from(state.mode == egui::Theme::Dark);
-                    if ui.add(Tabs::new(&mut dark, &["Light", "Dark"])).changed() {
-                        state.mode = if dark == 1 {
-                            egui::Theme::Dark
-                        } else {
-                            egui::Theme::Light
-                        };
-                    }
-                });
-                if let Some(err) = &state.code_error {
-                    ui.label(egui::RichText::new(err).color(t.palette().destructive));
+    egui::Frame::new().inner_margin(BAR_PADDING).show(ui, |ui| {
+        layout::vstack(ui, 12.0, |ui| {
+            layout::wrap_row(ui, 8.0, |ui| {
+                let name = label(ui, "Preset code");
+                let resp = ui
+                    .add(
+                        Input::new(&mut state.code)
+                            .hint("b0")
+                            .max_width(160.0)
+                            .id_salt("gallery_preset_code")
+                            .invalid(state.code_error.is_some()),
+                    )
+                    .labelled_by(name.id);
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let apply = ui.add(Button::new("Apply").variant(ButtonVariant::Outline));
+                if enter || apply.clicked() {
+                    state.apply_code();
                 }
-                preset_selects(ui, &mut state.preset);
+                ui.add_space(16.0);
+                let mut dark = usize::from(state.mode == egui::Theme::Dark);
+                if ui.add(Tabs::new(&mut dark, &["Light", "Dark"])).changed() {
+                    state.mode = if dark == 1 {
+                        egui::Theme::Dark
+                    } else {
+                        egui::Theme::Light
+                    };
+                }
             });
+            if let Some(err) = &state.code_error {
+                ui.label(egui::RichText::new(err).color(t.palette().destructive));
+            }
+            preset_selects(ui, &mut state.preset);
         });
+    });
     if (state.preset, state.mode) != before {
         state.code = state.preset.to_code().unwrap_or_default();
         state.code_error = None;
@@ -676,12 +842,20 @@ fn preset_bar(ui: &mut egui::Ui, state: &mut GalleryState) {
 /// The preset parts, one select each, in the order of the shadcn create page.
 const PART_COUNT: usize = 10;
 
+/// The gap between the preset part selects.
+const PART_GAP: f32 = 12.0;
+
+/// How many preset part selects stand side by side in this width.
+fn parts_per_row(width: f32) -> usize {
+    (((width + PART_GAP) / (PART_WIDTH + PART_GAP)) as usize).max(1)
+}
+
 /// The preset part selects in rows of as many as fit the width, aligned at
 /// the top (only some parts have a help line). egui's wrapping layout cannot
 /// wrap a label-over-select stack, so the rows are counted here.
 fn preset_selects(ui: &mut egui::Ui, p: &mut Preset) {
-    let gap = 12.0;
-    let per_row = (((ui.available_width() + gap) / (PART_WIDTH + gap)) as usize).max(1);
+    let gap = PART_GAP;
+    let per_row = parts_per_row(ui.available_width());
     let parts: Vec<usize> = (0..PART_COUNT).collect();
     layout::vstack(ui, gap, |ui| {
         for chunk in parts.chunks(per_row) {
@@ -846,21 +1020,14 @@ fn section_card(
             add(ui, state);
         });
     });
-    let chosen = state.chosen.as_ref().filter(|c| c.title == title)?;
-    if !chosen.arrived {
-        // egui's own scroll animation does not know reduced motion.
-        let animation = if ui.style().animation_time > 0.0 {
-            ui.style().scroll_animation
-        } else {
-            egui::style::ScrollAnimation::none()
-        };
-        let top = egui::Rect::from_min_size(start, egui::Vec2::ZERO);
-        ui.scroll_to_rect_animation(top, Some(egui::Align::TOP), animation);
-    }
-    Some(start.y)
+    let chosen = state.chosen.as_ref()?;
+    (chosen.title == title).then_some(start.y)
 }
 
-/// A column of the gallery's page.
+/// The least width of the page's contents with two columns of cards.
+const COLUMNS_FROM: f32 = 768.0;
+
+/// A column of the gallery's page, where it has two.
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Left,
@@ -882,7 +1049,7 @@ struct Section {
 }
 
 /// Every section of the gallery. Both the page and the sidebar are made from
-/// this list: they run down the left column, then down the right one.
+/// this list: they run down the left column, then down the right one, or down the only one.
 const GROUPS: &[Group] = &[
     Group {
         name: "Actions",
@@ -1027,17 +1194,23 @@ fn gallery_components(
         });
         // Read before the columns: content wider than one widens the page.
         let width = ui.available_width();
-        ui.columns_const(|[left, right]| {
-            for (ui, side) in [(left, Side::Left), (right, Side::Right)] {
-                layout::vstack(ui, 24.0, |ui| {
-                    let groups = GROUPS.iter().filter(|g| g.side == side);
-                    for s in groups.flat_map(|g| g.sections) {
-                        let top = section_card(ui, state, s.title, s.about, s.content);
-                        chosen = chosen.or(top);
-                    }
-                });
-            }
-        });
+        let mut cards = |ui: &mut egui::Ui, sides: &[Side]| {
+            layout::vstack(ui, 24.0, |ui| {
+                let groups = GROUPS.iter().filter(|g| sides.contains(&g.side));
+                for s in groups.flat_map(|g| g.sections) {
+                    let top = section_card(ui, state, s.title, s.about, s.content);
+                    chosen = chosen.or(top);
+                }
+            });
+        };
+        if width < COLUMNS_FROM {
+            cards(ui, &[Side::Left, Side::Right]);
+        } else {
+            ui.columns_const(|[left, right]| {
+                cards(left, &[Side::Left]);
+                cards(right, &[Side::Right]);
+            });
+        }
         for s in extra {
             ui.scope(|ui| {
                 ui.set_max_width(width);

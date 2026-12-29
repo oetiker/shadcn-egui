@@ -9,8 +9,8 @@ are recorded here. The format is based on
 ### New
 
 - `Theme::icons` has four new slots, `sort_none`, `sort_ascending`, `sort_descending` and `filter`, filled by every icon library. An app's own icon set built from `IconSlots::all(icon)` shows `icon` in these slots until it sets them.
-- The component gallery (the example, the browser gallery and `reference::gallery_ui`) has a sidebar from 768 points of width on: a click on a section's name scrolls the page to its card. The cards stand in the order of the sidebar, and in a narrower window the preset bar scrolls away with the page instead of filling it.
-- An app that shows the gallery can add sections of its own below the components with `reference::gallery_ui_with` and `GallerySection`.
+- The component gallery (the example, the browser gallery and `reference::gallery_ui`) has a sidebar from 768 points of width on: a click on a section's name scrolls the page to its card, until the user scrolls. The cards stand in the order of the sidebar, in one column where two have no room. The preset bar scrolls away with the page in a narrower window, and where it would fill more than half of the height.
+- An app that shows the gallery can add sections of its own below the components, under a heading of its own in the sidebar, with `reference::gallery_ui_with` and `GallerySection`.
 - The gallery example ends with the section "Remote table", a table over a million rows of a simulated slow server; `#remote-table` at the end of the browser gallery's address goes straight to it.
 
 ### Changed

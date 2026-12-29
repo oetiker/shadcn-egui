@@ -1,7 +1,9 @@
 //! The gallery's section "Remote table": a table over 1'000'000 records of a
 //! server, which this file simulates. It has no thread and no clock of its own,
 //! as it also runs in the browser: the time comes from egui.
-//! While the section is scrolled out of view, all of it stands still.
+//! No payments come while the section is out of view. Within one height of the
+//! window it is still laid out, so Tab gets into the rows and answers arrive;
+//! farther away, unless it has the focus, all of it stands still.
 
 use shadcn_egui::components::badge::{Badge, BadgeVariant};
 use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
@@ -173,10 +175,11 @@ impl Server {
             .collect()
     }
 
-    /// When there is something to do next: a message arrives, or a payment.
-    fn next(&self) -> Option<f64> {
-        let insert =
-            (self.inserted.filter(|_| self.inserts > 0.0)).map(|at| at + 1.0 / self.inserts);
+    /// When there is something to do next: a message arrives, or a payment if
+    /// `payments` come.
+    fn next(&self, payments: bool) -> Option<f64> {
+        let inserted = self.inserted.filter(|_| payments && self.inserts > 0.0);
+        let insert = inserted.map(|at| at + 1.0 / self.inserts);
         let messages = self.messages.iter().map(|(at, _)| *at);
         messages.chain(insert).min_by(f64::total_cmp)
     }
@@ -196,6 +199,8 @@ pub struct RemoteTable {
     server: Server,
     /// The time of the last pass, and whether the section was in view in it.
     last: (f64, bool),
+    /// Whether something in the section had the focus in the last pass.
+    focused: bool,
     /// Milliseconds.
     latency: f32,
     /// Percent of the requests.
@@ -214,6 +219,7 @@ impl RemoteTable {
             inserts: server.inserts as f32,
             server,
             last: (0.0, false),
+            focused: false,
         }
     }
 
@@ -224,35 +230,51 @@ impl RemoteTable {
             self.server.pause(now - last);
         }
         self.receive(now);
-        let place = layout::vstack(ui, GAP, |ui| {
+        let layer = ui.layer_id();
+        let widgets_before = (ui.ctx()).viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+        let (place, laid_out) = layout::vstack(ui, GAP, |ui| {
+            let top = ui.cursor().top();
             self.controls(ui);
             self.state(ui);
             let size = egui::vec2(ui.available_width(), TABLE_HEIGHT);
-            // Out of view the store would still wake the app, to ask again
-            // for rows that do not come.
-            if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+            let table = egui::Rect::from_min_size(ui.cursor().min, size);
+            let laid_out = self.focused || is_near(ui, table.with_min_y(top));
+            if laid_out {
                 ui.scope(|ui| {
                     ui.set_min_height(TABLE_HEIGHT);
                     self.table(ui);
                 });
             } else {
+                // The store would wake the app from time to time, to ask again
+                // for rows that do not come.
                 ui.allocate_space(size);
             }
-            ui.min_rect()
+            (ui.min_rect(), laid_out)
+        });
+        let focus = ui.memory(|m| m.focused());
+        self.focused = ui.ctx().viewport(|v| {
+            let mut widgets = v.this_pass.widgets.get_layer(layer).skip(widgets_before);
+            widgets.any(|w| Some(w.id) == focus)
         });
         let in_view = ui.is_rect_visible(place);
         self.last = (now, in_view);
-        if !in_view {
+        if !laid_out {
             return;
         }
         for request in self.rows.take_requests() {
             self.server.ask(now, &request);
         }
         // An app with a network has its thread wake it in place of this.
-        if let Some(at) = self.server.next() {
+        if let Some(at) = self.server.next(in_view) {
             let wait = Duration::from_secs_f64((at - now).max(0.0));
             ui.ctx().request_repaint_after(wait);
         }
+    }
+
+    /// How many requests the server has got.
+    #[cfg(test)]
+    pub fn requests(&self) -> u64 {
+        self.server.requests
     }
 
     /// Hands the store what the network brought.
@@ -338,6 +360,13 @@ impl RemoteTable {
                 });
             });
     }
+}
+
+/// Whether this is in the window, or within one height of the window from it.
+fn is_near(ui: &egui::Ui, place: egui::Rect) -> bool {
+    let window = ui.ctx().content_rect();
+    let near = window.expand2(egui::vec2(0.0, window.height()));
+    near.y_range().intersects(place.y_range())
 }
 
 /// The name of the payment with this key.
@@ -549,8 +578,8 @@ mod tests {
         assert!(in_view(&h));
     }
 
-    /// Out of view no payments come, no requests go out, and nothing wakes the
-    /// app; back in view the payments go on at their rate.
+    /// Far from the view no payments come, no requests go out, and nothing
+    /// wakes the app; back in view the payments go on at their rate.
     #[test]
     fn out_of_view_it_stands_still() {
         for failures in [0.0, 100.0] {
@@ -571,10 +600,7 @@ mod tests {
             assert!(requests > 0);
             assert!(delay(&h) < Duration::from_secs(1));
 
-            for _ in 0..3 {
-                wheel(&mut h, egui::pos2(40.0, 600.0), 1.0);
-                wheel(&mut h, egui::pos2(1250.0, 600.0), -5000.0);
-            }
+            wheel(&mut h, egui::pos2(1250.0, 600.0), -5000.0);
             assert!(!in_view(&h));
             let left = state(&h);
             h.run_steps(100);
@@ -585,6 +611,74 @@ mod tests {
             h.run_steps(12);
             let new = state(&h).0 - left.0;
             assert!((8..=12).contains(&new), "{new} in 1.2 s");
+        }
+    }
+
+    /// Whether the focus is on the rows of the table.
+    fn rows_focused(h: &Harness<'_, Gallery>) -> bool {
+        let views = h.query_all_by_role(Role::ScrollView);
+        views.into_iter().any(|n| n.accesskit_node().is_focused())
+    }
+
+    /// Next to the view the table is laid out: an answer still comes, then all
+    /// is at rest, and no payments come.
+    #[test]
+    fn next_to_the_view_it_gets_its_answers_and_rests() {
+        let mut h = gallery(0.1, egui::vec2(1280.0, 900.0));
+        (h.state_mut().remote.inserts, h.state_mut().remote.latency) = (10.0, 2000.0);
+        h.state_mut().open("#remote-table");
+        h.run_steps(12);
+        assert_eq!(h.state().remote.server.requests, 1);
+        assert_eq!(text_top(&h, "PAY-1000000"), None);
+        // Up to where the section is just below the window.
+        for _ in 0..40 {
+            if in_view(&h) {
+                h.event(egui::Event::PointerMoved(egui::pos2(1250.0, 600.0)));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 150.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.step();
+        }
+        let top = h.get_by_label("Show new rows").rect().top();
+        assert!((900.0..1400.0).contains(&top), "{top}");
+        let count = h.state().remote.server.count;
+        h.run_steps(60);
+        let server = &h.state().remote.server;
+        assert_eq!(server.count, count);
+        assert!(server.messages.is_empty());
+        assert!(h.query_all_by_label_contains("PAY-").next().is_some());
+        assert_eq!(delay(&h), Duration::MAX);
+    }
+
+    /// Tab goes from the controls into the rows, and the focus there outlasts
+    /// a way through the page.
+    #[test]
+    fn the_rows_take_the_focus_and_keep_it() {
+        for (width, height) in [(1280.0, 600.0), (800.0, 900.0), (360.0, 700.0)] {
+            let mut h = gallery(0.1, egui::vec2(width, height));
+            h.run_steps(5);
+            h.get_by_role_and_label(Role::Slider, "New rows per second")
+                .focus();
+            h.run_steps(8);
+            h.key_press(egui::Key::Tab);
+            h.run_steps(8);
+            assert!(rows_focused(&h), "{width}x{height}");
+            wheel(&mut h, egui::pos2(width - 12.0, height - 20.0), -5000.0);
+            let top = h.get_by_label("Show new rows").rect().top();
+            assert!(top > 2.0 * height, "{width}x{height}: {top}");
+            assert!(rows_focused(&h), "{width}x{height}");
+            assert_eq!(delay(&h), Duration::MAX);
+            h.state_mut().open("#remote-table");
+            h.run_steps(8);
+            let row = text_top(&h, "PAY-0999998").expect("a row in view");
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(3);
+            assert_eq!(text_top(&h, "PAY-0999998"), Some(row - 40.0));
         }
     }
 
@@ -618,15 +712,21 @@ mod tests {
         server.inserts = 4.0;
         server.insert_due(0.0);
         server.insert_due(0.2);
-        assert_eq!((server.count, server.next()), (RECORDS, Some(0.25)));
+        assert_eq!((server.count, server.next(true)), (RECORDS, Some(0.25)));
         server.insert_due(60.1);
-        assert_eq!((server.count, server.next()), (RECORDS + 240, Some(60.25)));
+        assert_eq!(
+            (server.count, server.next(true)),
+            (RECORDS + 240, Some(60.25))
+        );
         // Switched off and on again: none for the time between.
         server.inserts = 0.0;
         server.insert_due(100.0);
         server.inserts = 4.0;
         server.insert_due(100.1);
-        assert_eq!((server.count, server.next()), (RECORDS + 240, Some(100.25)));
+        assert_eq!(
+            (server.count, server.next(true)),
+            (RECORDS + 240, Some(100.25))
+        );
     }
 
     #[test]

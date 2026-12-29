@@ -61,7 +61,7 @@ impl Gallery {
             |ui| self.remote.show(ui),
         );
         let remote = remote.scroll_here(show_remote);
-        gallery_ui_with(ui, &mut self.components, [remote]);
+        gallery_ui_with(ui, &mut self.components, "Data", [remote]);
     }
 }
 

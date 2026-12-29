@@ -324,7 +324,7 @@ fn enter_and_space_on_an_entry_show_its_section() {
 /// back; an entry below the edge of a low window comes into view.
 #[test]
 fn tab_goes_through_the_sidebar_into_the_page() {
-    let mut h = harness(GalleryState::default(), egui::vec2(1280.0, 500.0));
+    let mut h = harness(GalleryState::default(), egui::vec2(1280.0, 640.0));
     let all = entries(&h);
     h.get_by_role_and_label(Role::Button, &all[0]).focus();
     h.run();
@@ -397,47 +397,253 @@ fn the_mark_goes_when_the_user_scrolls_away() {
     assert!(!is_marked(&h, "Alert"));
 }
 
-/// The page glides to the section, and the wheel takes over at any time.
+/// What a user does to scroll the page while it glides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Input {
+    /// The wheel, by this many points down.
+    Wheel(f32),
+    Touch,
+    Bar,
+    Key,
+}
+
+impl Input {
+    fn events(self, h: &Page) -> Vec<egui::Event> {
+        let on_page = egui::pos2(1240.0, 800.0);
+        // Above the thumb, on the bar at the right edge.
+        let bar = egui::pos2(h.ctx.content_rect().right() - 4.0, bar_bottom(h) + 80.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(0),
+            phase,
+            pos: on_page,
+            force: None,
+        };
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::PageDown,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        match self {
+            Self::Wheel(down) => vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -down),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Self::Touch => vec![touch(egui::TouchPhase::Start), touch(egui::TouchPhase::End)],
+            Self::Bar => vec![
+                egui::Event::PointerMoved(bar),
+                button(bar, true),
+                button(bar, false),
+            ],
+            Self::Key => vec![key(true), key(false)],
+        }
+    }
+}
+
+/// The page glides to the section, and the user takes over at any time, also
+/// in the direction of the glide.
 #[test]
-fn the_page_glides_unless_the_wheel_stops_it() {
-    let glide = |stop: bool| {
-        let mut h = Harness::builder()
-            .with_size(WINDOW)
-            .with_step_dt(1.0 / 60.0)
-            .build_ui_state(page, GalleryState::default());
-        // The harness switches all motion off.
-        h.ctx.all_styles_mut(|s| {
-            s.animation_time = egui::Style::default().animation_time;
-            s.scroll_animation = egui::style::ScrollAnimation::default();
-        });
-        h.run_steps(60);
-        h.get_by_role_and_label(Role::Button, "Textarea").click();
-        let mut tops = vec![card(&h, "Textarea").top()];
-        for step in 0..60 {
-            if stop && step == 6 {
+fn the_page_glides_unless_the_user_stops_it() {
+    let mut h = Harness::builder()
+        .with_size(WINDOW)
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(page, GalleryState::default());
+    // The harness switches all motion off.
+    h.ctx.all_styles_mut(|s| {
+        s.animation_time = egui::Style::default().animation_time;
+        s.scroll_animation = egui::style::ScrollAnimation::default();
+    });
+    // The longest glide takes 0.3 seconds.
+    let mut glide = |from: &str, to: &str, stop: Option<Input>| {
+        h.get_by_role_and_label(Role::Button, from).click();
+        h.run_steps(25);
+        assert!(is_marked(&h, from));
+        h.get_by_role_and_label(Role::Button, to).click();
+        let mut tops = vec![card(&h, to).top()];
+        for step in 0..25 {
+            if step == 3 {
                 h.event(egui::Event::PointerMoved(egui::pos2(1240.0, 800.0)));
-                h.event(egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, 100.0),
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Wheel,
-                    modifiers: egui::Modifiers::NONE,
-                });
+            }
+            // One event a pass, as a user is slower than that.
+            if let Some(input) = stop.filter(|_| step >= 6) {
+                if let Some(event) = input.events(&h).into_iter().nth(step - 6) {
+                    h.event(event);
+                }
             }
             h.step();
-            tops.push(card(&h, "Textarea").top());
+            tops.push(card(&h, to).top());
         }
-        (tops, is_marked(&h, "Textarea"))
+        (tops, is_marked(&h, to))
     };
-    let (tops, marked) = glide(false);
-    let mut places = tops.clone();
-    places.dedup();
-    assert!(places.len() > 5, "{places:?}");
-    assert!(places.windows(2).all(|p| p[1] < p[0]), "{places:?}");
-    assert!(marked);
-    let (stopped, marked) = glide(true);
-    assert!(stopped.last() > tops.last(), "{stopped:?}");
-    assert!(!marked);
+    let once = [
+        Input::Wheel(3.0),
+        Input::Wheel(-3.0),
+        Input::Touch,
+        Input::Bar,
+        Input::Key,
+    ];
+    let wheel = [Input::Wheel(-100.0), Input::Wheel(100.0)];
+    let down = [&wheel[..], &once[..]].concat();
+    // Down the page, and up again.
+    for (from, to, inputs) in [
+        ("Kbd", "Spinner", &down[..]),
+        ("Spinner", "Kbd", &wheel[..]),
+    ] {
+        let (tops, marked) = glide(from, to, None);
+        let end = tops[tops.len() - 1];
+        let mut places = tops.clone();
+        places.dedup();
+        assert!(places.len() > 5, "{places:?}");
+        let on = |p: &[f32]| (p[1] > p[0]) == (to == "Kbd");
+        assert!(places.windows(2).all(on), "{places:?}");
+        assert!(marked);
+        for &input in inputs {
+            let (stopped, marked) = glide(from, to, Some(input));
+            assert!(!marked, "{to} {input:?}");
+            let place = stopped[stopped.len() - 1];
+            assert!((place - end).abs() > 20.0, "{to} {input:?}: {place}");
+            // Only the user's own input moves the page on.
+            let own = match input {
+                Input::Wheel(down) => down.abs() + 1.0,
+                Input::Bar => continue,
+                _ => 1.0,
+            };
+            let moved = (place - stopped[7]).abs();
+            assert!(moved <= own, "{to} {input:?}: {moved} in {stopped:?}");
+        }
+    }
+}
+
+/// After a change of the window's size or of the preset the marked card is at
+/// the top of the view, or no entry is marked.
+#[test]
+fn no_mark_on_a_card_that_a_new_layout_moved() {
+    let shown = |h: &Page| card(h, "Alert").top() - bar_bottom(h).max(0.0);
+    let mut at = harness(GalleryState::default(), WINDOW);
+    at.get_by_role_and_label(Role::Button, "Alert").click();
+    at.run();
+    assert!(is_marked(&at, "Alert"));
+    let top = shown(&at);
+    let check = |h: &Page, what: &str| {
+        let moved = (shown(h) - top).abs() > 8.0;
+        assert!(!(is_marked(h, "Alert") && moved), "{what}: {}", shown(h));
+    };
+    at.set_size(egui::vec2(1000.0, 900.0));
+    at.run();
+    check(&at, "narrower");
+    at.get_by_role_and_label(Role::Button, "Alert").click();
+    at.run();
+    assert!(is_marked(&at, "Alert"));
+    at.state_mut().preset = Preset::default().style(shadcn_egui::StyleName::Vega);
+    at.run();
+    check(&at, "another style");
+}
+
+/// A bar that would take more than half of the window scrolls with the page,
+/// beside the sidebar.
+#[test]
+fn a_high_preset_bar_scrolls_with_the_page() {
+    for (size, stays) in [
+        (WINDOW, true),
+        (egui::vec2(800.0, 600.0), false),
+        (egui::vec2(1280.0, 500.0), false),
+    ] {
+        let mut h = harness(GalleryState::default(), size);
+        let bar = |h: &Page| h.get_by_role_and_label(Role::Button, "Apply").rect();
+        let before = bar(&h);
+        let heading = card(&h, "Actions");
+        assert_eq!(heading.top() < 60.0, !stays, "{size:?}: {heading:?}");
+        h.event(egui::Event::PointerMoved(
+            size.to_pos2() - egui::vec2(30.0, 60.0),
+        ));
+        h.event(Input::Wheel(400.0).events(&h).remove(0));
+        h.run_steps(10);
+        assert_eq!(bar(&h) == before, stays, "{size:?}");
+        assert_eq!(card(&h, "Actions"), heading, "{size:?}");
+    }
+}
+
+/// One column in the order of the sidebar where two have no room, and no card
+/// is cut.
+#[test]
+fn the_cards_stand_in_one_column_in_a_narrow_page() {
+    let all = entries(&harness(GalleryState::default(), WINDOW));
+    for (width, columns) in [(360.0, 1), (800.0, 1), (1000.0, 1), (1280.0, 2)] {
+        let h = harness(GalleryState::default(), egui::vec2(width, 900.0));
+        let places: Vec<egui::Pos2> = all.iter().map(|t| card(&h, t).min).collect();
+        let mut lefts: Vec<f32> = places.iter().map(|p| p.x).collect();
+        lefts.dedup();
+        assert_eq!(lefts.len(), columns, "{width}: {lefts:?}");
+        if columns == 1 {
+            assert!(places.windows(2).all(|p| p[0].y < p[1].y), "{width}");
+        }
+        if width >= 800.0 {
+            // The widest demos: the group of avatars and the choice card.
+            for part in ["+3", "Focus is shared across devices."] {
+                let right = h.get_by_label(part).rect().right();
+                assert!(
+                    right <= width - 8.0 - 32.0 - 16.0,
+                    "{width} {part}: {right}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_mode_tabs_fit_a_narrow_window() {
+    let h = harness(GalleryState::default(), egui::vec2(360.0, 900.0));
+    let tab = h.get_by_role_and_label(Role::Tab, "Dark").rect();
+    assert!(tab.right() <= 360.0 - 8.0 - 32.0, "{tab:?}");
+}
+
+/// Sections of the app stand under a heading of their own, or go on under the
+/// last one if that has the same name.
+#[test]
+fn added_sections_have_a_heading() {
+    for (heading, count) in [("My parts", 1), ("Data", 1)] {
+        let h = Harness::builder().with_size(FULL).build_ui_state(
+            move |ui, state| {
+                let mine = GallerySection::new("Mine", "Of the app.", |ui| {
+                    ui.add(egui::Label::new("content"));
+                });
+                gallery_ui_with(ui, state, heading, [mine]);
+            },
+            GalleryState::default(),
+        );
+        let found: Vec<_> = h.query_all_by_label(heading).map(|n| n.rect()).collect();
+        assert_eq!(found.len(), count, "{heading}: {found:?}");
+        let entry = h.get_by_role_and_label(Role::Button, "Mine").rect();
+        assert!(found[0].top() < entry.top());
+        if heading != "Data" {
+            let table = h.get_by_role_and_label(Role::Button, "Table").rect();
+            assert!(found[0].top() > table.bottom());
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic = "two sections have the title \"Table\""]
+fn a_title_the_gallery_has_is_refused() {
+    let _ = Harness::builder().with_size(WINDOW).build_ui_state(
+        |ui, state| {
+            let mine = GallerySection::new("Table", "Of the app.", |_| {});
+            gallery_ui_with(ui, state, "Mine", [mine]);
+        },
+        GalleryState::default(),
+    );
 }
 
 /// An app's section is the last card, over both columns, and the last entry;
@@ -457,7 +663,7 @@ fn an_added_section_is_the_last_one() {
                             .widget_info(|| egui::WidgetInfo::labeled(Role::Image, true, "room"));
                     });
                     let mine = mine.scroll_here(std::mem::take(show));
-                    gallery_ui_with(ui, state, [mine]);
+                    gallery_ui_with(ui, state, "App", [mine]);
                 },
                 state,
             );
@@ -473,9 +679,13 @@ fn an_added_section_is_the_last_one() {
         assert!((0.0..100.0).contains(&below), "{width}: {below}");
         let room = h.get_by_role_and_label(Role::Image, "room").rect();
         assert!(room.right() <= width - 32.0, "{width}: {room:?}");
-        assert!(room.left() < card(&h, "Table").left(), "{width}: {room:?}");
+        let table = card(&h, "Table").left();
+        assert!(room.left() < table || width < 1000.0, "{width}: {room:?}");
         if width > 768.0 {
             assert!(is_marked(&h, "Mine"));
+            // The sidebar scrolls to an entry below its edge.
+            let entry = h.get_by_role_and_label(Role::Button, "Mine").rect();
+            assert!(h.ctx.content_rect().contains_rect(entry), "{entry:?}");
         }
     }
 }

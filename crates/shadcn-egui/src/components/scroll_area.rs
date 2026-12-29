@@ -465,6 +465,17 @@ fn pressed_in_pass(ctx: &egui::Context, id: Id) -> bool {
             .is_some_and(|r| r.interact_pointer_pos().is_some())
 }
 
+/// The bar of the area `area` along the axis `d`.
+fn bar_id(area: Id, d: usize) -> Id {
+    area.with(("shadcn_egui::scroll_area::bar", d))
+}
+
+/// Whether the user holds a bar of the area with this id
+/// ([`ScrollAreaOutput::id`]).
+pub(crate) fn bar_held(ctx: &egui::Context, area: Id) -> bool {
+    (0..2).any(|d| ctx.is_being_dragged(bar_id(area, d)))
+}
+
 /// One pass of a fling, as egui's kinetic scrolling: moves `offset` and slows
 /// `vel`. Returns whether it still ran.
 fn coast(
@@ -945,7 +956,7 @@ impl ScrollArea {
 
         // Visibility: bits' `type="hover"`.
         let now = ctx.input(|i| i.time);
-        let bar_id = |d: usize| id.with(("shadcn_egui::scroll_area::bar", d));
+        let bar_id = |d: usize| bar_id(id, d);
         let dragging = ctx.is_being_dragged(bar_id(0)) || ctx.is_being_dragged(bar_id(1));
         // A thumb drag counts as hovering, so a drag released outside
         // hides the bar 600 ms after its end.
