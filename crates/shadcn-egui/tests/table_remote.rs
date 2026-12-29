@@ -12,7 +12,7 @@ use server::{Key, Message, Row, Server, Store};
 use shadcn_egui::components::button::{Button, ButtonSize};
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::table::{
-    Column, RemoteRows, RowChange, RowFailure, RowRequest, RowWindow, Table,
+    Column, RemoteRows, RowChange, RowFailure, RowRequest, RowWindow, Table, TableView,
 };
 use shadcn_egui::style::Style;
 use shadcn_egui::{Palette, Theme};
@@ -50,6 +50,8 @@ struct App {
     room: Vec2,
     store: Store,
     server: Server,
+    /// Of the columns "a", "b" and "c".
+    view: TableView,
     /// egui discards the first pass of the next frame.
     discard: bool,
     /// Rows hold a text field for this map, in place of a button.
@@ -76,6 +78,7 @@ impl App {
             room: vec2(640.0, HEADER + VIEW),
             store,
             server: Server::new(rows),
+            view: TableView::new(),
             discard: false,
             texts: None,
             plain: false,
@@ -135,6 +138,7 @@ impl App {
         let mut seen = Seen::default();
         let mut discard = std::mem::take(&mut self.discard);
         let (room, name, plain) = (self.room, self.name, self.plain);
+        let view = &mut self.view;
         let (store, texts, focus) = (&mut self.store, &mut self.texts, self.focus.take());
         let out = ctx.run_ui(raw, |ui| {
             // The clicks of all passes count, of the rest the last one.
@@ -144,12 +148,16 @@ impl App {
             };
             let place = Rect::from_min_size(Pos2::ZERO, room);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
-            let table = Table::new().columns([Column::auto(), Column::auto(), Column::remainder()]);
+            let table = Table::new().view(view).columns([
+                Column::auto().id("a"),
+                Column::auto().id("b"),
+                Column::remainder().id("c"),
+            ]);
             table.row_height(LINE).show(&mut ui, |t| {
                 let header = t.header(|r| {
                     r.head("Head");
-                    seen.second = r.head("Head").expect("a head").rect.left();
-                    seen.third = r.head("Head").expect("a head").rect.left();
+                    let mut left = || r.head("Head").map_or(f32::NAN, |head| head.rect.left());
+                    (seen.second, seen.third) = (left(), left());
                 });
                 seen.top = header.response.rect.bottom();
                 t.remote_rows(store, |row, contents| {
@@ -962,10 +970,8 @@ fn a_duplicate_key_shows_a_still_placeholder() {
     assert!(!app.table_node().is_busy(), "nothing loads");
 }
 
-/// For a moment a row shows at its old and its new place.
-#[test]
-fn a_key_that_shows_twice_has_two_ids() {
-    let mut app = App::at(1000, 300);
+/// A frame in which row 305 shows at its old and its new place.
+fn show_twice(app: &mut App) -> Seen {
     app.server.network.delay = 100.0..100.0;
     let list = app.server.log[0].1.list;
     let change = RowChange {
@@ -993,6 +999,14 @@ fn a_key_that_shows_twice_has_two_ids() {
     let seen = app.frame(vec![]);
     let twice = seen.rows.iter().filter(|row| row.1 == 305).count();
     assert_eq!(twice, 2, "{:?}", seen.rows);
+    seen
+}
+
+/// For a moment a row shows at its old and its new place.
+#[test]
+fn a_key_that_shows_twice_has_two_ids() {
+    let mut app = App::at(1000, 300);
+    let seen = show_twice(&mut app);
     let ids: std::collections::HashSet<_> = seen.ids.iter().collect();
     assert_eq!(ids.len(), seen.rows.len());
 }
@@ -1106,4 +1120,89 @@ fn table_placeholders_half_snapshots() {
     let size = vec2(420.0, 360.0);
     let half = |ui: &mut egui::Ui| partly(ui, Some(4));
     common::snapshot_all_with("table_placeholders_half", size, half, still);
+}
+
+fn moved(ids: [&str; 3]) -> TableView {
+    let mut view = TableView::new();
+    view.set_order(ids);
+    view
+}
+
+/// Presses Tab and lets the focus come to rest.
+fn tab(app: &mut App, back: bool) -> Option<egui::Id> {
+    let shift = if back {
+        Modifiers::SHIFT
+    } else {
+        Modifiers::NONE
+    };
+    app.frame(common::key_with(shift, Press::Tab));
+    for _ in 0..5 {
+        app.frame(vec![]);
+    }
+    app.ctx.memory(|m| m.focused())
+}
+
+#[test]
+fn placeholders_leave_out_hidden_columns() {
+    let bars = |view: TableView| {
+        let mut app = App::new(1000);
+        app.view = view;
+        app.frame(vec![]);
+        app.frame(vec![]);
+        app.bars()
+    };
+    let all = bars(TableView::new());
+    assert!(all.len() > 9 && all.len() % 3 == 0, "{all:?}");
+    let mut view = moved(["c", "a", "b"]);
+    view.set_hidden("a", true);
+    let some = bars(view);
+    assert_eq!(some.len(), all.len() / 3 * 2);
+}
+
+/// A row that is gone from the list is drawn after the last one while it has
+/// the focus. Tab goes on from it, and it goes.
+#[test]
+fn tab_leaves_a_deleted_row_of_moved_columns() {
+    for back in [false, true] {
+        let mut app = App::new(5000);
+        app.view = moved(["c", "b", "a"]);
+        app.rest();
+        app.store.scroll_to_index(300);
+        app.rest();
+        app.focus = Some(304);
+        app.frame(vec![]);
+        app.server.delete(app.time, 304..305);
+        let seen = app.rest();
+        assert_eq!(seen.focused, Some(304));
+        let mut old = app.ctx.memory(|m| m.focused());
+        // With Shift+Tab to the row itself first.
+        for _ in 0..4 {
+            let new = tab(&mut app, back);
+            assert!(new.is_some() && new != old, "back: {back}");
+            old = new;
+        }
+        app.rest();
+        assert!(app.last.rows.iter().all(|row| row.1 != 304));
+    }
+}
+
+/// Tab goes through both places of a row and on.
+#[test]
+fn tab_passes_a_row_that_shows_twice() {
+    for back in [false, true] {
+        let mut app = App::new(1000);
+        app.view = moved(["c", "b", "a"]);
+        app.rest();
+        app.store.scroll_to_index(300);
+        app.rest();
+        app.focus = Some(if back { 301 } else { 300 });
+        app.frame(vec![]);
+        show_twice(&mut app);
+        let mut seen = vec![app.ctx.memory(|m| m.focused())];
+        for _ in 0..8 {
+            let new = tab(&mut app, back);
+            assert!(new.is_some() && !seen.contains(&new), "back: {back}");
+            seen.push(new);
+        }
+    }
 }

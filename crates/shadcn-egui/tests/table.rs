@@ -1735,7 +1735,7 @@ fn text_and_button(
     [shown.response, shown.inner.0, shown.inner.1]
 }
 
-fn two_columns() -> Table {
+fn two_columns() -> Table<'static> {
     Table::new().columns([Column::auto(), Column::auto()])
 }
 

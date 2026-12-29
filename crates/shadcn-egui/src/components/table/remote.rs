@@ -228,7 +228,7 @@ impl TableRowUi<'_> {
         let bar = RecipeBox::resolve(self.ctx(), &looks.theme, &[&looks.theme.style.skeleton], st);
         for _ in 0..self.table.columns.len() {
             let Some(slot) = self.next_slot(Kind::Cell, 1) else {
-                return;
+                continue; // Hidden.
             };
             let size = BAR * Vec2::new(slot.inner.width(), line);
             let cell = self.cell_ui(&slot, Some(Content::sized(size)), line);

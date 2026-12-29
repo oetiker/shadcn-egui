@@ -1,6 +1,8 @@
 //! A table's rows and cells.
 
+use super::columns::covered;
 use super::content::{Content, Painted};
+use super::tab_order::TabOrder;
 use super::{hide, node_bounds, Part, RowMemory, TableState, TOLERANCE};
 use crate::components::shared::{
     content_ui, interaction_state, on_pixels, part_painter, part_ui, pressable,
@@ -179,7 +181,14 @@ impl TableRow<'_> {
         let beside = slot.is_some() && (rect.bottom() <= clip.top() || rect.top() >= clip.bottom());
         // Before the cells: a widget in one of them lies above the row and
         // takes the pointer.
+        let mut tab = table
+            .moved
+            .then(|| TabOrder::begin(ui, key, table.id.with("tab"), table.order.clone()));
+        let start = tab.as_ref().map(|tab| tab.start(&ctx));
         let mut response = ui.interact(rect, key, sense);
+        if let Some((tab, start)) = tab.as_mut().zip(start) {
+            tab.note(&ctx, 0..0, &start);
+        }
         pressable(&mut response, ActivationKeys::Enter);
         let hovered = response.enabled() && is_under_pointer(ui, rect);
         // Not egui's `hovered`: it reaches a few points past the edge of a
@@ -246,6 +255,7 @@ impl TableRow<'_> {
                 cells: vec![None; columns],
             },
             names: Vec::new(),
+            tab,
             table,
         };
         let inner = add(&mut row);
@@ -258,6 +268,9 @@ impl TableRow<'_> {
         }
         let room = row.cells.height();
         let (filled, next, names, unsure) = (row.column, row.next, row.names, row.unsure);
+        if let Some(tab) = row.tab {
+            tab.end(&ctx);
+        }
         debug_assert!(
             filled == columns,
             "a table row fills its {columns} columns, this one filled {filled}"
@@ -346,6 +359,8 @@ pub struct TableRowUi<'a> {
     next: RowMemory,
     /// The accessibility nodes of the row's texts.
     names: Vec<accesskit::NodeId>,
+    /// Where columns moved: Tab goes as they stand.
+    tab: Option<TabOrder>,
 }
 
 impl Deref for TableRowUi<'_> {
@@ -365,7 +380,10 @@ impl DerefMut for TableRowUi<'_> {
 pub(super) struct Slot {
     pub(super) id: Id,
     kind: Kind,
-    columns: Range<usize>,
+    /// The declared columns it was called for, some of them hidden perhaps.
+    declared: Range<usize>,
+    /// The places on the screen it takes.
+    places: Range<usize>,
     pub(super) align: Align,
     /// The cell's box, its padding (top, right, bottom, left) and what
     /// that leaves.
@@ -376,7 +394,7 @@ pub(super) struct Slot {
 
 impl TableRowUi<'_> {
     /// A column's heading (`Table.Head`, a `<th>`). `None` where the column
-    /// is not shown; so far that is a column the table does not have.
+    /// is hidden ([`Table::view`](super::Table::view)).
     pub fn head(&mut self, text: impl Into<WidgetText>) -> Option<Response> {
         self.text_cell(Kind::Head, text.into())
     }
@@ -415,6 +433,9 @@ impl TableRowUi<'_> {
     }
 
     /// A cell over `n` columns (`colspan`), else as [`TableRowUi::cell`].
+    /// With hidden or moved columns it starts at the leftmost visible one of
+    /// them and covers those of them that stand together from there; the places
+    /// of the others stay empty. `None` when all of them are hidden.
     /// Content wider than the columns widens the last of them that is not
     /// [`Column::exact`](super::Column::exact); over exact columns only, it
     /// runs over their edge.
@@ -426,7 +447,7 @@ impl TableRowUi<'_> {
         let slot = self.next_slot(Kind::Cell, n)?;
         let ctx = self.ui.ctx().clone();
         let frame = ctx.cumulative_frame_nr();
-        let prev = self.prev.get(slot.columns.start).copied().flatten();
+        let prev = self.prev.get(slot.declared.start).copied().flatten();
         // A slider would take its value from the place it has in the
         // measuring pass: none while the pointer is held or released, nor
         // later in that frame, where egui no longer tells the release.
@@ -456,6 +477,7 @@ impl TableRowUi<'_> {
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
         let layer = cell.layer_id();
         let first = ctx.graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
+        let start = self.tab.as_ref().map(|tab| tab.start(&ctx));
         let ((inner, mut size), notes) = layout::cell_notes(&ctx, || {
             content_ui(&mut cell, slot.id, &chain, self.state, |ui| {
                 content_scope(ui, &look, |ui| {
@@ -465,6 +487,9 @@ impl TableRowUi<'_> {
                 .inner
             })
         });
+        if let Some((tab, start)) = self.tab.as_mut().zip(start) {
+            tab.note(&ctx, slot.declared.clone(), &start);
+        }
         // egui does not paint text outside the clip: only a row in full view
         // tells what its content is, and only against one that was cut off
         // at the same places sideways.
@@ -480,8 +505,8 @@ impl TableRowUi<'_> {
         });
         // A line box is never lower than the line height.
         size.y = size.y.max(line);
-        let grows = |c: usize| !self.table.columns[c].is_exact();
-        let grows = slot.columns.clone().any(grows);
+        let grows = |c: &usize| !self.table.columns[*c].is_exact();
+        let grows = self.table.order[slot.places.clone()].iter().any(grows);
         let content = match prev {
             None if at_once => {
                 let pixel = 1.0 / ctx.pixels_per_point(); // behaviour-ok: one device pixel of rounding
@@ -524,7 +549,7 @@ impl TableRowUi<'_> {
                 content
             }
         };
-        self.next.cells[slot.columns.start] = Some(content);
+        self.next.cells[slot.declared.start] = Some(content);
         self.measured(&slot, content.size);
         Some(InnerResponse::new(inner, response))
     }
@@ -552,15 +577,24 @@ impl TableRowUi<'_> {
         Some(response)
     }
 
-    /// The place of the next cell, over `span` columns; `None` behind the
-    /// last column. It counts there too, for the check at the row's end.
+    /// The place of the next cell, over `span` columns; `None` where they
+    /// are hidden or behind the last one. It counts there too, for the check at
+    /// the row's end.
     pub(super) fn next_slot(&mut self, kind: Kind, span: usize) -> Option<Slot> {
         debug_assert!(span > 0, "a table cell spans one column or more");
         let first = self.column;
         self.column += span.max(1);
         let table = &*self.table;
-        let columns = first..self.column.min(table.columns.len());
-        let column = table.columns.get(first)?;
+        let declared = first..self.column;
+        let Some(places) = covered(&table.order, declared.clone()) else {
+            // A hidden cell comes back with the size it had.
+            if let Some(cell) = self.next.cells.get_mut(first) {
+                *cell = self.prev.get(first).copied().flatten();
+            }
+            return None;
+        };
+        let columns = &table.order[places.clone()];
+        let column = &table.columns[columns[0]];
 
         let recipe = [table.looks.cell(kind)];
         let pad = |f| pick_len(&recipe, f, self.state);
@@ -569,9 +603,12 @@ impl TableRowUi<'_> {
         } else {
             pad(|r| &r.pad_right)
         };
-        let width: f32 = columns.clone().map(|c| table.widths[c]).sum();
+        let width: f32 = columns.iter().map(|&c| table.widths[c]).sum();
         let rect = Rect::from_min_size(
-            egui::pos2(self.cells.left() + table.lefts[first], self.cells.top()),
+            egui::pos2(
+                self.cells.left() + table.lefts[columns[0]],
+                self.cells.top(),
+            ),
             Vec2::new(width, self.cells.height()),
         );
         let padding = [
@@ -593,7 +630,8 @@ impl TableRowUi<'_> {
         Some(Slot {
             id: self.key.with(first),
             kind,
-            columns,
+            declared,
+            places,
             align,
             rect,
             padding,
@@ -643,9 +681,9 @@ impl TableRowUi<'_> {
         }
         cell.ctx().accesskit_node_builder(slot.id, |node| {
             node.set_row_index(self.row_index);
-            node.set_column_index(slot.columns.start);
-            if slot.columns.len() > 1 {
-                node.set_column_span(slot.columns.len());
+            node.set_column_index(slot.places.start);
+            if slot.places.len() > 1 {
+                node.set_column_span(slot.places.len());
             }
             node.set_bounds(node_bounds(slot.rect));
         });
@@ -664,6 +702,6 @@ impl TableRowUi<'_> {
         let height = (top + size.y + bottom).max(least);
         let width = left + size.x + right;
         self.next.height = self.next.height.max(height);
-        self.table.cell_width(slot.columns.clone(), width);
+        self.table.cell_width(slot.places.clone(), width);
     }
 }

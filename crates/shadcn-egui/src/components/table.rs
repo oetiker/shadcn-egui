@@ -18,6 +18,8 @@ mod list;
 mod remote;
 mod row;
 mod store;
+mod tab_order;
+mod view;
 
 pub use columns::Column;
 pub use remote::RemoteRow;
@@ -29,6 +31,7 @@ pub use store::{
 };
 #[doc(hidden)]
 pub use store::{RowsFrame, RowsShown};
+pub use view::TableView;
 
 use crate::components::scroll_area::{scrolls_down, ScrollArea};
 use crate::components::shared::{on_pixels, part_painter, part_ui, RecipeBox};
@@ -128,9 +131,10 @@ const TOLERANCE: f32 = 0.01; // behaviour-ok: float tolerance, not a design toke
 ///
 /// A long list goes into [`TableUi::rows`], which draws the rows in view
 /// only and scrolls them between the header and the footer.
+///
+/// [`Table::view`] hides and moves columns.
 #[must_use = "Call .show(ui, |t| ..)"]
-#[derive(Clone)]
-pub struct Table {
+pub struct Table<'a> {
     columns: Vec<Column>,
     caption: Option<WidgetText>,
     variant: TableVariant,
@@ -138,15 +142,16 @@ pub struct Table {
     height: Option<f32>,
     row_height: Option<f32>,
     scroll_to: Option<(usize, Option<Align>)>,
+    view: Option<&'a mut TableView>,
 }
 
-impl Default for Table {
+impl Default for Table<'_> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Table {
+impl<'a> Table<'a> {
     /// A table without columns; [`Table::columns`] gives it some.
     #[inline]
     pub fn new() -> Self {
@@ -158,6 +163,7 @@ impl Table {
             height: None,
             row_height: None,
             scroll_to: None,
+            view: None,
         }
     }
 
@@ -234,6 +240,26 @@ impl Table {
         self
     }
 
+    /// The order of the columns and those that are hidden, by
+    /// [`Column::id`]: every column needs one of its own, which a
+    /// `debug_assert!` checks.
+    ///
+    /// The rows do not change with the view: they give all cells in the
+    /// declared order. The table puts each in its place and leaves out those of
+    /// hidden columns, whose closures do not run. A column keeps its width when
+    /// it moves or comes back, and Tab goes through the cells as they stand on
+    /// the screen. Where a hidden column has the focus, nothing has it after
+    /// that.
+    ///
+    /// The table keeps the view for the time of [`Table::show`], so its closure
+    /// cannot use it; change it before or after. The table shows a change of
+    /// the view in the next pass.
+    #[inline]
+    pub fn view(mut self, view: &'a mut TableView) -> Self {
+        self.view = Some(view);
+        self
+    }
+
     /// Shows the table. `add` draws its parts in upstream's order: the
     /// header, the rows, the footer; any of them can be left out. Another
     /// order fails a `debug_assert!`.
@@ -246,7 +272,19 @@ impl Table {
             height,
             row_height,
             scroll_to,
+            view,
         } = self;
+        let order: Rc<[usize]> = match view {
+            Some(view) => {
+                debug_assert!(
+                    (columns.iter().enumerate()).all(|(i, c)| c.key().is_some()
+                        && columns[..i].iter().all(|other| other.key() != c.key())),
+                    "`Table::view` needs a `Column::id` of its own on every column"
+                );
+                view.screen_order(&columns).into()
+            }
+            None => (0..columns.len()).collect(),
+        };
         let id = ui.make_persistent_id(id_salt);
         let theme = Theme::current(ui.ctx());
         let looks = Rc::new(Looks {
@@ -278,13 +316,13 @@ impl Table {
             borders[3] + pad(|r| &r.pad_left),
         ];
 
-        let natural = natural_width(&columns, &prev.content);
+        let natural = natural_width(&columns, &order, &prev.content);
         let outer = outer_width(ui, left + natural + right);
         layout::wrap_block(ui, outer.min(ui.available_width()));
         let at = ui.available_rect_before_wrap();
         let room = at.width() - left - right;
         let width = outer - left - right;
-        let widths = columns::widths(&columns, &prev.content, width);
+        let widths = columns::widths(&columns, &order, &prev.content, width);
 
         let mut builder = UiBuilder::new()
             .scope_id(id)
@@ -318,7 +356,7 @@ impl Table {
         let mut state = TableState {
             id,
             looks: looks.clone(),
-            lefts: left_edges(&widths),
+            lefts: left_edges(&order, &widths),
             widths,
             width,
             spacing: frame.spacing().item_spacing,
@@ -333,6 +371,8 @@ impl Table {
                 ..Memory::default()
             },
             columns,
+            moved: !order.is_sorted(),
+            order,
             prev,
             spans: Vec::new(),
             open: None,
@@ -359,7 +399,7 @@ impl Table {
             // The first pass knows the table's width only now.
             let mut width = state.width;
             if measuring {
-                natural = natural_width(&state.columns, &state.next.content);
+                natural = natural_width(&state.columns, &state.order, &state.next.content);
                 width = width.max(natural);
             }
             // The scroll bar lies over the table's lower edge: over the
@@ -383,7 +423,7 @@ impl Table {
                 if state.window.placeholders {
                     node.set_busy();
                 }
-                node.set_column_count(state.columns.len());
+                node.set_column_count(state.order.len());
                 node.set_bounds(node_bounds(Rect::from_min_max(min, max)));
             });
             (inner, ui.cursor().top() - min.y)
@@ -400,7 +440,7 @@ impl Table {
 
         // The first pass knows the columns' widths only now.
         let outer = if measuring {
-            let natural = natural_width(&state.columns, &state.next.content);
+            let natural = natural_width(&state.columns, &state.order, &state.next.content);
             outer_width(ui, left + natural + right)
         } else {
             outer
@@ -445,19 +485,21 @@ fn node_bounds(rect: Rect) -> accesskit::Rect {
     }
 }
 
-/// Where each column of `widths` begins, from the table's left edge.
-fn left_edges(widths: &[f32]) -> Vec<f32> {
-    let edge = |left: &mut f32, width: &f32| {
-        let at = *left;
-        *left += width;
-        Some(at)
-    };
-    widths.iter().scan(0.0, edge).collect()
+/// Where each column of `widths` begins, from the table's left edge, with the
+/// columns `order` from left to right.
+fn left_edges(order: &[usize], widths: &[f32]) -> Vec<f32> {
+    let mut lefts = vec![0.0; widths.len()];
+    let mut left = 0.0;
+    for &c in order {
+        lefts[c] = left;
+        left += widths[c];
+    }
+    lefts
 }
 
-/// The width the `columns` need for `content`.
-fn natural_width(columns: &[Column], content: &[f32]) -> f32 {
-    columns::widths(columns, content, 0.0).iter().sum()
+/// The width the visible `columns`, those of `order`, need for `content`.
+fn natural_width(columns: &[Column], order: &[usize], content: &[f32]) -> f32 {
+    columns::widths(columns, order, content, 0.0).iter().sum()
 }
 
 /// The width of a table that needs `natural`: all the room there is, and
@@ -516,7 +558,12 @@ struct OpenPart {
 pub(crate) struct TableState {
     id: Id,
     looks: Rc<Looks>,
+    /// As declared; all that is kept per column goes by its index here.
     columns: Vec<Column>,
+    /// The visible ones of them, from left to right.
+    order: Rc<[usize]>,
+    /// They stand in another order than the declared one.
+    moved: bool,
     /// Per column, its width and its left edge from the table's.
     widths: Vec<f32>,
     lefts: Vec<f32>,
@@ -530,7 +577,8 @@ pub(crate) struct TableState {
     measuring_room: f32,
     prev: Memory,
     next: Memory,
-    /// The cells over several columns, and the width each needs.
+    /// The cells over several columns, by their places in `order`, and the
+    /// width each needs.
     spans: Vec<(Range<usize>, f32)>,
     open: Option<OpenPart>,
     /// The number of rows of each [`Part`] drawn so far, those of it that
@@ -548,13 +596,13 @@ pub(crate) struct TableState {
 }
 
 impl TableState {
-    /// Notes that the cell over `columns` needs `width`.
-    fn cell_width(&mut self, columns: Range<usize>, width: f32) {
-        if columns.len() == 1 {
-            let content = &mut self.next.content[columns.start];
+    /// Notes that the cell over the `places` in the order needs `width`.
+    fn cell_width(&mut self, places: Range<usize>, width: f32) {
+        if places.len() == 1 {
+            let content = &mut self.next.content[self.order[places.start]];
             *content = content.max(width);
         } else {
-            self.spans.push((columns, width));
+            self.spans.push((places, width));
         }
     }
 
@@ -612,8 +660,9 @@ impl TableState {
     /// was drawn with.
     fn settle(&mut self) {
         // Narrow spans first, so a wide one finds what they gave.
-        self.spans.sort_by_key(|(columns, _)| columns.len());
-        for (columns, width) in std::mem::take(&mut self.spans) {
+        self.spans.sort_by_key(|(places, _)| places.len());
+        for (places, width) in std::mem::take(&mut self.spans) {
+            let columns = self.order[places].iter().copied();
             let grows = |c: &usize| !self.columns[*c].is_exact();
             let Some(last) = columns.clone().rev().find(grows) else {
                 continue;
@@ -622,6 +671,12 @@ impl TableState {
                 .map(|c| self.columns[c].natural(self.next.content[c]))
                 .sum();
             self.next.content[last] += (width - has).max(0.0);
+        }
+        // A hidden column comes back with the width it had.
+        for (c, old) in self.prev.content.iter().enumerate() {
+            if !self.order.contains(&c) {
+                self.next.content[c] = *old;
+            }
         }
         if self.keeps_widths() {
             for (new, old) in self.next.content.iter_mut().zip(&self.prev.content) {

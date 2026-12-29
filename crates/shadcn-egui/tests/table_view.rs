@@ -1,0 +1,1126 @@
+//! `TableView`: hidden and moved columns, and Tab through them as they stand
+//! on the screen.
+
+mod common;
+
+use egui::accesskit::Role;
+use egui::{vec2, Align, Event, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Ui, Vec2};
+use shadcn_egui::components::badge::Badge;
+use shadcn_egui::components::button::{Button, ButtonSize};
+use shadcn_egui::components::checkbox::Checkbox;
+use shadcn_egui::components::input::Input;
+use shadcn_egui::components::popover::Popover;
+use shadcn_egui::components::table::{Column, Table, TableRowUi, TableView};
+use shadcn_egui::style::Style;
+use shadcn_egui::{Palette, Theme};
+use std::cell::RefCell;
+
+const WINDOW: Vec2 = vec2(900.0, 800.0);
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    Theme::new(Style::nova(), Palette::light(), Palette::dark(), 10.0).apply(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    ctx.enable_accesskit();
+    frame(&ctx, 0.0, vec![], |_| ());
+    ctx
+}
+
+/// One frame at `time`, and how many passes it took.
+fn frame(
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<Event>,
+    add: impl FnMut(&mut Ui),
+) -> (egui::FullOutput, usize) {
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let out = common::no_textures(ctx.run_ui(input, add));
+    let passes = out.platform_output.num_completed_passes;
+    (out, passes)
+}
+
+/// Columns with these ids.
+fn columns<const N: usize>(ids: [&str; N]) -> [Column; N] {
+    ids.map(|id| Column::auto().id(id))
+}
+
+fn view(order: &[&str], hidden: &[&str]) -> TableView {
+    let mut view = TableView::new();
+    view.set_order(order.iter().copied());
+    for id in hidden {
+        view.set_hidden(id, true);
+    }
+    view
+}
+
+// ------------------------------------------------------------ cells and widths
+
+/// The rects of the cells of one row, by the declared column; `None` where
+/// hidden. A cell holds a space of this width.
+fn cells(ui: &mut Ui, view: &mut TableView, widths: [f32; 3]) -> [Option<Rect>; 3] {
+    let shown = Table::new()
+        .columns(columns(["a", "b", "c"]))
+        .view(view)
+        .show(ui, |t| {
+            let row = t.row().show(|r| {
+                widths.map(|width| {
+                    let cell = r.cell(|ui| ui.allocate_space(vec2(width, 10.0)));
+                    cell.map(|cell| cell.response.rect)
+                })
+            });
+            row.inner
+        });
+    shown.inner
+}
+
+#[test]
+fn hidden_cells_do_not_run() {
+    let ctx = context();
+    let mut view = view(&[], &["b"]);
+    let mut ran = Vec::new();
+    for time in [1.0, 2.0] {
+        ran.clear();
+        frame(&ctx, time, vec![], |ui| {
+            Table::new()
+                .columns(columns(["a", "b", "c"]))
+                .view(&mut view)
+                .show(ui, |t| {
+                    t.header(|r| {
+                        assert!(r.head("A").is_some());
+                        assert!(r.head("B").is_none());
+                        assert!(r.head("C").is_some());
+                    });
+                    t.row().show(|r| {
+                        for id in ["a", "b", "c"] {
+                            let cell = r.cell(|_| ran.push(id));
+                            assert_eq!(cell.is_some(), id != "b");
+                        }
+                    });
+                    t.row().show(|r| {
+                        r.text("A");
+                        // Over hidden columns only.
+                        assert!(r.cell_span(1, |_| ran.push("span")).is_none());
+                        assert!(r.text("C").is_some());
+                    });
+                });
+        });
+    }
+    assert_eq!(ran, ["a", "c"]);
+}
+
+#[test]
+fn row_code_does_not_change() {
+    let ctx = context();
+    let places = |time: f64, view: &mut TableView| {
+        let mut at = [None; 3];
+        frame(&ctx, time, vec![], |ui| at = cells(ui, view, [40.0; 3]));
+        at.map(|rect| rect.map(|r| r.left()))
+    };
+    let mut declared = TableView::new();
+    let [a, b, c] = places(1.0, &mut declared).map(|x| x.expect("shown"));
+    assert!(a < b && b < c);
+    let [a, b, c] = places(2.0, &mut view(&["c", "a", "b"], &[])).map(|x| x.expect("shown"));
+    assert!(c < a && a < b);
+    let [a, b, c] = places(3.0, &mut view(&["c", "a", "b"], &["a"]));
+    assert!(a.is_none() && c < b, "{b:?} {c:?}");
+}
+
+/// Nothing is left to show, and nothing fails.
+#[test]
+fn all_columns_hidden() {
+    let ctx = context();
+    let mut view = view(&["c", "a", "b"], &["a", "b", "c"]);
+    for time in [1.0, 2.0] {
+        frame(&ctx, time, vec![], |ui| {
+            assert_eq!(cells(ui, &mut view, [40.0; 3]), [None; 3]);
+        });
+    }
+}
+
+#[test]
+fn widths_follow_the_id() {
+    let ctx = context();
+    let mut time = 0.0;
+    let mut widths = |view: &mut TableView| {
+        time += 1.0;
+        let mut at = [None; 3];
+        let (_, passes) = frame(&ctx, time, vec![], |ui| {
+            // Room for the content only: nothing is shared out.
+            ui.set_max_width(10.0);
+            at = cells(ui, view, [40.0, 90.0, 140.0]);
+        });
+        (at.map(|rect| rect.map(|r| r.width())), passes)
+    };
+    let (all, _) = widths(&mut TableView::new());
+    let [a, b, c] = all.map(|width| width.expect("shown"));
+    assert!(a + 49.0 < b && b + 49.0 < c, "{all:?}");
+    // The first frame with another order has the widths: no pass is discarded.
+    assert_eq!(widths(&mut view(&["c", "a", "b"], &[])), (all, 1));
+    let hidden = [Some(a), None, Some(c)];
+    assert_eq!(widths(&mut view(&["c", "a"], &["b"])), (hidden, 1));
+    assert_eq!(widths(&mut view(&[], &["b"])), (hidden, 1));
+    // It comes back with the width it had.
+    assert_eq!(widths(&mut view(&["b"], &[])), (all, 1));
+}
+
+/// The widths of a windowed body only grow; those that a row out of view
+/// gave go along with the column too.
+#[test]
+fn widths_of_a_windowed_body_follow_the_id() {
+    let ctx = context();
+    let mut time = 0.0;
+    let mut widths = |view: &mut TableView, go: Option<usize>| {
+        let mut at = [None; 2];
+        for go in [go, None, None, None] {
+            time += 1.0;
+            frame(&ctx, time, vec![], |ui| {
+                ui.set_max_width(10.0);
+                let mut table = Table::new()
+                    .columns(columns(["a", "b"]))
+                    .view(view)
+                    .height(300.0);
+                if let Some(row) = go {
+                    table = table.scroll_to_row(row, Some(Align::Min));
+                }
+                table.show(ui, |t| {
+                    t.rows(1000, |row, i| {
+                        row.show(|r| {
+                            let wide = if i == 0 { 200.0 } else { 50.0 };
+                            for (at, width) in at.iter_mut().zip([wide, 80.0]) {
+                                let cell = r.cell(|ui| ui.allocate_space(vec2(width, 10.0)));
+                                *at = cell.map(|cell| cell.response.rect.width());
+                            }
+                        })
+                    });
+                });
+            });
+        }
+        at
+    };
+    let all = widths(&mut TableView::new(), None);
+    assert!(all[0] >= Some(200.0), "{all:?}");
+    assert_eq!(widths(&mut TableView::new(), Some(500)), all);
+    assert_eq!(widths(&mut view(&["b", "a"], &[]), None), all);
+    assert_eq!(widths(&mut view(&["b", "a"], &["a"]), None), [None, all[1]]);
+    assert_eq!(widths(&mut view(&["b", "a"], &[]), None), all);
+}
+
+/// Text and a cell over the first two of three columns: the cell's rect.
+fn span(ctx: &egui::Context, time: f64, view: &mut TableView) -> [Option<Rect>; 4] {
+    let mut out = [None; 4];
+    frame(ctx, time, vec![], |ui| {
+        Table::new()
+            .columns(columns(["a", "b", "c"]))
+            .view(view)
+            .show(ui, |t| {
+                let row = t.row().show(|r| {
+                    [40.0, 60.0, 80.0].map(|width| {
+                        let cell = r.cell(|ui| ui.allocate_space(vec2(width, 10.0)));
+                        cell.map(|cell| cell.response.rect)
+                    })
+                });
+                let foot = t.footer(|r| {
+                    let span = r.cell_span(2, |ui| ui.label("Total"));
+                    r.text("Sum");
+                    span.map(|span| span.response.rect)
+                });
+                let [a, b, c] = row.inner;
+                out = [a, b, c, foot.inner];
+            });
+    });
+    out
+}
+
+#[test]
+fn span_over_moved_and_hidden_columns() {
+    let ctx = context();
+    let mut time = 0.0;
+    let mut check = |order: &[&str], hidden: &[&str], covers: &[usize]| {
+        time += 1.0;
+        let all = span(&ctx, time, &mut view(order, hidden));
+        let covered = covers.iter().map(|&c| all[c].expect("shown").x_range());
+        let covered = covered.reduce(|a, b| egui::Rangef::new(a.min.min(b.min), a.max.max(b.max)));
+        assert_eq!(all[3].map(|r| r.x_range()), covered, "{order:?} {hidden:?}");
+    };
+    check(&[], &[], &[0, 1]);
+    check(&["c", "b", "a"], &[], &[0, 1]);
+    // They do not stand together: from the leftmost one.
+    check(&["b", "c", "a"], &[], &[1]);
+    check(&["b", "c", "a"], &["c"], &[0, 1]);
+    check(&[], &["a"], &[1]);
+    check(&["b", "a"], &["b"], &[0]);
+    check(&[], &["a", "b"], &[]);
+}
+
+/// A span makes room in a visible column.
+#[test]
+fn a_span_widens_its_last_visible_column() {
+    let ctx = context();
+    let mut seen = [0.0; 2];
+    let mut view = view(&["c", "a"], &["b"]);
+    for time in [1.0, 2.0] {
+        frame(&ctx, time, vec![], |ui| {
+            ui.set_max_width(10.0);
+            Table::new()
+                .columns(columns(["a", "b", "c"]))
+                .view(&mut view)
+                .show(ui, |t| {
+                    let cell = t.row().show(|r| {
+                        let cell = r.cell(|ui| ui.allocate_space(vec2(20.0, 10.0)));
+                        r.text("B");
+                        r.text("C");
+                        cell.expect("shown").response.rect.width()
+                    });
+                    let foot = t.footer(|r| {
+                        let cell = r.cell_span(2, |ui| ui.allocate_space(vec2(300.0, 10.0)));
+                        r.text("C");
+                        cell.expect("shown").response.rect.width()
+                    });
+                    seen = [cell.inner, foot.inner];
+                });
+        });
+    }
+    assert!(seen[0] >= 300.0, "{seen:?}");
+    assert_eq!(seen[0], seen[1]);
+}
+
+fn with_view(columns: Vec<Column>) {
+    let ctx = context();
+    let mut view = TableView::new();
+    frame(&ctx, 1.0, vec![], |ui| {
+        Table::new()
+            .columns(columns.clone())
+            .view(&mut view)
+            .show(ui, |_| ());
+    });
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "Column::id")]
+fn missing_column_id_panics_in_debug() {
+    with_view(vec![Column::auto().id("a"), Column::auto()]);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "Column::id")]
+fn repeated_column_id_panics_in_debug() {
+    with_view(columns(["a", "b", "a"]).to_vec());
+}
+
+/// The columns that show fill the table, and the row with its fill spans
+/// them, whichever is the last one.
+#[test]
+fn last_visible_column_and_row_fill() {
+    let ctx = context();
+    let muted = Palette::light().muted;
+    for (n, (order, hidden, last)) in [
+        (vec![], vec!["c"], 1),
+        (vec!["c", "b", "a"], vec![], 0),
+        (vec!["b", "c", "a"], vec!["a"], 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut view = view(&order, &hidden);
+        let mut seen = None;
+        let mut out = None;
+        for step in 0..2 {
+            let time = f64::from(step) + 10.0 * n as f64 + 1.0;
+            let (full, _) = frame(&ctx, time, vec![], |ui| {
+                ui.set_max_width(500.0);
+                let shown = Table::new()
+                    .columns(columns(["a", "b", "c"]))
+                    .view(&mut view)
+                    .show(ui, |t| {
+                        t.row().selected(true).show(|r| {
+                            [0, 1, 2].map(|_| {
+                                r.cell(|ui| ui.label("Text"))
+                                    .map(|cell| cell.response.rect.right())
+                            })
+                        })
+                    });
+                let row = shown.inner;
+                seen = Some((shown.response.rect, row.response.rect, row.inner));
+            });
+            out = Some(full);
+        }
+        let (table, row, cells) = seen.expect("the table ran");
+        assert_eq!(row.x_range(), table.x_range());
+        let right = cells[last].expect("shown");
+        assert!((right - table.right()).abs() < 0.05, "{right} in {table}");
+        let fills = common::box_fills(&out.expect("a frame"));
+        let filled = |fill: &(Rect, egui::Color32)| {
+            fill.1 == muted && (fill.0.width() - row.width()).abs() < 0.6
+        };
+        assert!(fills.iter().any(filled), "{order:?}: {fills:?}");
+    }
+}
+
+/// Screen readers hear the columns as they stand on the screen.
+#[test]
+fn accessibility_tells_the_screen() {
+    let ctx = context();
+    let mut view = view(&["c", "b", "a"], &["b"]);
+    let (out, _) = frame(&ctx, 1.0, vec![], |ui| {
+        let table = Table::new().columns(columns(["a", "b", "c"]));
+        table.view(&mut view).show(ui, |t| {
+            t.header(|r| {
+                r.head("A");
+                r.head("B");
+                r.head("C");
+            });
+            t.footer(|r| {
+                r.cell_span(2, |ui| ui.label("Total"));
+                r.text("Sum");
+            });
+        });
+    });
+    let update = out.platform_output.accesskit_update.expect("nodes");
+    let left = |n: &egui::accesskit::Node| n.bounds().map_or(0.0, |b| b.x0);
+    // From left to right.
+    let of = |role: Role| {
+        let nodes = update.nodes.iter().map(|n| &n.1);
+        let mut nodes: Vec<_> = nodes.filter(|n| n.role() == role).collect();
+        nodes.sort_by(|a, b| left(a).total_cmp(&left(b)));
+        nodes
+    };
+    assert_eq!(of(Role::Table)[0].column_count(), Some(2));
+    for role in [Role::ColumnHeader, Role::Cell] {
+        let cells = of(role);
+        let cells: Vec<_> = (cells.iter())
+            .map(|n| (n.column_index(), n.column_span()))
+            .collect();
+        // The span over a hidden column is a cell of one.
+        assert_eq!(cells, [(Some(0), None), (Some(1), None)]);
+    }
+}
+
+// ------------------------------------------------------------------ Tab order
+
+/// The columns of a [`Page`]: a button, a checkbox, a field, two buttons, a
+/// text, a button.
+const IDS: [&str; 6] = ["a", "b", "c", "de", "text", "f"];
+const NAMES: [&[&str]; 6] = [&["a"], &["b"], &["c"], &["d", "e"], &[], &["f"]];
+
+/// Name, response and whether the widget had the focus when it was drawn.
+type Drawn = RefCell<Vec<(String, Response, bool)>>;
+
+struct Page {
+    ctx: egui::Context,
+    time: f64,
+    /// The visible columns, as they stand on the screen.
+    order: Vec<usize>,
+    rows: Vec<u32>,
+    text: RefCell<String>,
+    checked: RefCell<bool>,
+    /// The rows are those of a windowed body.
+    windowed: bool,
+    discard: bool,
+    /// An area of its own is called after button a of row 2.
+    area: bool,
+    /// This button of row 2 has a popover.
+    popover: Option<&'static str>,
+    row_stop: bool,
+    /// Columns b and c share a cell.
+    span: bool,
+    /// The footer holds buttons in columns a and f.
+    foot: bool,
+    lock: bool,
+    /// Widgets after the table.
+    tail: bool,
+    /// Button a of this row is not drawn.
+    no_button: Option<u32>,
+    ask: Option<String>,
+    rects: Vec<(String, Rect)>,
+    /// Per pass, the widgets that saw themselves focused.
+    shown: Vec<Vec<String>>,
+    /// Per pass, the focus at its end.
+    end: Vec<Option<String>>,
+}
+
+impl Page {
+    fn new(order: &[usize]) -> Self {
+        Self::with(order, |_| ())
+    }
+
+    fn with(order: &[usize], set: impl FnOnce(&mut Self)) -> Self {
+        let mut page = Self {
+            ctx: context(),
+            time: 1.0,
+            order: order.to_vec(),
+            rows: vec![1, 2, 3],
+            text: RefCell::new("abc".into()),
+            checked: RefCell::new(false),
+            windowed: false,
+            discard: false,
+            area: false,
+            popover: None,
+            row_stop: false,
+            span: false,
+            foot: false,
+            lock: false,
+            tail: true,
+            no_button: None,
+            ask: None,
+            rects: vec![],
+            shown: vec![],
+            end: vec![],
+        };
+        set(&mut page);
+        page.idle(3);
+        page
+    }
+
+    fn idle(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.run(vec![]);
+        }
+    }
+
+    /// One frame. The passes it took are those of `shown`.
+    fn run(&mut self, events: Vec<Event>) {
+        self.shown.clear();
+        self.end.clear();
+        self.time += 1.0 / 60.0;
+        let (ctx, time) = (self.ctx.clone(), self.time);
+        frame(&ctx, time, events, |ui| self.ui(ui));
+    }
+
+    fn cell(&self, ui: &mut Ui, row: u32, col: usize, names: &Drawn) {
+        let note = |name: &str, r: Response| {
+            let focus = r.has_focus();
+            names.borrow_mut().push((name.to_owned(), r, focus));
+        };
+        let button = |ui: &mut Ui, letter: &str| {
+            let r = ui.add(Button::new(format!("{row}{letter}")).size(ButtonSize::Xs));
+            if row == 2 && self.popover == Some(letter) {
+                Popover::new(&r).show(|ui| {
+                    note("pop1", ui.add(Button::new("pop1")));
+                    note("pop2", ui.add(Button::new("pop2")));
+                });
+            }
+            note(&format!("{row}{letter}"), r);
+        };
+        match col {
+            0 if self.no_button != Some(row) => {
+                button(ui, "a");
+                if self.area && row == 2 {
+                    egui::Area::new(Id::unique("area"))
+                        .fixed_pos(egui::pos2(10.0, 600.0))
+                        .show(ui.ctx(), |ui| {
+                            note("pop1", ui.add(Button::new("pop1")));
+                            note("pop2", ui.add(Button::new("pop2")));
+                        });
+                }
+            }
+            1 => {
+                let checked = &mut *self.checked.borrow_mut();
+                note(&format!("{row}b"), ui.add(Checkbox::new(checked)));
+            }
+            2 => {
+                let text = &mut *self.text.borrow_mut();
+                let field = if self.lock {
+                    ui.add(egui::TextEdit::singleline(text).lock_focus(true))
+                } else {
+                    ui.add(Input::new(text).max_width(60.0))
+                };
+                note(&format!("{row}c"), field);
+            }
+            3 => {
+                button(ui, "d");
+                button(ui, "e");
+            }
+            5 => button(ui, "f"),
+            _ => drop(ui.label("text")),
+        }
+    }
+
+    fn cells(&self, r: &mut TableRowUi<'_>, row: u32, names: &Drawn) {
+        let mut col = 0;
+        while col < IDS.len() {
+            if self.span && col == 1 {
+                r.cell_span(2, |ui| {
+                    self.cell(ui, row, 1, names);
+                    self.cell(ui, row, 2, names);
+                });
+                col += 2;
+            } else {
+                r.cell(|ui| self.cell(ui, row, col, names));
+                col += 1;
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        let names = Drawn::default();
+        let note = |name: &str, r: Response| {
+            let focus = r.has_focus();
+            names.borrow_mut().push((name.to_owned(), r, focus));
+        };
+        note("before0", ui.add(Button::new("before0")));
+        note("before", ui.add(Button::new("before")));
+        let mut view = TableView::new();
+        view.set_order(self.order.iter().map(|&c| IDS[c]));
+        for (c, id) in IDS.iter().enumerate() {
+            view.set_hidden(id, !self.order.contains(&c));
+        }
+        let sense = if self.row_stop {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        Table::new()
+            .columns(columns(IDS))
+            .view(&mut view)
+            .height(300.0)
+            .row_height(48.0)
+            .show(ui, |t| {
+                t.header(|r| {
+                    for id in IDS {
+                        r.head(id);
+                    }
+                });
+                if self.windowed {
+                    t.rows_by_key(
+                        self.rows.len(),
+                        |i| self.rows[i],
+                        |row, i| {
+                            let id = self.rows[i];
+                            let row = row.sense(sense).show(|r| self.cells(r, id, &names));
+                            if self.row_stop {
+                                note(&format!("{id}row"), row.response);
+                            }
+                        },
+                    );
+                } else {
+                    for &id in &self.rows {
+                        let row = t.row().sense(sense).show(|r| self.cells(r, id, &names));
+                        if self.row_stop {
+                            note(&format!("{id}row"), row.response);
+                        }
+                    }
+                }
+                if self.foot {
+                    t.footer(|r| {
+                        r.cell(|ui| note("foot a", ui.add(Button::new("foot a"))));
+                        r.cell_span(4, |ui| ui.label("Total"));
+                        r.cell(|ui| note("foot f", ui.add(Button::new("foot f"))));
+                    });
+                }
+            });
+        if self.tail {
+            note("after", ui.add(Button::new("after")));
+            note("after0", ui.add(Button::new("after0")));
+        }
+        let names = names.into_inner();
+        if let Some(ask) = self.ask.take() {
+            let widget = names.iter().find(|n| n.0 == ask).expect("it is drawn");
+            widget.1.request_focus();
+        }
+        let shown = names.iter().filter(|n| n.2).map(|n| n.0.clone());
+        self.shown.push(shown.collect());
+        let focused = ui.memory(|m| m.focused());
+        self.end.push(focused.map(|id| {
+            let widget = names.iter().find(|n| n.1.id == id);
+            widget.map_or_else(|| format!("?{id:?}"), |n| n.0.clone())
+        }));
+        self.rects = names.iter().map(|n| (n.0.clone(), n.1.rect)).collect();
+        if self.discard && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("a test");
+        }
+    }
+
+    /// The widget that has the focus.
+    fn at(&self) -> Option<&str> {
+        self.end.last().expect("a pass").as_deref()
+    }
+
+    fn rect(&self, name: &str) -> Rect {
+        let found = self.rects.iter().find(|r| r.0 == name);
+        found.unwrap_or_else(|| panic!("{name} is not drawn")).1
+    }
+
+    fn click(&mut self, name: &str) {
+        let pos = self.rect(name).center();
+        self.run(common::pointer_down(pos));
+        self.run(common::pointer_up(pos));
+        self.idle(1);
+    }
+
+    fn focus(&mut self, name: &str) {
+        self.ask = Some(name.into());
+        self.idle(2);
+        assert_eq!(self.at(), Some(name));
+    }
+
+    /// Presses Tab or Shift+Tab and returns the place where the focus rests.
+    /// Every pass shows the old place, none, or the new one, in that order.
+    fn tab(&mut self, back: bool) -> String {
+        let old = self.at().map(str::to_owned);
+        let mut trace = vec![];
+        self.run(tab_key(back));
+        trace.append(&mut self.shown);
+        for _ in 0..4 {
+            self.run(vec![]);
+            trace.append(&mut self.shown);
+        }
+        let rest = self.at().unwrap_or("none").to_owned();
+        let mut stage = 0;
+        for shown in &trace {
+            assert!(shown.len() <= 1, "two rings: {trace:?}");
+            let now = match shown.first() {
+                None => 1,
+                Some(name) if *name == rest => 2,
+                Some(name) if Some(name) == old.as_ref() => 0,
+                Some(_) => panic!("a wrong widget on the way to {rest}: {trace:?}"),
+            };
+            assert!(now >= stage, "the focus went back: {trace:?}");
+            stage = now;
+        }
+        rest
+    }
+
+    fn walk(&mut self, back: bool, steps: usize) -> Vec<String> {
+        (0..steps).map(|_| self.tab(back)).collect()
+    }
+
+    /// The names on the page in screen order.
+    fn expected(&self) -> Vec<String> {
+        let mut all = vec!["before0".to_owned(), "before".into()];
+        for row in &self.rows {
+            if self.row_stop {
+                all.push(format!("{row}row"));
+            }
+            let mut spanned = false;
+            for &c in &self.order {
+                let names: &[&str] = if self.span && (c == 1 || c == 2) {
+                    if std::mem::replace(&mut spanned, true) {
+                        continue;
+                    }
+                    &["b", "c"]
+                } else {
+                    NAMES[c]
+                };
+                all.extend(names.iter().map(|name| format!("{row}{name}")));
+            }
+        }
+        if self.foot {
+            let foot = self.order.iter().filter_map(|c| match c {
+                0 => Some("foot a".to_owned()),
+                5 => Some("foot f".to_owned()),
+                _ => None,
+            });
+            all.extend(foot);
+        }
+        if self.tail {
+            all.extend(["after".to_owned(), "after0".into()]);
+        }
+        all
+    }
+
+    /// Tab goes through the whole page in screen order, both ways.
+    fn check_round(&mut self) {
+        let want = self.expected();
+        self.focus("before0");
+        let mut forward = want[1..].to_vec();
+        forward.push("before0".into()); // It wraps, as in egui.
+        assert_eq!(self.walk(false, want.len()), forward, "{:?}", self.order);
+        self.focus("after0");
+        let back: Vec<_> = want[..want.len() - 1].iter().rev().cloned().collect();
+        assert_eq!(self.walk(true, back.len()), back, "{:?}", self.order);
+    }
+}
+
+fn tab_key(back: bool) -> Vec<Event> {
+    let shift = if back {
+        Modifiers::SHIFT
+    } else {
+        Modifiers::NONE
+    };
+    common::key_with(shift, Key::Tab)
+}
+
+const DECLARED: &[usize] = &[0, 1, 2, 3, 4, 5];
+const ORDERS: [&[usize]; 6] = [
+    DECLARED,
+    &[3, 0, 5, 4, 2, 1],
+    &[5, 4, 3, 2, 1, 0],
+    &[4, 5, 0, 2, 1, 3],
+    &[2, 5, 1],
+    &[4, 2],
+];
+
+#[test]
+fn whole_page_both_ways_moved_and_hidden_columns() {
+    for order in ORDERS {
+        Page::new(order).check_round();
+    }
+}
+
+#[test]
+fn a_footer_goes_in_screen_order_too() {
+    for order in ORDERS {
+        Page::with(order, |p| p.foot = true).check_round();
+    }
+}
+
+#[test]
+fn row_itself_is_a_stop() {
+    for windowed in [false, true] {
+        let set = |p: &mut Page| (p.row_stop, p.windowed) = (true, windowed);
+        Page::with(ORDERS[1], set).check_round();
+    }
+}
+
+#[test]
+fn multi_pass_frames() {
+    for order in ORDERS {
+        Page::with(order, |p| p.discard = true).check_round();
+    }
+}
+
+#[test]
+fn nothing_focused() {
+    assert_eq!(Page::new(ORDERS[1]).tab(false), "before0");
+    assert_eq!(Page::new(ORDERS[1]).tab(true), "after0");
+}
+
+#[test]
+fn order_changes_while_a_cell_has_the_focus() {
+    for back in [false, true] {
+        let mut p = Page::new(ORDERS[1]);
+        p.focus("2a");
+        // The key arrives in the same pass as the new order.
+        p.order = ORDERS[3].to_vec(); // f a c b d e
+        assert_eq!(p.tab(back), if back { "2f" } else { "2c" });
+        p.order = ORDERS[2].to_vec(); // f d e c b a
+        assert_eq!(p.tab(back), if back { "1a" } else { "2b" });
+    }
+}
+
+/// The widgets are the same ones wherever their column stands.
+#[test]
+fn a_moved_cell_keeps_its_focus() {
+    let mut p = Page::new(DECLARED);
+    p.focus("2c");
+    for order in [ORDERS[1], ORDERS[4], DECLARED] {
+        p.order = order.to_vec();
+        p.idle(2);
+        assert_eq!(p.at(), Some("2c"));
+    }
+    p.run(vec![Event::Text("x".into())]);
+    assert!(p.text.borrow().contains('x'));
+}
+
+#[test]
+fn hiding_columns_while_focused_elsewhere_and_on_it() {
+    let mut p = Page::new(ORDERS[1]); // d e a f c b
+    p.focus("2a");
+    p.order = vec![3, 0, 4, 2, 1]; // f goes in the pass of the key
+    assert_eq!(p.tab(false), "2c");
+    p.order = vec![3, 0, 4, 1]; // The column with the focus goes.
+    p.idle(2);
+    assert_eq!(p.at(), None);
+}
+
+#[test]
+fn shown_column_comes_back() {
+    let mut p = Page::new(&[3, 0, 4, 2, 1]);
+    p.focus("2a");
+    p.order = ORDERS[1].to_vec(); // f is back, right after a
+    p.run(vec![]);
+    assert_eq!(p.tab(false), "2f");
+}
+
+#[test]
+fn rows_appear_and_go() {
+    let page = |order: &[usize]| Page::with(order, |p| p.windowed = true);
+    // The next row goes in the pass of the key.
+    let mut p = page(ORDERS[1]);
+    p.focus("1b");
+    p.rows = vec![1, 3];
+    assert_eq!(p.tab(false), "3d");
+    // A new row comes in the pass of the key, below and above.
+    let mut p = page(ORDERS[1]);
+    p.focus("1b");
+    p.rows = vec![1, 9, 2, 3];
+    assert_eq!(p.tab(false), "9d");
+    let mut p = page(ORDERS[1]);
+    p.focus("2d");
+    p.rows = vec![1, 9, 2, 3];
+    assert_eq!(p.tab(true), "9b");
+    // A new last row, entered from outside.
+    let mut p = page(ORDERS[1]);
+    p.focus("after");
+    p.rows = vec![1, 2, 3, 9];
+    assert_eq!(p.tab(true), "9b");
+    // Rows above go; the one with the focus stays.
+    let mut p = page(ORDERS[1]);
+    p.focus("3d");
+    p.rows = vec![3];
+    assert_eq!(p.tab(true), "before");
+    // All rows go.
+    let mut p = page(ORDERS[1]);
+    p.focus("before");
+    p.rows = vec![];
+    assert_eq!(p.tab(false), "after");
+}
+
+#[test]
+fn a_widget_goes_in_the_pass_of_the_key() {
+    // On the screen d e a f c b; button a of row 2 is not drawn any more.
+    for (order, from, back, to) in [
+        (ORDERS[1], "2e", false, "2f"),
+        (ORDERS[1], "2f", true, "2e"),
+        // At the ends of the row.
+        (ORDERS[2], "2b", false, "3f"),
+        (&[0, 5, 1][..], "2f", true, "1b"),
+    ] {
+        let mut p = Page::new(order);
+        p.focus(from);
+        p.no_button = Some(2);
+        assert_eq!(p.tab(back), to, "{order:?}");
+    }
+}
+
+#[test]
+fn an_area_opened_in_a_cell() {
+    // On the screen d e a f c b; the area is called after a.
+    let mut p = Page::with(ORDERS[1], |p| p.area = true);
+    p.focus("pop1");
+    assert_eq!(p.walk(false, 2), ["pop2", "2f"]);
+    p.focus("pop1");
+    assert_eq!(p.tab(true), "2a");
+}
+
+/// Tab from the trigger of an open popover goes into it, and from its last
+/// widget to the one after the trigger on the screen.
+#[test]
+fn tab_enters_an_open_popover() {
+    for order in [DECLARED, ORDERS[1], ORDERS[2], ORDERS[3]] {
+        for letter in ["a", "e", "f"] {
+            let trigger = format!("2{letter}");
+            let mut p = Page::with(order, |p| p.popover = Some(letter));
+            p.click(&trigger);
+            p.idle(20);
+            assert_eq!(p.at(), Some(&*trigger));
+            let want = p.expected();
+            let place = want.iter().position(|name| *name == trigger);
+            let place = place.expect("on the page");
+            let (prev, next) = (&want[place - 1], &want[place + 1]);
+            let what = format!("{trigger} in {order:?}");
+            assert_eq!(p.walk(false, 3), ["pop1", "pop2", next], "{what}");
+            p.focus("pop1");
+            assert_eq!(p.tab(true), trigger, "{what}");
+            assert_eq!(p.tab(true), *prev, "{what}");
+            // From a widget before the trigger, and past it.
+            assert_eq!(p.tab(false), trigger, "{what}");
+            p.focus(next);
+            assert_eq!(p.tab(false), want[place + 2], "{what}");
+        }
+    }
+}
+
+#[test]
+fn click_and_text_field() {
+    let mut p = Page::new(ORDERS[1]);
+    for (name, next, prev) in [("2f", "2c", "2a"), ("2c", "2b", "2f"), ("2e", "2a", "2d")] {
+        for back in [false, true] {
+            p.click(name);
+            assert_eq!(p.at(), Some(name));
+            assert_eq!(p.tab(back), if back { prev } else { next });
+        }
+    }
+    assert_eq!(*p.text.borrow(), "abc");
+    // A field that keeps Tab for itself keeps the focus.
+    p.lock = true;
+    p.idle(2);
+    p.focus("2c");
+    p.idle(1);
+    assert_eq!(p.tab(false), "2c");
+}
+
+/// No idle pass between the keys, as with a held Tab key.
+#[test]
+fn a_key_in_every_pass() {
+    for order in ORDERS {
+        let mut p = Page::new(order);
+        let want = p.expected();
+        p.focus("before0");
+        for name in &want[1..] {
+            p.run(tab_key(false));
+            assert_eq!(p.at(), Some(&**name));
+        }
+        p.focus("after0");
+        for name in want[..want.len() - 1].iter().rev() {
+            // egui itself moves back one pass late.
+            p.run(tab_key(true));
+            p.idle(1);
+            assert_eq!(p.at(), Some(&**name));
+        }
+    }
+}
+
+/// An arrow key is egui's own search by place.
+#[test]
+fn arrow_keys() {
+    let mut p = Page::new(&[5, 0, 1]);
+    p.focus("2f");
+    p.run(common::key(Key::ArrowRight));
+    p.idle(1);
+    assert_eq!(p.at(), Some("2a"));
+    p.run(common::key(Key::ArrowDown));
+    p.idle(1);
+    assert_eq!(p.at(), Some("3a"));
+}
+
+#[test]
+fn page_that_ends_with_the_table() {
+    let mut p = Page::with(ORDERS[2], |p| p.tail = false);
+    p.focus("3b");
+    assert_eq!(p.walk(false, 2), ["3a", "before0"]);
+    assert_eq!(p.walk(true, 2), ["3a", "3b"]);
+}
+
+#[test]
+fn tab_with_a_span() {
+    // Columns b and c stand together, apart, or one of them is hidden.
+    let orders: [&[usize]; 5] = [
+        DECLARED,
+        &[3, 2, 1, 0, 5],
+        &[2, 5, 1, 0],
+        &[5, 1, 0],
+        &[5, 2, 0],
+    ];
+    for order in orders {
+        Page::with(order, |p| p.span = true).check_round();
+    }
+}
+
+#[test]
+fn tab_inside_a_windowed_body() {
+    let mut p = Page::with(&[5, 0], |p| {
+        p.windowed = true;
+        p.foot = true;
+        p.rows = (1..=50).collect();
+    });
+    let want = p.expected();
+    p.focus("before");
+    // The rows themselves are a stop too: they scroll. Its id has no name.
+    assert!(p.tab(false).starts_with('?'));
+    let got = p.walk(false, want.len() - 2);
+    assert_eq!(got, want[2..]);
+    p.focus("foot f");
+    let back: Vec<_> = want[2..want.len() - 4].iter().rev().cloned().collect();
+    assert_eq!(p.walk(true, back.len()), back);
+}
+
+/// The row with the focus is scrolled away: it is drawn beside the view, and
+/// Tab still goes through it as it stands on the screen, and out of it.
+#[test]
+fn tab_in_a_row_that_is_scrolled_away() {
+    let set = |p: &mut Page| (p.windowed, p.rows) = (true, (1..=2000).collect());
+    for back in [false, true] {
+        for start in ["1f", "3f"] {
+            let mut p = Page::with(&[3, 5, 0], set); // d e f a
+            p.focus(start);
+            let at = p.rect("2f").center();
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                source: egui::MouseWheelSource::Wheel,
+                delta: vec2(0.0, -40_000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            };
+            p.run(vec![Event::PointerMoved(at), wheel]);
+            p.idle(60);
+            assert_eq!(p.at(), Some(start), "it keeps the focus");
+            assert!(p.rects.iter().all(|r| r.0 != "6f"), "it is far away");
+            let row = &start[..1];
+            let next = if back { "e" } else { "a" };
+            assert_eq!(p.tab(back), format!("{row}{next}"));
+            p.idle(60);
+            // It goes on: never twice at the same place, and never lost.
+            let mut seen = vec![p.at().map(str::to_owned)];
+            for _ in 0..12 {
+                p.tab(back);
+                seen.push(p.at().map(str::to_owned));
+                assert!(seen.last() != Some(&None), "{seen:?}");
+                let [.., a, b] = &seen[..] else {
+                    unreachable!()
+                };
+                assert_ne!(a, b, "{seen:?}");
+            }
+        }
+    }
+}
+
+/// egui's order serves a table whose columns stand as declared: no pass and
+/// no repaint is for the Tab order.
+#[test]
+fn an_unmoved_table_does_nothing_for_tab() {
+    for order in [DECLARED, &[0, 2, 5]] {
+        let mut p = Page::new(order);
+        p.focus("2a");
+        for back in [false, true] {
+            p.run(tab_key(back));
+            assert_eq!(p.shown.len(), 1);
+            p.idle(1);
+        }
+        p.no_button = Some(2);
+        p.idle(3);
+        assert_eq!(p.at(), None);
+    }
+}
+
+// ------------------------------------------------------------------- snapshot
+
+/// Status is hidden, Amount stands first, and the footer's first cell spans
+/// Invoice, Status and Method.
+fn moved(ui: &mut Ui) {
+    let mut view = view(&["amount", "invoice", "status", "method"], &["status"]);
+    Table::new()
+        .columns([
+            Column::auto().id("invoice"),
+            Column::auto().id("status"),
+            Column::auto().id("method"),
+            Column::auto().id("amount").align(Align::Max),
+        ])
+        .view(&mut view)
+        .caption("A list of your recent invoices.")
+        .show(ui, |t| {
+            t.header(|r| {
+                for head in ["Invoice", "Status", "Method", "Amount"] {
+                    r.head(head);
+                }
+            });
+            for (id, method, amount, picked) in [
+                ("INV001", "Credit Card", "$250.00", false),
+                ("INV002", "PayPal", "$150.00", true),
+                ("INV003", "Bank Transfer", "$350.00", false),
+            ] {
+                t.row().selected(picked).show(|r| {
+                    r.text(id);
+                    r.cell(|ui| ui.add(Badge::new("Paid")));
+                    r.cell(|ui| ui.add(Badge::new(method)));
+                    r.text(amount);
+                });
+            }
+            t.footer(|r| {
+                r.cell_span(3, |ui| ui.label("Total of three invoices"));
+                r.text("$750.00");
+            });
+        });
+}
+
+#[test]
+fn table_view_snapshots() {
+    common::snapshot_all("table_view", vec2(420.0, 300.0), moved);
+}
