@@ -935,7 +935,9 @@ mod tests {
     /// Whatever the badges tell, the table stands still below them.
     #[test]
     fn the_table_does_not_move() {
-        for width in (280..=620).step_by(10).chain([900, 1200]) {
+        // On both sides of the widths where the badges take a line less (320,
+        // 570) and the table stops to scroll sideways (400), and between them.
+        for width in [280, 310, 320, 360, 400, 560, 570, 900] {
             let size = egui::vec2(width as f32, 700.0);
             let mut section = RemoteTable::new();
             section.inserts = 0.0;
