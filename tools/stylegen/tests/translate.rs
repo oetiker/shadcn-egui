@@ -7,8 +7,8 @@ use stylegen::model::{flag, Field, Value, FLAGS};
 use stylegen::resolve::{translate, Vars};
 use stylegen::utility::{utility, U};
 use stylegen::variant::{
-    class_variants, rank_of, tw_cmp, variant, Pseudo, Skip, Variants, IGNORED, R_CLASSES,
-    R_IMPORTANT, R_PSEUDO_ELEMENT, TRANSLATED, V,
+    class_variants, rank_of, tw_cmp, variant, Pseudo, Skip, Variants, IGNORED, IGNORED_CLASSES,
+    R_CLASSES, R_IMPORTANT, R_PSEUDO_ELEMENT, TRANSLATED, V,
 };
 
 fn set(u: &str) -> Vec<(Field, Value)> {
@@ -380,6 +380,16 @@ fn tables_are_consistent() {
             "`{name}` listed twice"
         );
         assert!(rank_of(name).is_some());
+    }
+    for (name, why) in IGNORED_CLASSES {
+        assert!(!why.is_empty(), "`{name}` has no reason");
+        assert!(
+            split(name)
+                .variants
+                .iter()
+                .any(|v| variant(v) == V::Unsupported),
+            "`{name}` is translated or ignored without its entry"
+        );
     }
     for (name, why) in IGNORED {
         assert!(!why.is_empty(), "`{name}` has no reason");
@@ -1802,6 +1812,40 @@ fn last_row_rules_of_body_and_footer_move_to_the_row() {
     // `border-0` under `LAST` beats the plain `border-b`.
     let d = &parts[2].marker.decls;
     assert!(d[1].rank > d[0].rank && d[2].rank > d[0].rank);
+}
+
+/// Without `last:` a `[&>tr]` class reaches every row of the footer, and
+/// the row's recipe does not know the section it stands in.
+#[test]
+fn a_rule_for_every_footer_row_is_unsupported() {
+    for class in [
+        "[&>tr]:border-b-0",
+        "[&>tr]:hover:bg-transparent",
+        "dark:[&>tr]:bg-muted",
+    ] {
+        let m = run(&[class]);
+        assert!(m.moved.is_empty() && m.ignored.is_empty(), "{class}");
+        assert_eq!(m.unsupported.len(), 1, "{class}");
+        assert_eq!(m.unsupported[0].0, class);
+    }
+}
+
+/// The reason to ignore a table class holds for that class alone: another
+/// one under the same variant is a new look and stops the generator.
+#[test]
+fn table_ignores_hold_for_one_class_only() {
+    for class in [
+        "[&_tr]:border-b-2",
+        "[&_tr]:bg-muted",
+        "[&_tr]:hover:border-b",
+        "[&:has([role=checkbox])]:pl-4",
+        "[&:has([role=checkbox])]:w-8",
+    ] {
+        let m = run(&[class]);
+        assert!(m.ignored.is_empty(), "{class}");
+        assert_eq!(m.unsupported.len(), 1, "{class}");
+        assert_eq!(m.unsupported[0].0, class);
+    }
 }
 
 #[test]

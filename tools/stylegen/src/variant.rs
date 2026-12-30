@@ -52,7 +52,7 @@
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
-use crate::class::Class;
+use crate::class::{split, Class};
 use crate::model::flag;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,8 +402,6 @@ pub const IGNORED: &[(&str, &str)] = &[
         "a hidden native `<select>` after a select trigger; the crate renders none, so the trigger is the group's last child (`LAST`)",
     ),
     ("rtl", "right-to-left layout; the crate lays out left to right"),
-    ("[&_tr]", "the row's own `border-b` draws the line"),
-    ("[&:has([role=checkbox])]", "`Column::checkbox()` drops the padding"),
     ("[&_svg]", crate::utility::SVG_CHILD),
     ("has-data-[slot=card-action]", "card header grid template; the crate lays out the header itself"),
     ("has-data-[slot=card-description]", "card header grid template; the crate lays out the header itself"),
@@ -428,6 +426,16 @@ pub const IGNORED: &[(&str, &str)] = &[
     (
         "@md/field-group",
         "a responsive field at least `@md` (28rem) wide in its FieldGroup: the component reads the group's width and draws the horizontal orientation, whose classes these repeat (D-69)",
+    ),
+];
+
+/// Classes stylegen ignores one by one, with the reason. Another class under
+/// the same variant is unsupported: the reason does not speak for it.
+pub const IGNORED_CLASSES: &[(&str, &str)] = &[
+    ("[&_tr]:border-b", "the row's own `border-b` draws the line"),
+    (
+        "[&:has([role=checkbox])]:pr-0",
+        "`Column::checkbox()` drops the padding",
     ),
 ];
 
@@ -949,12 +957,16 @@ pub fn state_ranks() -> Vec<(&'static str, u128)> {
         .collect()
 }
 
-/// Combine a class's variants. The first variant that is ignored or
-/// unsupported decides for the whole class. A child target
+/// Combine a class's variants. A class of [`IGNORED_CLASSES`] is ignored;
+/// else the first variant that is ignored or unsupported decides for the
+/// whole class. A child target
 /// ([`CHILD_TARGETS`]) splits them: the flags before it are the parent's
 /// context, those after it and its own the child's state; both make the
 /// child's condition.
 pub fn class_variants(c: &Class) -> Result<Variants, Skip> {
+    if let Some((_, why)) = IGNORED_CLASSES.iter().find(|(n, _)| split(n) == *c) {
+        return Err(Skip::Ignore(why));
+    }
     let vs = normalise(&c.variants);
     let mut out = Variants {
         all: 0,
@@ -1013,6 +1025,13 @@ pub fn class_variants(c: &Class) -> Result<Variants, Skip> {
             V::Ignore(why) => return Err(Skip::Ignore(why)),
             V::Unsupported => return Err(Skip::Unsupported(format!("variant `{v}`"))),
         }
+    }
+    // The row's recipe knows the last row, not the section a row stands in:
+    // a rule for each row of one section would style the rows of all.
+    if out.child == Some(ChildSel::Slot("table-row".into())) && out.all & flag("LAST") == 0 {
+        return Err(Skip::Unsupported(
+            "reaches every row of one table section".into(),
+        ));
     }
     out.rank = rank_with(vs.iter().map(String::as_str), extra, c.important);
     Ok(out)
