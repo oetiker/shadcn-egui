@@ -637,7 +637,9 @@ impl TableRowUi<'_> {
             }
             // Selectable text would take the drag.
             cell.style_mut().interaction.selectable_labels = false;
-            let drag = drag::grip(&cell, rect, slot.id.with("drag"), column);
+            // It goes with the column, wherever that is declared.
+            let id = self.key.with(("drag", self.table.columns[column].key()));
+            let drag = drag::grip(&cell, rect, id, self.table.id, column);
             self.table.drag = self.table.drag.or(drag);
         }
         let start = self.tab.as_ref().map(|tab| tab.start(&ctx));

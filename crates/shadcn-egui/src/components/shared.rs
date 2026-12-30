@@ -20,6 +20,15 @@ const INITIAL_OPACITY: f32 = 1.0; // behaviour-ok: CSS initial value of opacity
 /// `PopoverContent`: a component prop, not a class.
 pub const DEFAULT_SIDE_OFFSET: f32 = 4.0; // behaviour-ok: upstream prop default, not a class
 
+/// egui's scroll animation, which does not know reduced motion, or none.
+pub(crate) fn scroll_animation(ui: &Ui) -> egui::style::ScrollAnimation {
+    if ui.style().animation_time > 0.0 {
+        ui.style().scroll_animation
+    } else {
+        egui::style::ScrollAnimation::none()
+    }
+}
+
 /// A part's `opacity` under `s`, multiplied down the part tree as CSS does:
 /// `chain` is the part's recipe stack, then its parent's, and so on.
 pub fn opacity(chain: &[&[&Recipe]], s: State) -> f32 {

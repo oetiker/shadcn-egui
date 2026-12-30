@@ -10,9 +10,8 @@ use super::{Column, TableView};
 use crate::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::checkbox::{box_width, Checkbox};
 use crate::components::field::{Field, FieldLabel};
-use crate::components::label::Label;
-use crate::components::scroll_area::ScrollArea;
-use crate::components::shared::DEFAULT_SIDE_OFFSET;
+use crate::components::scroll_area::{focus_without_scroll, ScrollArea};
+use crate::components::shared::{scroll_animation, DEFAULT_SIDE_OFFSET};
 use crate::layout;
 use crate::style::{pick_len, State};
 use crate::Theme;
@@ -54,9 +53,13 @@ use egui::{Margin, Rect, Response, Ui, UiBuilder, Vec2, Widget};
 /// checkbox, and the last column in view cannot be hidden. One that is not
 /// [`Column::movable`] has no buttons; those of the others move the column past the
 /// next one in view, and are disabled where there is none, where that one is not
-/// movable, and for a hidden column. The list stays open over a change, and the
-/// focus stays with the column: where the button that has it gets disabled, it
-/// goes to the other one.
+/// movable, and for a hidden column. A name that is too long for its row ends in an
+/// ellipsis.
+///
+/// The list stays open over a change. The focus stays with a column that moves,
+/// and the list scrolls to it: where the button that has the focus gets disabled,
+/// it goes to the other one. With all columns hidden, the first one to show is the
+/// last one in view: nothing in its row can be used then, and the focus is lost.
 ///
 /// The response is the button's, and tells of a [`changed`](Response::changed)
 /// view. For assistive technology the buttons are named "Move", the column and
@@ -134,6 +137,11 @@ fn list(ui: &mut Ui, trigger: Rect, columns: &[Column], view: &mut TableView) ->
     let room = (window.bottom() - trigger.bottom()).max(trigger.top() - window.top());
     let ring = step_button(ui, "", false).measure(ui).ring;
     let mut change = None;
+    // The row that has just moved.
+    let moved_key = ui.scope_id().with("moved");
+    let moved = ui.data_mut(|d| d.remove_temp::<String>(moved_key));
+    // egui gives a popup a height of its own at most, however high the window is.
+    ui.set_max_height(room);
     ScrollArea::vertical()
         .id_salt("columns")
         .max_height((room - DEFAULT_SIDE_OFFSET - pads).max(0.0))
@@ -146,9 +154,13 @@ fn list(ui: &mut Ui, trigger: Rect, columns: &[Column], view: &mut TableView) ->
                     for c in view.full_order(columns) {
                         // The widgets go with the column when it moves.
                         let id = ui.scope_id().with(("column", columns[c].key()));
-                        ui.scope_builder(UiBuilder::new().scope_id(id), |ui| {
+                        let shown = ui.scope_builder(UiBuilder::new().scope_id(id), |ui| {
                             change = row(ui, columns, view, c).or(change.take());
                         });
+                        if moved.is_some() && moved.as_deref() == columns[c].key() {
+                            let rect = shown.response.rect.expand(ring);
+                            ui.scroll_to_rect_animation(rect, None, scroll_animation(ui));
+                        }
                     }
                 });
             });
@@ -165,11 +177,12 @@ fn list(ui: &mut Ui, trigger: Rect, columns: &[Column], view: &mut TableView) ->
         Change::Move(step) => {
             if let Some(id) = columns[step.column].key() {
                 view.move_column(columns, id, step.to);
+                ui.data_mut(|d| d.insert_temp(moved_key, id.to_owned()));
             }
             // A disabled button gives the focus away.
             let goes_on = view.step(columns, step.column, step.right).is_some();
             if !goes_on && step.pressed.has_focus() {
-                step.other.request_focus();
+                focus_without_scroll(&step.other);
             }
         }
     }
@@ -189,7 +202,7 @@ fn row(ui: &mut Ui, columns: &[Column], view: &TableView, c: usize) -> Option<Ch
         let field = Field::new().horizontal().id_salt("row");
         let shown = field.show(ui, |ui| {
             let checkbox = ui.add_enabled(!is_last, Checkbox::new(&mut on));
-            ui.add(FieldLabel::new(name));
+            add_name(ui, column, name);
             (checkbox.changed(), steps(ui, columns, view, c, name))
         });
         let (hides, step) = shown.inner;
@@ -208,7 +221,7 @@ fn row(ui: &mut Ui, columns: &[Column], view: &TableView, c: usize) -> Option<Ch
             ui.spacing_mut().item_spacing.x = gap;
             // The names stand below each other.
             layout::allocate_item_space(ui, Vec2::new(box_width(ui), height));
-            ui.add(Label::new(name));
+            add_name(ui, column, name);
         },
         |ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -216,6 +229,16 @@ fn row(ui: &mut Ui, columns: &[Column], view: &TableView, c: usize) -> Option<Ch
         },
     );
     step
+}
+
+/// The `name` of the `column` in the room that its buttons leave.
+fn add_name(ui: &mut Ui, column: &Column, name: &str) {
+    let mut room = layout::room_width(ui);
+    if column.is_movable() {
+        let button = step_button(ui, name, false).measure(ui).size.x;
+        room -= 2.0 * (ui.spacing().item_spacing.x + button); // behaviour-ok: two buttons
+    }
+    ui.add(FieldLabel::new(name).text_width(room.max(0.0)));
 }
 
 /// The buttons that move the column `c` with this `name`.

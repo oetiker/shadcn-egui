@@ -22,6 +22,7 @@ use crate::components::progress::Progress;
 use crate::components::scroll_area::{self, ScrollArea};
 use crate::components::select::Select;
 use crate::components::separator::{separator, Separator};
+use crate::components::shared::scroll_animation;
 use crate::components::slider::Slider;
 use crate::components::spinner::Spinner;
 use crate::components::switch::toggle;
@@ -372,15 +373,6 @@ impl Chosen {
             self.arrived = Some((card, view));
         }
         true
-    }
-}
-
-/// egui's scroll animation, which does not know reduced motion, or none.
-fn scroll_animation(ui: &egui::Ui) -> egui::style::ScrollAnimation {
-    if ui.style().animation_time > 0.0 {
-        ui.style().scroll_animation
-    } else {
-        egui::style::ScrollAnimation::none()
     }
 }
 

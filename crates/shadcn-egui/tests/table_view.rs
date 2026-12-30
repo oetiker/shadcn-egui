@@ -9,6 +9,7 @@ use egui_kittest::kittest::Queryable as _;
 use shadcn_egui::components::badge::Badge;
 use shadcn_egui::components::button::{Button, ButtonSize};
 use shadcn_egui::components::checkbox::Checkbox;
+use shadcn_egui::components::dialog::Dialog;
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::label::Label;
 use shadcn_egui::components::popover::Popover;
@@ -40,8 +41,19 @@ fn frame(
     events: Vec<Event>,
     add: impl FnMut(&mut Ui),
 ) -> (egui::FullOutput, usize) {
+    frame_in(ctx, WINDOW, time, events, add)
+}
+
+/// [`frame`] in a window of this size.
+fn frame_in(
+    ctx: &egui::Context,
+    window: Vec2,
+    time: f64,
+    events: Vec<Event>,
+    add: impl FnMut(&mut Ui),
+) -> (egui::FullOutput, usize) {
     let input = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window)),
         time: Some(time),
         events,
         ..Default::default()
@@ -382,7 +394,8 @@ fn heard(out: &egui::FullOutput) -> Vec<Vec<Heard>> {
     let node = |id: &NodeId| &nodes.iter().find(|n| n.0 == *id).expect("a node").1;
     let name = |cell: &Node| {
         let names = cell.labelled_by().iter();
-        names.filter_map(|id| node(id).value()).collect::<String>()
+        let name = |id| node(id).value().or(node(id).label());
+        names.filter_map(name).collect::<String>()
     };
     let rows = nodes.iter().filter(|n| n.1.role() == Role::Row);
     let mut rows: Vec<_> = rows.map(|n| &n.1).collect();
@@ -2229,13 +2242,25 @@ fn a_head_widens_its_column() {
 struct Movable {
     ctx: egui::Context,
     time: f64,
+    /// The names of the columns as they are declared. With none there is no
+    /// table, only the menu.
+    names: String,
     columns: Vec<Column>,
     view: TableView,
+    /// The table does not get the view.
+    plain: bool,
+    window: Vec2,
     /// The room of the table.
     width: f32,
+    /// Menu and table are in a dialog, which is open or not.
+    dialog: Option<bool>,
+    /// They are on a page that scrolls.
+    page: bool,
     sorts: usize,
     /// How many times the menu said that the view changed.
     changes: usize,
+    /// The menu's button.
+    menu: Option<Response>,
     /// The boxes of the cells of the body, by the declared column, in each pass
     /// of the last frame.
     passes: Vec<[Option<Rect>; 4]>,
@@ -2247,60 +2272,139 @@ impl Movable {
         let mut app = Self {
             ctx: context(),
             time: 1.0,
-            columns: ["A", "B", "C", "D"]
-                .map(|name| Column::auto().id(name.to_lowercase()).name(name))
-                .to_vec(),
+            names: String::new(),
+            columns: vec![],
             view: TableView::new(),
+            plain: false,
+            window: WINDOW,
             width: 800.0,
+            dialog: None,
+            page: false,
             sorts: 0,
             changes: 0,
+            menu: None,
             passes: vec![],
             out: egui::FullOutput::default(),
         };
+        app.declare("ABCD");
         set(&mut app);
         app.idle(5);
         app
+    }
+
+    /// Only the menu, in a `window`, for columns of these names. Each can be
+    /// hidden or not.
+    fn menu(window: Vec2, names: &[(&str, bool)]) -> Self {
+        Self::new(|app| {
+            app.window = window;
+            app.names.clear();
+            let column = |&(name, hideable): &(&str, bool)| {
+                let id = name.to_lowercase();
+                Column::auto().id(id).name(name).hideable(hideable)
+            };
+            app.columns = names.iter().map(column).collect();
+        })
+    }
+
+    /// The app declares these columns from now on.
+    fn declare(&mut self, names: &str) {
+        self.names = names.to_owned();
+        let column = |name: char| {
+            let id = name.to_lowercase().to_string();
+            Column::auto().id(id).name(name)
+        };
+        self.columns = names.chars().map(column).collect();
     }
 
     fn run(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         self.passes.clear();
         let Self {
+            names,
             columns,
             view,
+            plain,
             width,
+            dialog,
+            page,
             sorts,
             changes,
+            menu,
             passes,
             ..
         } = self;
-        let out = frame(&self.ctx, self.time, events, |ui| {
-            let menu = ui.add(TableColumnsMenu::new("Columns", columns, view));
-            *changes += usize::from(menu.changed());
+        let mut add = |ui: &mut Ui| {
+            let button = ui.add(TableColumnsMenu::new("Columns", columns, view));
+            *changes += usize::from(button.changed());
+            *menu = Some(button);
+            if names.is_empty() {
+                return;
+            }
             let mut cells = [None; 4];
             ui.scope(|ui| {
                 ui.set_max_width(*width);
-                let table = Table::new().columns(columns.clone()).view(view);
+                let mut table = Table::new().columns(columns.clone());
+                if !*plain {
+                    table = table.view(view);
+                }
                 table.show(ui, |t| {
                     t.header(|r| {
-                        r.head("A");
-                        let b = TableHead::new("B").sort(SortState::Unsorted).show(r);
-                        let c = TableHead::new("C").sort(SortState::Unsorted);
-                        let c = c.show_filter(r, false, |ui| ui.label("filter"));
-                        *sorts += usize::from(b.sort_clicked()) + usize::from(c.sort_clicked());
-                        r.head("D");
+                        for name in names.chars() {
+                            let head = TableHead::new(name);
+                            let sorted = match name {
+                                'B' => head.sort(SortState::Unsorted).show(r).sort_clicked(),
+                                'C' => {
+                                    let head = head.sort(SortState::Unsorted);
+                                    let head = head.show_filter(r, false, |ui| ui.label("filter"));
+                                    head.sort_clicked()
+                                }
+                                _ => head.show(r).sort_clicked(),
+                            };
+                            *sorts += usize::from(sorted);
+                        }
                     });
                     t.row().show(|r| {
-                        cells = [30.0, 60.0, 90.0, 120.0].map(|width| {
-                            let cell = r.cell(|ui| ui.allocate_space(vec2(width, 10.0)));
-                            cell.map(|cell| cell.response.rect)
-                        });
+                        for name in names.chars() {
+                            let c = "ABCDE".find(name).expect("a column");
+                            let size = vec2(30.0 * (c + 1) as f32, 10.0);
+                            let cell = r.cell(|ui| {
+                                let cell = ui.allocate_response(size, Sense::click());
+                                let name = format!("cell {name}");
+                                let info =
+                                    || egui::WidgetInfo::labeled(egui::Role::Button, true, &name);
+                                cell.widget_info(info);
+                            });
+                            if let Some(seen) = cells.get_mut(c) {
+                                *seen = cell.map(|cell| cell.response.rect);
+                            }
+                        }
                     });
                 });
             });
             passes.push(cells);
+        };
+        let out = frame_in(&self.ctx, self.window, self.time, events, |ui| {
+            if let Some(open) = dialog {
+                let dialog = Dialog::new("dialog", "Dialog").width(850.0);
+                dialog.show(ui.ctx(), open, &mut add);
+            } else if *page {
+                ScrollArea::vertical().show(ui, |ui| {
+                    add(ui);
+                    ui.allocate_space(vec2(10.0, 2000.0));
+                });
+            } else {
+                add(ui);
+            }
         });
         self.out = out.0;
+    }
+
+    /// The box of the open menu.
+    fn panel(&self) -> Rect {
+        let button = self.menu.as_ref().expect("a menu");
+        let popup = egui::Popup::default_response_id(button);
+        let panel = self.ctx.memory(|m| m.area_rect(popup));
+        panel.expect("the menu is open")
     }
 
     fn idle(&mut self, frames: usize) {
@@ -2617,6 +2721,9 @@ fn drag_scrolls_sideways() {
     app.idle(5);
     assert_eq!(app.cells(), still);
     assert_eq!(app.line().map(|line| line.width()), Some(2.0));
+    // It rests at the end: nothing asks for another frame.
+    let delay = app.out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay > std::time::Duration::from_secs(1), "{delay:?}");
     app.run(common::pointer_up(edge));
     assert_eq!(app.order(), "BCDA");
     // And back.
@@ -2668,6 +2775,343 @@ fn touch_moves_no_column() {
     }
 }
 
+/// The app declares other columns while one is dragged: the drag stays with that
+/// column, and ends with it.
+#[test]
+fn a_drag_belongs_to_its_column() {
+    for names in ["BACD", "EABCD", "DCBA"] {
+        let mut app = Movable::new(|_| ());
+        app.pull(app.head('A'), app.cell('D').right_top());
+        app.declare(names);
+        app.idle(2);
+        let to = app.cell('C').right_top() - vec2(1.0, 0.0);
+        app.run(vec![Event::PointerMoved(to)]);
+        assert!(app.line().is_some(), "{names}");
+        app.run(common::pointer_up(to));
+        app.idle(1);
+        let mut wanted = names.replace(['A', 'E'], "");
+        wanted.insert(wanted.find('C').expect("C") + 1, 'A');
+        assert_eq!(app.order(), wanted, "{names}");
+    }
+    // It goes away, declared no more or hidden, and also comes back.
+    for hides in [false, true] {
+        for comes_back in [false, true] {
+            let mut app = Movable::new(|_| ());
+            app.pull(app.head('A'), app.cell('D').right_top());
+            assert!(app.line().is_some());
+            let show = |app: &mut Movable, shows: bool| {
+                if hides {
+                    app.view.set_hidden("a", !shows);
+                } else {
+                    app.declare(if shows { "ABCD" } else { "BCD" });
+                }
+                app.idle(2);
+            };
+            show(&mut app, false);
+            assert_eq!(app.line(), None);
+            if comes_back {
+                show(&mut app, true);
+                let to = app.cell('D').right_top() - vec2(2.0, 0.0);
+                app.run(vec![Event::PointerMoved(to)]);
+                assert_eq!(app.line(), None, "{hides}");
+            }
+            app.run(common::pointer_up(app.cell('D').right_top()));
+            show(&mut app, true);
+            assert_eq!(app.order(), "ABCD", "{hides} {comes_back}");
+            assert_eq!(app.sorts, 0);
+        }
+    }
+}
+
+/// The line is whole at the table's edges, and the pointer tells of the drag.
+#[test]
+fn the_line_stays_in_the_table() {
+    let mut app = Movable::new(|_| ());
+    let (first, last) = (app.cell('A').left(), app.cell('D').right());
+    let y = app.head('B').y;
+    app.pull(app.head('B'), egui::pos2(last, y));
+    assert_eq!(app.line().expect("a line").right(), last);
+    let cursor = |app: &Movable| app.out.platform_output.cursor_icon;
+    assert_eq!(cursor(&app), egui::CursorIcon::Grabbing);
+    let to = egui::pos2(first, y);
+    app.run(vec![Event::PointerMoved(to)]);
+    assert_eq!(app.line().expect("a line").left(), first);
+    app.run(common::pointer_up(to));
+    app.idle(1);
+    assert_ne!(cursor(&app), egui::CursorIcon::Grabbing);
+}
+
+/// Escape ends the drag only, however long the key is held; the next one closes
+/// the dialog.
+#[test]
+fn escape_in_a_drag_keeps_the_dialog() {
+    let down = || common::key_down(Key::Escape);
+    let up = || common::key_up(Key::Escape);
+    for way in 0..5 {
+        let mut app = Movable::new(|app| app.dialog = Some(true));
+        app.idle(30);
+        let to = app.cell('D').right_top();
+        app.pull(app.head('A'), to);
+        assert!(app.line().is_some());
+        let release = || common::pointer_up(to);
+        let frames: Vec<Vec<Event>> = match way {
+            0 => vec![down(), up(), release()],
+            // The key repeats, before and after the release.
+            1 => vec![down(), down(), vec![], down(), release(), down(), up()],
+            // All in one frame.
+            2 => vec![[down(), up(), release()].concat()],
+            3 => vec![[release(), down()].concat(), down(), up()],
+            _ => vec![[down(), release()].concat(), down(), vec![], down(), up()],
+        };
+        for events in frames {
+            app.run(events);
+            assert_eq!(app.dialog, Some(true), "{way}");
+        }
+        app.idle(2);
+        assert_eq!((app.order().as_str(), app.dialog), ("ABCD", Some(true)));
+        assert_eq!(app.line(), None);
+        app.run(down());
+        assert_eq!(app.dialog, Some(false), "{way}");
+    }
+}
+
+/// The mouse pointer rests on the head that a finger then goes down on: it pans
+/// as on any other place.
+#[test]
+fn a_finger_beside_a_resting_mouse_pans() {
+    for by in [common::Backend::Winit, common::Backend::Web] {
+        for name in ['A', 'B'] {
+            for page in [false, true] {
+                let mut app = Movable::new(|app| {
+                    app.page = page;
+                    app.width = if page { 800.0 } else { 150.0 };
+                });
+                // The first touch tells egui of the screen.
+                let ground = egui::pos2(850.0, 700.0);
+                app.run(by.touch_down(ground));
+                app.run(by.touch_up(ground));
+                app.idle(60);
+                let from = app.head(name);
+                app.run(vec![Event::PointerMoved(from)]);
+                app.idle(3);
+                // A tap there still sorts.
+                app.run(by.touch_down(from));
+                app.run(by.touch_up(from));
+                app.idle(1);
+                let taps = usize::from(name == 'B');
+                assert_eq!(app.sorts, taps);
+                app.run(vec![Event::PointerMoved(from)]);
+                app.idle(3);
+                let before = app.cell(name).min;
+                let way = if page {
+                    vec2(0.0, -10.0)
+                } else {
+                    vec2(-10.0, 0.0)
+                };
+                app.run(by.touch_down(from));
+                for step in 1..=5 {
+                    app.run(by.touch_move(from + way * step as f32));
+                    assert_eq!(app.line(), None);
+                }
+                let what = format!("{by:?} {name} {page}");
+                let moved = app.cell(name).min - before;
+                assert!((moved - way * 5.0).length() < 11.0, "{what}: {moved}");
+                app.run(by.touch_up(from + way * 5.0));
+                app.idle(2);
+                assert_eq!((app.order().as_str(), app.sorts), ("ABCD", taps), "{what}");
+            }
+        }
+    }
+}
+
+fn many() -> Vec<String> {
+    (0..26).map(|i| format!("Column {i}")).collect()
+}
+
+/// The list goes on with a row that moves, no further than it must, and at once
+/// under reduced motion.
+#[test]
+fn a_moved_row_stays_in_view() {
+    let names = &many()[..10];
+    let names: Vec<_> = names.iter().map(|name| (name.as_str(), true)).collect();
+    for (height, reduced) in [(250.0, false), (160.0, true)] {
+        let mut app = Movable::menu(vec2(400.0, height), &names);
+        if reduced {
+            app.ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        }
+        app.open();
+        app.click("Move Column 0 down");
+        // At the end the other button gets the focus.
+        for (way, presses) in [("down", 8), ("up", 9)] {
+            let name = format!("Move Column 0 {way}");
+            for press in 1..=presses {
+                assert_eq!(app.focus(), name);
+                let other = app.place("Move Column 1 up").top();
+                let before = app.place(&name);
+                app.run(key(Key::Enter));
+                let mut tops = std::collections::BTreeSet::new();
+                for _ in 0..if reduced { 4 } else { 12 } {
+                    app.idle(1);
+                    tops.insert(app.place(&name).top().round() as i32);
+                }
+                // Its new place in the list, and that after the list went on.
+                assert!(!reduced || tops.len() <= 2, "{tops:?}");
+                let what = format!("{height} {way} {press}");
+                let (place, panel) = (app.place(&name), app.panel());
+                assert!(
+                    panel.shrink(4.0).contains_rect(place),
+                    "{what}: {place} {panel}"
+                );
+                // It either stands lower, or the list went on by one row.
+                let step = (place.top() - before.top()).abs();
+                let scrolled = (app.place("Move Column 1 up").top() - other).abs();
+                assert!(
+                    step <= 40.0 && scrolled <= 80.0,
+                    "{what}: {step} {scrolled}"
+                );
+                let still = app.place(&name);
+                app.idle(1);
+                assert_eq!(app.place(&name), still, "{what}");
+            }
+        }
+    }
+}
+
+/// The list takes the room of the window that the button leaves, and never
+/// covers the button.
+#[test]
+fn the_list_takes_the_room_of_the_window() {
+    let names = many();
+    let names: Vec<_> = names.iter().map(|name| (name.as_str(), true)).collect();
+    for height in [160.0, 300.0, 760.0, 1400.0] {
+        let mut app = Movable::menu(vec2(400.0, height), &names);
+        app.open();
+        let (panel, button) = (app.panel(), app.place("Columns"));
+        assert!(panel.top() >= button.bottom(), "{height}: {panel}");
+        assert!(panel.bottom() <= height, "{height}: {panel}");
+        let last = app.place("Move Column 25 up");
+        if height < 1000.0 {
+            assert!(panel.bottom() > height - 2.0, "{height}: {panel}");
+        } else {
+            assert!(panel.contains_rect(last), "{panel} {last}");
+        }
+    }
+}
+
+/// A name that is too long ends in an ellipsis before the buttons; screen readers
+/// hear all of it. The rows are alike with and without a checkbox.
+#[test]
+fn long_names_leave_room_for_the_buttons() {
+    let id = "customer_billing_address_postal_code_ext";
+    let words = "Donaudampfschifffahrtsgesellschaft Kapitänspatentprüfungskommission";
+    assert_eq!(id.len(), 40);
+    for (name, theme, mode) in common::themes() {
+        let names = [
+            (id, true),
+            ("Short", true),
+            (words, false),
+            ("Brief", false),
+        ];
+        let mut app = Movable::menu(vec2(360.0, 600.0), &names);
+        theme.apply(&app.ctx);
+        app.ctx.set_theme(mode);
+        app.idle(3);
+        app.open();
+        let panel = app.panel();
+        assert!(app.ctx.content_rect().contains_rect(panel), "{name}");
+        let texts = common::text_shapes(&app.out);
+        let text = |of: &str| {
+            let mut found = texts.iter().filter(|t| t.galley.text() == of);
+            found.next().unwrap_or_else(|| panic!("{name}: no {of}"))
+        };
+        let mut tops = vec![];
+        for (of, _) in names {
+            let up = app.place(&format!("Move {of} up"));
+            let down = app.place(&format!("Move {of} down"));
+            assert!(
+                panel.shrink(4.0).contains_rect(down),
+                "{name} {of}: {down} {panel}"
+            );
+            assert!(up.right() < down.left() + 0.1);
+            let shape = text(of);
+            let is_long = of.len() > 10;
+            assert_eq!(shape.galley.elided, is_long, "{name} {of}");
+            assert_eq!(shape.galley.rows.len(), 1, "{name} {of}");
+            let ink = shape.visual_bounding_rect();
+            assert!(ink.right() <= up.left(), "{name} {of}: {ink} {up}");
+            tops.push((up.center().y, shape.pos.y - up.center().y, shape.pos.x));
+        }
+        for i in 1..4 {
+            assert!((tops[i].1 - tops[0].1).abs() < 1.01, "{name}: {tops:?}");
+            assert!((tops[i].2 - tops[0].2).abs() < 0.51, "{name}: {tops:?}");
+            let step = |i: usize| tops[i].0 - tops[i - 1].0;
+            assert!((step(i) - step(1)).abs() < 0.51, "{name}: {tops:?}");
+        }
+        let update = app.out.platform_output.accesskit_update.as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        for (of, _) in names {
+            let label = |n: &Node| n.role() == Role::Label && n.value().or(n.label()) == Some(of);
+            assert!(nodes.iter().any(|n| label(&n.1)), "{name}: {of}");
+        }
+    }
+}
+
+/// With all columns hidden, the first one that shows cannot be hidden again nor
+/// moved: its row has nothing left for the focus.
+#[test]
+fn the_first_shown_column_has_no_control() {
+    let mut app = Movable::new(|app| {
+        for id in ["a", "b", "c", "d"] {
+            app.view.set_hidden(id, true);
+        }
+    });
+    app.open();
+    app.click("B");
+    assert_eq!(app.order(), "B");
+    for name in ["B", "Move B up", "Move B down"] {
+        assert!(app.node(name).expect("a control").is_disabled(), "{name}");
+    }
+    assert!(app.is_open());
+}
+
+/// What a user meets in the table, as the columns stand: the cells' edges and
+/// what a screen reader tells.
+type Met = (Vec<egui::Rangef>, Vec<Vec<Heard>>);
+
+impl Movable {
+    fn met(&self) -> Met {
+        let order = self.order();
+        let edges = order.chars().map(|name| self.cell(name).x_range());
+        (edges.collect(), heard(&self.out))
+    }
+
+    /// Where Tab goes from the menu's button until it is back there, forwards and
+    /// backwards.
+    fn ways(&mut self) -> [Vec<String>; 2] {
+        let ways = [false, true].map(|back| {
+            self.menu.as_ref().expect("a menu").request_focus();
+            self.idle(1);
+            let mut way = vec![];
+            loop {
+                self.run(tab_key(back));
+                self.idle(1);
+                let name = self.focus();
+                if name == "Columns" || way.len() > 20 {
+                    return way;
+                }
+                way.push(name);
+            }
+        });
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        self.idle(1);
+        ways
+    }
+}
+
 /// After any steps of the menu and drags the table is one whose columns are
 /// declared in that order.
 #[test]
@@ -2680,95 +3124,106 @@ fn moved_columns_equal_declared_ones() {
         (random >> 33) as usize % n
     };
     let mut app = Movable::new(|_| ());
-    let mut moves = 0;
-    for _ in 0..150 {
+    // Without the menu's opening animation.
+    app.ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    // How many drags, steps of the menu, and clicks in it changed the table.
+    let mut changes = [0; 3];
+    let mut declared: std::collections::HashMap<String, Met> = Default::default();
+    let mut ways = std::collections::HashSet::new();
+    for step in 0..80 {
         let before = app.order();
-        let name = before.chars().nth(pick(before.len())).expect("a column");
-        let c = "ABCD".find(name).expect("a column");
+        let shown = before.len();
+        let at = pick(shown);
+        let name = before.chars().nth(at).expect("a column");
+        let mut wanted: Vec<char> = before.chars().collect();
         match pick(4) {
+            // The menu's buttons.
             0 => {
-                let id = name.to_lowercase().to_string();
-                let hide = before.len() > 1;
-                app.view.set_hidden(&id, hide);
-                app.idle(1);
-            }
-            1 => {
-                let hidden = app.view.hidden().first().cloned();
-                if let Some(id) = hidden {
-                    app.view.set_hidden(&id, false);
+                let down = pick(2) == 1;
+                let button = format!("Move {name} {}", if down { "down" } else { "up" });
+                app.click("Columns");
+                let to = if down { at + 1 } else { at.wrapping_sub(1) };
+                let there = to < shown;
+                assert_eq!(app.node(&button).expect("a button").is_disabled(), !there);
+                app.click(&button);
+                if there {
+                    wanted.swap(at, to);
+                    changes[1] += 1;
                 }
-                app.idle(1);
+                app.run(key(Key::Escape));
+            }
+            // Its checkboxes.
+            1 => {
+                let hidden = ["A", "B", "C", "D"]
+                    .into_iter()
+                    .find(|n| !before.contains(n));
+                let name = hidden.filter(|_| pick(3) > 0);
+                let name = name.unwrap_or(["A", "B", "C", "D"][pick(4)]);
+                app.click("Columns");
+                app.click(name);
+                app.run(key(Key::Escape));
+                app.idle(2);
+                let hidden = app.view.is_hidden(&name.to_lowercase());
+                let is_last = before == name;
+                assert_eq!(hidden, before.contains(name) && !is_last, "{before} {name}");
+                assert_eq!(app.order().contains(name), !hidden);
+                // Where a column comes back is the view's matter.
+                let others = |order: &str| order.replace(name, "");
+                assert_eq!(others(&app.order()), others(&before));
+                wanted = app.order().chars().collect();
+                changes[2] += usize::from(!is_last);
             }
             _ => {
-                let to = before.chars().nth(pick(before.len())).expect("a column");
+                let onto = pick(shown);
+                let to = wanted[onto];
                 let right = pick(2) == 1;
-                let at = app.cell(to);
+                let cell = app.cell(to);
                 let x = if right {
-                    at.right() - 1.0
+                    cell.right() - 1.0
                 } else {
-                    at.left() + 1.0
+                    cell.left() + 1.0
                 };
-                app.drag(app.head(name), egui::pos2(x, at.top()));
-                let mut wanted: Vec<char> = before.chars().filter(|&o| o != name).collect();
-                let at = wanted.iter().position(|&o| o == to);
-                if let Some(at) = at {
-                    wanted.insert(at + usize::from(right), name);
-                    assert_eq!(
-                        app.order(),
-                        wanted.iter().collect::<String>(),
-                        "{name} {to}"
-                    );
-                    moves += usize::from(app.order() != before);
+                app.drag(app.head(name), egui::pos2(x, cell.top()));
+                if onto != at {
+                    wanted.remove(at);
+                    let onto = wanted.iter().position(|&o| o == to).expect("a column");
+                    wanted.insert(onto + usize::from(right), name);
                 }
+                changes[0] += usize::from(!before.chars().eq(wanted.iter().copied()));
             }
         }
         app.idle(2);
-        // The cells stand as those of a table without a view.
         let order = app.order();
-        let widths = [30.0, 60.0, 90.0, 120.0];
-        let mut lefts = vec![];
-        let ctx = context();
-        for time in [1.0, 2.0, 3.0] {
-            frame(&ctx, time, vec![], |ui| {
-                lefts.clear();
-                let plain = |name: char| Column::auto().id(name.to_lowercase().to_string());
-                ui.set_max_width(800.0);
-                Table::new()
-                    .columns(order.chars().map(plain))
-                    .show(ui, |t| {
-                        t.header(|r| {
-                            for name in order.chars() {
-                                let head = TableHead::new(name.to_string());
-                                match name {
-                                    'B' => drop(head.sort(SortState::Unsorted).show(r)),
-                                    'C' => drop(head.sort(SortState::Unsorted).show_filter(
-                                        r,
-                                        false,
-                                        |_| (),
-                                    )),
-                                    _ => drop(head.show(r)),
-                                }
-                            }
-                        });
-                        t.row().show(|r| {
-                            for name in order.chars() {
-                                let width = widths["ABCD".find(name).expect("a column")];
-                                let cell = r.cell(|ui| ui.allocate_space(vec2(width, 10.0)));
-                                lefts.push(cell.expect("shown").response.rect.x_range());
-                            }
-                        });
-                    });
+        assert_eq!(order, wanted.iter().collect::<String>(), "{before} {name}");
+        let (edges, heard) = app.met();
+        let theirs = declared.entry(order.clone()).or_insert_with(|| {
+            let plain = Movable::new(|app| {
+                app.declare(&order);
+                app.plain = true;
             });
+            plain.met()
+        });
+        // Each key takes a frame, so not in each step.
+        if step % 6 == 0 && ways.insert(order.clone()) {
+            let mut plain = Movable::new(|app| {
+                app.declare(&order);
+                app.plain = true;
+            });
+            let way = app.ways();
+            assert_eq!(way, plain.ways(), "{order}");
+            assert!(way[0].len() >= order.len(), "{way:?}");
         }
-        let ours: Vec<_> = order.chars().map(|name| app.cell(name).x_range()).collect();
-        for (a, b) in ours.iter().zip(&lefts) {
+        for (a, b) in edges.iter().zip(&theirs.0) {
             assert!(
                 (a.min - b.min).abs() < 0.1 && (a.max - b.max).abs() < 0.1,
-                "{c}: {order}"
+                "{order}: {edges:?} {theirs:?}"
             );
         }
+        assert_eq!(heard, theirs.1, "{order}");
+        assert_eq!(heard.len(), 2);
     }
-    assert!(moves > 20, "{moves}");
+    assert!(changes.iter().all(|&n| n >= 8), "{changes:?}");
+    assert!(ways.len() > 8, "{}", ways.len());
 }
 
 // ------------------------------------------------------------------- snapshot

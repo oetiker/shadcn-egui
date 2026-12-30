@@ -1406,12 +1406,22 @@ impl Widget for FieldDescription {
 #[must_use = "You should put this widget in a ui with `ui.add(widget);`"]
 pub struct FieldLabel {
     text: WidgetText,
+    text_width: f32,
 }
 
 impl FieldLabel {
     #[inline]
     pub fn new(text: impl Into<WidgetText>) -> Self {
-        Self { text: text.into() }
+        Self {
+            text: text.into(),
+            text_width: f32::INFINITY,
+        }
+    }
+
+    /// `truncate`: a text wider than this ends in an ellipsis, and none wraps.
+    pub(crate) fn text_width(mut self, width: f32) -> Self {
+        self.text_width = width;
+        self
     }
 
     /// upstream's choice card: a label that wraps a [`Field`], drawn as a
@@ -1432,7 +1442,7 @@ impl Widget for FieldLabel {
         let field = context::find::<FieldCx>(ui)
             .filter(|_| p.is_some_and(|p| matches!(p.kind, Kind::Field | Kind::Content)));
         let base = p.map_or(State::NONE, |p| p.state);
-        let text = self.text;
+        let Self { text, text_width } = self;
         as_child(ui, false, |ui, _| {
             let disabled = !ui.is_enabled() || p.is_some_and(|p| peer_disabled_here(ui, &p));
             let st = t.state(
@@ -1443,14 +1453,18 @@ impl Widget for FieldLabel {
             let natural = look
                 .layout(ui, text.clone(), TextWrapMode::Extend, f32::INFINITY)
                 .size()
-                .x;
+                .x
+                .min(text_width);
+            let longest = || match text_width.is_finite() {
+                true => 0.0,
+                false => longest_word(ui, &look, &text),
+            };
             let grow = p.and_then(|p| grower_width(ui, &p, natural).map(|w| (p, w)));
             let room = layout::room_width(ui);
             let width = match grow {
                 Some((p, left)) if room.is_finite() => {
-                    let longest = longest_word(ui, &look, &text);
                     let (w, share) =
-                        label_share(left, natural, longest, room, learned(ui, p.id).texts);
+                        label_share(left, natural, longest(), room, learned(ui, p.id).texts);
                     with_children(ui, p.id, |c| c.text_share = Some(share));
                     w
                 }
@@ -1461,12 +1475,18 @@ impl Widget for FieldLabel {
                 None => natural.min(room),
             };
             let wrap = if room.is_finite() { width } else { natural };
-            let block = look.layout(ui, text.clone(), TextWrapMode::Wrap, wrap);
+            let (mode, wrap) = if text_width.is_finite() {
+                (TextWrapMode::Truncate, text_width)
+            } else {
+                (TextWrapMode::Wrap, wrap)
+            };
+            let block = look.layout(ui, text.clone(), mode, wrap);
             let size = egui::vec2(width.max(block.size().x).max(0.0), block.size().y);
+            let longest = grow.map_or(0.0, |_| longest());
             let (rect, _) = layout::allocate_item(ui, size, Sense::hover());
             if let Some((p, _)) = grow {
                 grown(ui, &p, rect.right());
-                layout::flex_grower(ui, natural, longest_word(ui, &look, &text), rect.width());
+                layout::flex_grower(ui, natural, longest, rect.width());
             }
             // The field's first label takes the id fixed up front, which
             // its control names.

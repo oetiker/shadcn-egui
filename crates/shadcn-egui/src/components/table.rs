@@ -429,6 +429,9 @@ impl<'a> Table<'a> {
             drop: None,
             repaint: waits && !ui.input(|i| i.pointer.any_down()),
         };
+        if state.grips {
+            drag::take_escape(ui.ctx(), id);
+        }
         // Rows follow each other without a gap; cells get the caller's
         // spacing back.
         frame.spacing_mut().item_spacing.y = 0.0;

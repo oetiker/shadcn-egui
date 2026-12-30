@@ -6,7 +6,10 @@ use super::{Column, TableState};
 use crate::components::shared::{line_width, part_painter};
 use crate::style::{Paint, Recipe, Role, State};
 use egui::style::ScrollAnimation;
-use egui::{pos2, CursorIcon, Id, Key, Modifiers, PointerButton, Rect, Sense, Ui, Vec2};
+use egui::{
+    pos2, Context, CursorIcon, Event, Id, Key, Modifiers, PointerButton, Rect, Sense, Ui, Vec2,
+    WidgetRect,
+};
 
 /// How near the edge of its view the pointer scrolls the table, at most a
 /// quarter of the view.
@@ -30,33 +33,106 @@ pub(super) struct Drag {
 pub(super) type Drop = (usize, usize);
 
 /// Takes drags on the part `rect` of the head of `column`, before what stands on
-/// it is drawn: clicks go to that.
+/// it is drawn: clicks go to that. The `id` is the column's, wherever it is
+/// declared, and `table` that of its table.
 ///
 /// A finger pans the table, so on a touch screen the head is there for the
 /// mouse only: while it is over it, and until it lets go.
-pub(super) fn grip(ui: &Ui, rect: Rect, id: Id, column: usize) -> Option<Drag> {
+pub(super) fn grip(ui: &Ui, rect: Rect, id: Id, table: Id, column: usize) -> Option<Drag> {
     let ctx = ui.ctx();
     let (touch, touched) = ctx.input(|i| (i.has_touch_screen(), i.any_touches()));
     let is_dragged = || ctx.is_being_dragged(id) || ctx.drag_stopped_id() == Some(id);
     if touch && (touched || !(is_dragged() || ui.rect_contains_pointer(rect))) {
+        if touched {
+            give_to_pan(ui, id);
+        }
         return None;
     }
     // With clicks, egui waits with the drag until the press is no click any
     // more. A pointer only: Tab passes it by.
     let head = ui.interact(rect, id, Sense::click_and_drag() - Sense::FOCUSABLE);
-    let button = PointerButton::Primary;
-    if head.drag_stopped() && ctx.input(|i| i.pointer.button_down(button)) {
-        // egui ends a drag on Escape. The key has done its work: a dialog around
-        // the table stays open.
-        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    if !(head.dragged() || head.drag_stopped()) {
+        return None;
     }
+    // egui keeps a drag whose widget is gone, for one that comes back. This one
+    // ends with its column.
+    let pass = ctx.cumulative_pass_nr();
+    let last = ctx.data_mut(|d| {
+        let seen = d.get_temp_mut_or(id.with("pass"), pass);
+        std::mem::replace(seen, pass)
+    });
+    if !head.drag_started() && last + 1 < pass {
+        ctx.stop_dragging();
+        return None;
+    }
+    // egui ends a drag on Escape, whose work is done then.
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if ctx.input(|i| i.key_down(Key::Escape)) {
+            ctx.data_mut(|d| d.insert_temp(escape_key(table), ()));
+        }
+        return None;
+    }
+    let button = PointerButton::Primary;
     let dropped = head.drag_stopped_by(button);
-    let escaped = ctx.input(|i| i.key_pressed(Key::Escape));
-    if !(head.dragged_by(button) || dropped) || escaped {
+    if !(head.dragged_by(button) || dropped) {
         return None;
     }
     ctx.set_cursor_icon(CursorIcon::Grabbing);
     Some(Drag { column, dropped })
+}
+
+/// Where the `table` notes that Escape ended a drag and is still held.
+fn escape_key(table: Id) -> Id {
+    table.with("escape")
+}
+
+/// Takes the repeats of the Escape that ended a drag in the `table`, until the
+/// key comes up: a dialog around the table stays open. Call it before the heads.
+pub(super) fn take_escape(ctx: &Context, table: Id) {
+    let key = escape_key(table);
+    if ctx.data(|d| d.get_temp::<()>(key)).is_none() {
+        return;
+    }
+    let held = ctx.input_mut(|i| {
+        let mut held = true;
+        i.events.retain(|event| match event {
+            Event::Key {
+                key: Key::Escape,
+                pressed,
+                ..
+            } => {
+                // The press after a release is a new one.
+                held &= pressed;
+                !held
+            }
+            _ => true,
+        });
+        held && i.key_down(Key::Escape)
+    });
+    if !held {
+        ctx.data_mut(|d| d.remove_temp::<()>(key));
+    }
+}
+
+/// A finger went down on the handle `id`, which was there as the mouse pointer
+/// rests on the head: what a finger drags below it gets the drag.
+fn give_to_pan(ui: &Ui, id: Id) {
+    let ctx = ui.ctx();
+    if !ctx.input(|i| i.pointer.any_pressed()) {
+        return;
+    }
+    let below = ctx.viewport(|v| {
+        let at = v.hits.drag.filter(|hit| hit.id == id)?;
+        // Back to front.
+        let under = v.hits.contains_pointer.iter();
+        let under = under.take_while(|w| w.id != id);
+        let drags =
+            |w: &&WidgetRect| w.layer_id == at.layer_id && w.enabled && w.sense.senses_drag();
+        under.filter(drags).last().map(|w| w.id)
+    });
+    if let Some(below) = below {
+        ctx.set_dragged_id(below);
+    }
 }
 
 /// Shows where the dragged column would land in the `table`, whose rows `ui`
