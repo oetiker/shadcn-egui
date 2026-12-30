@@ -249,7 +249,7 @@ ui.add(TableColumnsMenu::new("Columns", &columns, &mut self.view));
   AccessKit gets the sort direction.
 - **Filter:** `show_filter(r, active, |ui| ..)` in place of `show(r)` adds a filter
   button to the head, marked while `active`. It opens a crate `Popover` with the
-  app's own controls. The table knows nothing of the filter's meaning. egui keeps
+  app's own controls, which closes when Tab takes the focus out of it. The table knows nothing of the filter's meaning. egui keeps
   one popup open per window, so in this version the filter holds controls
   without a popup of their own (checkboxes, inputs, sliders, no Select); the docs
   say so. Nested overlays are work of their own (conformance 5.1).

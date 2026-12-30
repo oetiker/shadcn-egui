@@ -2077,6 +2077,8 @@ fn tab_through_the_filter() {
             assert_eq!(app.tab(false), "check", "{what}");
             assert_eq!(app.tab(false), "input", "{what}");
             assert_eq!(app.tab(false), next, "{what}");
+            // That closed it.
+            app.open_filter();
             app.response("check").request_focus();
             app.idle(1);
             assert_eq!(app.tab(true), "Filter Status", "{what}");
@@ -2087,8 +2089,6 @@ fn tab_through_the_filter() {
             };
             assert_eq!(app.tab(true), before, "{what}");
             // Closed, the button is a stop as any other.
-            app.run(common::key(Key::Escape));
-            app.idle(2);
             app.response("sort").request_focus();
             app.idle(1);
             assert_eq!(app.tab(false), "Filter Amount", "{what}");
@@ -3505,4 +3505,108 @@ fn table_drag_snapshots() {
         h.event(Event::PointerMoved(to));
         h.run();
     });
+}
+
+/// Tab and Shift+Tab out of an open filter close it, and the focus stays where they
+/// put it. A press on the popover's ground takes the focus too and closes nothing.
+#[test]
+fn tab_out_of_a_popover_closes_it() {
+    for body in BODIES {
+        for (inside, back, next) in [("input", false, "sort"), ("check", true, "Filter Status")] {
+            let mut app = Heads::new(body);
+            app.open_filter();
+            app.response(inside).request_focus();
+            app.idle(2);
+            assert!(egui::Popup::is_any_open(&app.ctx), "{body:?} {inside}");
+            assert_eq!(app.tab(back), next, "{body:?}");
+            assert!(!egui::Popup::is_any_open(&app.ctx), "{body:?} {inside}");
+            app.idle(5);
+            assert_eq!(app.focus(), next, "{body:?}");
+        }
+        let mut app = Heads::new(body);
+        app.open_filter();
+        app.response("input").request_focus();
+        app.idle(1);
+        assert_eq!(app.tab(true), "check");
+        assert!(egui::Popup::is_any_open(&app.ctx), "Tab inside");
+        let ground = app.response("input").rect.left_center() - vec2(6.0, 0.0);
+        app.click(ground);
+        app.idle(5);
+        assert_eq!(app.focus(), "none");
+        assert!(egui::Popup::is_any_open(&app.ctx), "a press on the ground");
+        // A Tab after it enters the filter or goes on; it is no way out of it.
+        app.run(common::key(Key::Escape));
+        app.idle(2);
+        assert!(!egui::Popup::is_any_open(&app.ctx));
+    }
+    let mut app = Movable::new(|_| ());
+    app.open();
+    app.run(tab_key(false));
+    app.idle(2);
+    assert!(app.is_open(), "the focus went in");
+    app.run(tab_key(true));
+    app.idle(3);
+    assert_eq!((app.focus().as_str(), app.is_open()), ("Columns", false));
+}
+
+/// Enter on a button out of view opens its popover and brings the button back. A
+/// turn of the wheel stops that: the popover goes, as its button is not seen.
+#[test]
+fn the_wheel_ends_the_way_back_to_a_button() {
+    for button in ["Columns", "Filter C"] {
+        let mut app = Movable::new(|app| app.page = true);
+        app.click(button);
+        app.run(key(Key::Escape));
+        app.idle(5);
+        assert_eq!(app.focus(), button);
+        for _ in 0..3 {
+            app.run(wheel(egui::pos2(400.0, 700.0), vec2(0.0, -500.0)));
+            app.idle(30);
+        }
+        assert!(app.place(button).bottom() < -500.0, "{button}");
+        app.run(key(Key::Enter));
+        app.idle(3);
+        assert!(app.is_open(), "{button}: on the way");
+        app.run(wheel(egui::pos2(400.0, 700.0), vec2(0.0, -40.0)));
+        app.idle(60);
+        assert!(app.place(button).bottom() < 0.0, "{button}");
+        assert!(!app.is_open(), "{button}");
+        assert_eq!(app.focus(), button);
+        assert!(app.rests(), "{button}");
+    }
+}
+
+/// The view of the rows is a Tab stop. It has the name of the table: its caption.
+#[test]
+fn the_view_of_the_rows_has_a_name() {
+    for caption in [true, false] {
+        let ctx = context();
+        let mut nodes = vec![];
+        for i in 0..5 {
+            let out = frame(&ctx, f64::from(i), vec![], |ui| {
+                let mut table = Table::new().columns([Column::auto()]).height(200.0);
+                if caption {
+                    table = table.caption("Invoices");
+                }
+                table.show(ui, |t| {
+                    t.rows(100, |row, i| {
+                        row.show(|r| {
+                            r.text(format!("{i}"));
+                        });
+                    });
+                });
+            });
+            let update = out.0.platform_output.accesskit_update;
+            nodes = update.expect("nodes").nodes;
+        }
+        let of = |role| nodes.iter().find(|n| n.1.role() == role).expect("a node");
+        let view = &of(Role::ScrollView).1;
+        let name = view.labelled_by().first().expect("a name");
+        if caption {
+            let label = &nodes.iter().find(|n| n.0 == *name).expect("its node").1;
+            assert_eq!(label.value().or(label.label()), Some("Invoices"));
+        } else {
+            assert_eq!(*name, of(Role::Table).0);
+        }
+    }
 }

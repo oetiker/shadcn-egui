@@ -151,7 +151,7 @@ fn log(ui: &mut egui::Ui, log: &VecDeque<Entry>) {
   `Switch` in lyra. A `Checkbox`, `Slider`, `Progress`, `Spinner` or icon fits.
 - **No column resizing** by the user.
 - **No `Select` in a filter**, nor another widget with a popup: opening it closes the
-  filter. Use checkboxes, inputs and sliders.
+  filter. Use checkboxes, inputs and sliders. Tab out of an open filter closes it too.
 - **Touch does not drag heads.** A finger scrolls the table; the columns menu moves
   the columns there, and for the keyboard.
 - **Text in a cell's closure:** `ui.label` sits up to a point low and does not take the

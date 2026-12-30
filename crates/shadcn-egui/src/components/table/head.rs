@@ -6,7 +6,7 @@
 use super::row::{Kind, Slot};
 use super::TableRowUi;
 use crate::components::button::{Button, ButtonBox, ButtonSize, ButtonVariant};
-use crate::components::popover::Popover;
+use crate::components::popover::{tell_trigger, Popover};
 use crate::components::scroll_area::focus_without_scroll;
 use crate::components::shared::{content_ui, part_ui, scroll_animation};
 use crate::components::text::TextLook;
@@ -15,7 +15,7 @@ use crate::style::{pick, Prop, Recipe, Rule, State, TextSize, When};
 use crate::Theme;
 use egui::accesskit::SortDirection;
 use egui::emath::GuiRounding as _;
-use egui::{Id, Popup, Rect, Response, TextWrapMode, Ui, UiBuilder, Vec2};
+use egui::{Id, Key, Popup, Rect, Response, TextWrapMode, Ui, UiBuilder, Vec2};
 
 /// How the rows are sorted by a column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,8 +143,8 @@ impl TableHead {
     /// is open. A click outside or Escape closes it and gives the focus back to
     /// the button, unless the click gave it to another control. It also closes
     /// when the button is scrolled wholly out of view, by the table or the page,
-    /// and the focus goes to the button without scrolling back. Hiding the column
-    /// closes it too.
+    /// and the focus goes to the button without scrolling back. Tab and Shift+Tab
+    /// out of it close it and go on from there. Hiding the column closes it too.
     ///
     /// egui keeps one popup open per window, so the filter cannot hold a widget
     /// that opens another: a [`Select`](crate::components::select::Select) in
@@ -452,7 +452,8 @@ fn show_filter_at<R>(
 
 /// A `button` and the popover it opens, with `add` while that is open, which
 /// gets the button's box. The focus comes back to the button when it closes, as it
-/// also does when the button leaves the view.
+/// also does when the button leaves the view. Tab out of it closes it too, and the
+/// focus stays where that put it.
 pub(super) fn popover_button<R>(
     ui: &mut Ui,
     button: Button,
@@ -465,8 +466,10 @@ pub(super) fn popover_button<R>(
     let trigger = ui.add(button.expanded(was_open));
     debug_assert_eq!(popup, Popup::default_response_id(&trigger));
     let leaves = !ui.is_sizing_pass() && leaves_view(ui, &trigger, popup, was_open);
+    let leaves = tab_leaves(&ctx, popup, was_open) || leaves;
     if leaves {
         Popup::close_id(&ctx, popup);
+        tell_trigger(&trigger, false);
     }
     let inner = (!leaves)
         .then(|| Popover::new(&trigger).show(|ui| add(ui, trigger.rect)))
@@ -478,7 +481,7 @@ pub(super) fn popover_button<R>(
 
 /// Whether the `trigger` of the `popup`, which `is_open` since an earlier pass, has
 /// just left the view. A key can open the popup of a button that has the focus out
-/// of view: that brings the button back.
+/// of view: that brings the button back, until the user scrolls.
 fn leaves_view(ui: &Ui, trigger: &Response, popup: Id, is_open: bool) -> bool {
     // Not `Ui::is_rect_visible`, which is false in each pass that egui discards.
     let is_in_view = ui.clip_rect().intersect(trigger.rect).is_positive();
@@ -490,7 +493,36 @@ fn leaves_view(ui: &Ui, trigger: &Response, popup: Id, is_open: bool) -> bool {
     if !is_in_view && !is_open && trigger.clicked() {
         trigger.scroll_to_me_animation(None, scroll_animation(ui));
     }
-    is_open && !is_in_view && was_in_view == Some(true)
+    let scrolls = || {
+        ui.input(|i| {
+            let is_wheel = |e: &egui::Event| matches!(e, egui::Event::MouseWheel { .. });
+            i.events.iter().any(is_wheel) || i.pointer.is_decidedly_dragging()
+        })
+    };
+    is_open && !is_in_view && (was_in_view == Some(true) || scrolls())
+}
+
+/// Whether Tab or Shift+Tab has taken the focus out of the `popup`, which `is_open`
+/// since an earlier pass. egui moves the focus after the pass of the key.
+fn tab_leaves(ctx: &egui::Context, popup: Id, is_open: bool) -> bool {
+    let key = popup.with("shadcn_egui::table::tab_leaves");
+    let waits = ctx.data_mut(|d| d.remove_temp::<()>(key)).is_some();
+    if !is_open {
+        return false;
+    }
+    let focused = ctx.memory(|m| m.focused());
+    let place = focused.and_then(|id| ctx.read_response(id));
+    let is_inside = place.map(|r| r.layer_id.id == popup);
+    let waits = match is_inside {
+        Some(true) => ctx.input(|i| i.key_pressed(Key::Tab)),
+        Some(false) => return waits,
+        // On its way, unless a press took it.
+        None => waits && !ctx.input(|i| i.pointer.any_pressed()),
+    };
+    if waits {
+        ctx.data_mut(|d| d.insert_temp(key, ()));
+    }
+    false
 }
 
 /// Gives the focus back to the `trigger` one pass after its `popup` `closed`,
