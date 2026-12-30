@@ -14,7 +14,8 @@ use shadcn_egui::components::label::Label;
 use shadcn_egui::components::popover::Popover;
 use shadcn_egui::components::scroll_area::ScrollArea;
 use shadcn_egui::components::table::{
-    Column, RemoteRows, RowWindow, SortState, Table, TableHead, TableRowUi, TableView,
+    Column, RemoteRows, RowWindow, SortState, Table, TableColumnsMenu, TableHead, TableRowUi,
+    TableView,
 };
 use shadcn_egui::layout;
 use shadcn_egui::style::Style;
@@ -2221,6 +2222,555 @@ fn a_head_widens_its_column() {
     assert!(sort + 15.0 < both && filter + 15.0 < both, "{widths:?}");
 }
 
+// ------------------------------------------------- columns menu and dragging
+
+/// A columns menu over a table with a head of each kind: A is plain, B sorts, C
+/// sorts and filters, D is plain.
+struct Movable {
+    ctx: egui::Context,
+    time: f64,
+    columns: Vec<Column>,
+    view: TableView,
+    /// The room of the table.
+    width: f32,
+    sorts: usize,
+    /// How many times the menu said that the view changed.
+    changes: usize,
+    /// The boxes of the cells of the body, by the declared column, in each pass
+    /// of the last frame.
+    passes: Vec<[Option<Rect>; 4]>,
+    out: egui::FullOutput,
+}
+
+impl Movable {
+    fn new(set: impl FnOnce(&mut Self)) -> Self {
+        let mut app = Self {
+            ctx: context(),
+            time: 1.0,
+            columns: ["A", "B", "C", "D"]
+                .map(|name| Column::auto().id(name.to_lowercase()).name(name))
+                .to_vec(),
+            view: TableView::new(),
+            width: 800.0,
+            sorts: 0,
+            changes: 0,
+            passes: vec![],
+            out: egui::FullOutput::default(),
+        };
+        set(&mut app);
+        app.idle(5);
+        app
+    }
+
+    fn run(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        self.passes.clear();
+        let Self {
+            columns,
+            view,
+            width,
+            sorts,
+            changes,
+            passes,
+            ..
+        } = self;
+        let out = frame(&self.ctx, self.time, events, |ui| {
+            let menu = ui.add(TableColumnsMenu::new("Columns", columns, view));
+            *changes += usize::from(menu.changed());
+            let mut cells = [None; 4];
+            ui.scope(|ui| {
+                ui.set_max_width(*width);
+                let table = Table::new().columns(columns.clone()).view(view);
+                table.show(ui, |t| {
+                    t.header(|r| {
+                        r.head("A");
+                        let b = TableHead::new("B").sort(SortState::Unsorted).show(r);
+                        let c = TableHead::new("C").sort(SortState::Unsorted);
+                        let c = c.show_filter(r, false, |ui| ui.label("filter"));
+                        *sorts += usize::from(b.sort_clicked()) + usize::from(c.sort_clicked());
+                        r.head("D");
+                    });
+                    t.row().show(|r| {
+                        cells = [30.0, 60.0, 90.0, 120.0].map(|width| {
+                            let cell = r.cell(|ui| ui.allocate_space(vec2(width, 10.0)));
+                            cell.map(|cell| cell.response.rect)
+                        });
+                    });
+                });
+            });
+            passes.push(cells);
+        });
+        self.out = out.0;
+    }
+
+    fn idle(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.run(vec![]);
+        }
+    }
+
+    fn cells(&self) -> [Option<Rect>; 4] {
+        *self.passes.last().expect("a pass")
+    }
+
+    fn cell(&self, name: char) -> Rect {
+        let c = "ABCD".find(name).expect("a column");
+        self.cells()[c].expect("shown")
+    }
+
+    /// The columns as they stand in this pass, from left to right.
+    fn order_of(cells: &[Option<Rect>; 4]) -> String {
+        let shown = cells.iter().zip("ABCD".chars());
+        let mut shown: Vec<_> = shown
+            .filter_map(|(r, c)| Some((r.as_ref()?.left(), c)))
+            .collect();
+        shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+        shown.iter().map(|s| s.1).collect()
+    }
+
+    fn order(&self) -> String {
+        Self::order_of(&self.cells())
+    }
+
+    /// The place on the head of a column, left of its middle.
+    fn head(&self, name: char) -> Pos2 {
+        let cell = self.cell(name);
+        egui::pos2(cell.left() + 14.0, cell.top() - 20.0)
+    }
+
+    fn node(&self, name: &str) -> Option<Node> {
+        let update = self.out.platform_output.accesskit_update.as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        // A head can have the name of the column's checkbox.
+        let role = if name.len() == 1 {
+            Role::CheckBox
+        } else {
+            Role::Button
+        };
+        let mut found = nodes.iter().map(|n| &n.1);
+        let node = found.find(|n| n.role() == role && self.name(n) == name);
+        node.cloned()
+    }
+
+    /// The name of a node, which can be that of its label.
+    fn name(&self, node: &Node) -> String {
+        let update = self.out.platform_output.accesskit_update.as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        let label = node.labelled_by().first();
+        let label = label.and_then(|id| nodes.iter().find(|n| n.0 == *id));
+        let name = label.and_then(|n| n.1.label().or(n.1.value()));
+        node.label().or(name).unwrap_or_default().to_owned()
+    }
+
+    /// The box of a checkbox or a button.
+    fn place(&self, name: &str) -> Rect {
+        let bounds = self.node(name).and_then(|n| n.bounds());
+        let b = bounds.unwrap_or_else(|| panic!("no {name:?}"));
+        Rect::from_min_max(
+            egui::pos2(b.x0 as f32, b.y0 as f32),
+            egui::pos2(b.x1 as f32, b.y1 as f32),
+        )
+    }
+
+    fn click(&mut self, name: &str) {
+        let at = self.place(name).center();
+        self.run(common::pointer_down(at));
+        self.run(common::pointer_up(at));
+        self.idle(2);
+    }
+
+    fn open(&mut self) {
+        self.click("Columns");
+        self.idle(20);
+    }
+
+    fn is_open(&self) -> bool {
+        egui::Popup::is_any_open(&self.ctx)
+    }
+
+    /// The name of what has the focus.
+    fn focus(&self) -> String {
+        let id = self.ctx.memory(|m| m.focused());
+        let update = self.out.platform_output.accesskit_update.as_ref();
+        let nodes = &update.expect("nodes").nodes;
+        let node = id.and_then(|id| nodes.iter().find(|n| n.0 == id.accesskit_id()));
+        node.map_or("none".to_owned(), |n| self.name(&n.1))
+    }
+
+    /// Presses at `from` and moves to `to` in some steps, without a release.
+    fn pull(&mut self, from: Pos2, to: Pos2) {
+        self.run(common::pointer_down(from));
+        for step in 1..=5 {
+            let at = from + (to - from) * (step as f32 / 5.0);
+            self.run(vec![Event::PointerMoved(at)]);
+        }
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.pull(from, to);
+        self.run(common::pointer_up(to));
+    }
+
+    /// The line at the place of the dragged column: its left and right edge.
+    fn line(&self) -> Option<Rect> {
+        let primary = Palette::light().primary;
+        let mut found = self.out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == primary && r.rect.width() < 4.0 => Some(r.rect),
+            _ => None,
+        });
+        found.next()
+    }
+}
+
+fn key(key: Key) -> Vec<Event> {
+    let event = |pressed| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    vec![event(true), event(false)]
+}
+
+#[test]
+fn menu_hides_and_shows() {
+    let mut app = Movable::new(|app| {
+        app.columns[0] = app.columns[0].clone().hideable(false);
+    });
+    app.open();
+    assert!(app.node("A").is_none(), "no checkbox");
+    let place = app.place("D");
+    app.click("B");
+    assert_eq!((app.order().as_str(), app.changes), ("ACD", 1));
+    assert_eq!(app.view.hidden(), ["b"]);
+    assert!(app.is_open());
+    // Its row stays, and so does the menu.
+    assert_eq!(app.place("D"), place);
+    assert_eq!(app.focus(), "B");
+    for name in ["Move B up", "Move B down"] {
+        assert!(app.node(name).expect("a button").is_disabled(), "{name}");
+    }
+    app.click("B");
+    assert_eq!((app.order().as_str(), app.changes), ("ABCD", 2));
+    app.run(key(Key::Escape));
+    app.idle(3);
+    assert!(!app.is_open());
+    assert_eq!(app.focus(), "Columns");
+}
+
+/// The focus goes with the column, and at the end to its other button.
+#[test]
+fn menu_moves_by_keyboard() {
+    let mut app = Movable::new(|_| ());
+    app.run(tab_key(false));
+    app.run(key(Key::Enter));
+    app.idle(20);
+    assert!(app.is_open());
+    let place = app.place("Columns");
+    for _ in 0..20 {
+        if app.focus() == "Move C up" {
+            break;
+        }
+        app.run(tab_key(false));
+        app.idle(1);
+    }
+    assert_eq!(app.focus(), "Move C up");
+    app.run(key(Key::Enter));
+    app.idle(2);
+    assert_eq!(
+        (app.order().as_str(), app.focus().as_str()),
+        ("ACBD", "Move C up")
+    );
+    app.run(key(Key::Space));
+    app.idle(2);
+    assert_eq!(
+        (app.order().as_str(), app.focus().as_str()),
+        ("CABD", "Move C down")
+    );
+    assert!(app.node("Move C up").expect("a button").is_disabled());
+    for order in ["ACBD", "ABCD", "ABDC"] {
+        app.run(key(Key::Enter));
+        app.idle(2);
+        assert_eq!(app.order(), order);
+    }
+    assert_eq!((app.focus().as_str(), app.changes), ("Move C up", 5));
+    assert!(app.is_open());
+    assert_eq!(app.place("Columns"), place);
+}
+
+#[test]
+fn last_column_stays() {
+    let mut app = Movable::new(|app| {
+        for id in ["a", "b"] {
+            app.view.set_hidden(id, true);
+        }
+    });
+    app.open();
+    app.click("D");
+    assert_eq!(app.order(), "C");
+    assert!(app.node("C").expect("a checkbox").is_disabled());
+    app.click("C");
+    assert_eq!((app.order().as_str(), app.changes), ("C", 1));
+    app.click("A");
+    assert!(!app.node("C").expect("a checkbox").is_disabled());
+}
+
+/// By its text or its sort button; the line stands where it lands, and no
+/// frame after the release shows the old order.
+#[test]
+fn drag_moves_the_column() {
+    for (name, to, order) in [('A', 'C', "BACD"), ('B', 'A', "BACD"), ('C', 'D', "ABCD")] {
+        let mut app = Movable::new(|_| ());
+        let widths = app.cells().map(|cell| cell.expect("shown").width());
+        let to = app.cell(to).left_top() + vec2(5.0, 0.0);
+        assert_eq!(app.line(), None);
+        app.pull(app.head(name), to);
+        assert_eq!(app.order(), "ABCD");
+        let line = app.line().expect("a line");
+        assert!(
+            (line.center().x - (to.x - 5.0)).abs() <= 1.0,
+            "{name}: {line:?}"
+        );
+        assert_eq!(line.width(), 2.0);
+        app.run(common::pointer_up(to));
+        assert_eq!(app.order(), order, "{name}");
+        assert_eq!((app.line(), app.sorts), (None, 0));
+        for (cell, width) in app.cells().iter().zip(widths) {
+            assert!((cell.expect("shown").width() - width).abs() < 0.01);
+        }
+        app.idle(3);
+        assert_eq!(app.order(), order);
+    }
+}
+
+#[test]
+fn short_drag_sorts_long_drag_does_not() {
+    for (way, sorts) in [(0.0, 1), (4.0, 1), (30.0, 0)] {
+        let mut app = Movable::new(|_| ());
+        let from = app.head('B');
+        app.drag(from, from + vec2(way, 0.0));
+        app.idle(1);
+        assert_eq!((app.sorts, app.order().as_str()), (sorts, "ABCD"), "{way}");
+    }
+    // Nor one that comes back to where it began.
+    let mut app = Movable::new(|_| ());
+    let from = app.head('B');
+    app.pull(from, app.cell('D').center());
+    app.run(vec![Event::PointerMoved(from)]);
+    app.run(common::pointer_up(from));
+    app.idle(1);
+    assert_eq!((app.sorts, app.order().as_str()), (0, "ABCD"));
+}
+
+#[test]
+fn escape_cancels() {
+    let mut app = Movable::new(|_| ());
+    let to = app.cell('D').right_top();
+    app.pull(app.head('A'), to);
+    assert!(app.line().is_some());
+    app.run(key(Key::Escape));
+    assert_eq!(app.line(), None);
+    app.run(vec![Event::PointerMoved(to - vec2(20.0, 0.0))]);
+    assert_eq!(app.line(), None);
+    app.run(common::pointer_up(to));
+    app.idle(2);
+    assert_eq!(app.order(), "ABCD");
+    // In the frame of the release too.
+    app.pull(app.head('A'), to);
+    app.run([key(Key::Escape), common::pointer_up(to)].concat());
+    app.idle(2);
+    assert_eq!(app.order(), "ABCD");
+}
+
+/// A fixed column is not dragged, and none lands before it.
+#[test]
+fn fixed_column_is_no_target() {
+    let mut app = Movable::new(|app| {
+        app.columns[0] = app.columns[0].clone().movable(false);
+    });
+    app.drag(app.head('A'), app.cell('D').right_top());
+    app.idle(2);
+    assert_eq!(app.order(), "ABCD");
+    let first = app.cell('A').left_top();
+    app.pull(app.head('D'), first);
+    let line = app.line().expect("a line");
+    assert!((line.center().x - app.cell('B').left()).abs() <= 1.0);
+    app.run(common::pointer_up(first));
+    assert_eq!(app.order(), "ADBC");
+    app.open();
+    assert!(app.node("Move A down").is_none());
+    assert!(app.node("Move D up").expect("a button").is_disabled());
+    assert!(!app.node("Move D down").expect("a button").is_disabled());
+}
+
+/// The table goes on under a pointer that rests at its edge, up to its end.
+#[test]
+fn drag_scrolls_sideways() {
+    let mut app = Movable::new(|app| app.width = 150.0);
+    let left = app.cell('A').left();
+    let edge = egui::pos2(left + 145.0, app.head('A').y);
+    app.pull(app.head('A'), edge);
+    app.idle(200);
+    assert!((app.cell('D').right() - (left + 150.0)).abs() < 1.0);
+    let still = app.cells();
+    app.idle(5);
+    assert_eq!(app.cells(), still);
+    assert_eq!(app.line().map(|line| line.width()), Some(2.0));
+    app.run(common::pointer_up(edge));
+    assert_eq!(app.order(), "BCDA");
+    // And back.
+    let first = egui::pos2(left + 2.0, edge.y);
+    app.pull(app.head('A'), first);
+    app.idle(200);
+    assert_eq!(app.cell('B').left(), left);
+    app.run(common::pointer_up(first));
+    assert_eq!(app.order(), "ABCD");
+}
+
+/// The filter button is no handle, and a drag that starts on it opens nothing.
+#[test]
+fn a_filter_button_is_no_handle() {
+    let mut app = Movable::new(|_| ());
+    let filter = app.place("Filter C");
+    app.pull(filter.center(), app.cell('A').left_top());
+    assert_eq!(app.line(), None);
+    app.run(common::pointer_up(app.cell('A').left_top()));
+    app.idle(2);
+    assert_eq!((app.order().as_str(), app.is_open()), ("ABCD", false));
+}
+
+/// A finger on a head scrolls; it moves no column, the first time neither.
+#[test]
+fn touch_moves_no_column() {
+    for by in [common::Backend::Winit, common::Backend::Web] {
+        let mut app = Movable::new(|app| app.width = 150.0);
+        for round in 0..2 {
+            let from = app.head('A') + vec2(60.0, 0.0);
+            let left = app.cell('A').left();
+            app.run(by.touch_down(from));
+            for step in 1..=5 {
+                app.run(by.touch_move(from - vec2(10.0 * step as f32, 0.0)));
+                assert_eq!(app.line(), None);
+            }
+            app.run(by.touch_up(from - vec2(50.0, 0.0)));
+            assert_eq!(app.order(), "ABCD");
+            if round == 1 {
+                assert!(app.cell('A').left() < left - 30.0, "{by:?}");
+            }
+        }
+        // The mouse does, on the same screen.
+        app.idle(300);
+        let from = egui::pos2(app.cell('D').left() + 14.0, app.head('D').y);
+        app.run(vec![Event::PointerMoved(from)]);
+        app.drag(from, app.cell('C').left_top());
+        assert_ne!(app.order(), "ABCD", "{by:?}");
+    }
+}
+
+/// After any steps of the menu and drags the table is one whose columns are
+/// declared in that order.
+#[test]
+fn moved_columns_equal_declared_ones() {
+    let mut random = 7_u64;
+    let mut pick = |n: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random >> 33) as usize % n
+    };
+    let mut app = Movable::new(|_| ());
+    let mut moves = 0;
+    for _ in 0..150 {
+        let before = app.order();
+        let name = before.chars().nth(pick(before.len())).expect("a column");
+        let c = "ABCD".find(name).expect("a column");
+        match pick(4) {
+            0 => {
+                let id = name.to_lowercase().to_string();
+                let hide = before.len() > 1;
+                app.view.set_hidden(&id, hide);
+                app.idle(1);
+            }
+            1 => {
+                let hidden = app.view.hidden().first().cloned();
+                if let Some(id) = hidden {
+                    app.view.set_hidden(&id, false);
+                }
+                app.idle(1);
+            }
+            _ => {
+                let to = before.chars().nth(pick(before.len())).expect("a column");
+                let right = pick(2) == 1;
+                let at = app.cell(to);
+                let x = if right {
+                    at.right() - 1.0
+                } else {
+                    at.left() + 1.0
+                };
+                app.drag(app.head(name), egui::pos2(x, at.top()));
+                let mut wanted: Vec<char> = before.chars().filter(|&o| o != name).collect();
+                let at = wanted.iter().position(|&o| o == to);
+                if let Some(at) = at {
+                    wanted.insert(at + usize::from(right), name);
+                    assert_eq!(
+                        app.order(),
+                        wanted.iter().collect::<String>(),
+                        "{name} {to}"
+                    );
+                    moves += usize::from(app.order() != before);
+                }
+            }
+        }
+        app.idle(2);
+        // The cells stand as those of a table without a view.
+        let order = app.order();
+        let widths = [30.0, 60.0, 90.0, 120.0];
+        let mut lefts = vec![];
+        let ctx = context();
+        for time in [1.0, 2.0, 3.0] {
+            frame(&ctx, time, vec![], |ui| {
+                lefts.clear();
+                let plain = |name: char| Column::auto().id(name.to_lowercase().to_string());
+                ui.set_max_width(800.0);
+                Table::new()
+                    .columns(order.chars().map(plain))
+                    .show(ui, |t| {
+                        t.header(|r| {
+                            for name in order.chars() {
+                                let head = TableHead::new(name.to_string());
+                                match name {
+                                    'B' => drop(head.sort(SortState::Unsorted).show(r)),
+                                    'C' => drop(head.sort(SortState::Unsorted).show_filter(
+                                        r,
+                                        false,
+                                        |_| (),
+                                    )),
+                                    _ => drop(head.show(r)),
+                                }
+                            }
+                        });
+                        t.row().show(|r| {
+                            for name in order.chars() {
+                                let width = widths["ABCD".find(name).expect("a column")];
+                                let cell = r.cell(|ui| ui.allocate_space(vec2(width, 10.0)));
+                                lefts.push(cell.expect("shown").response.rect.x_range());
+                            }
+                        });
+                    });
+            });
+        }
+        let ours: Vec<_> = order.chars().map(|name| app.cell(name).x_range()).collect();
+        for (a, b) in ours.iter().zip(&lefts) {
+            assert!(
+                (a.min - b.min).abs() < 0.1 && (a.max - b.max).abs() < 0.1,
+                "{c}: {order}"
+            );
+        }
+    }
+    assert!(moves > 20, "{moves}");
+}
+
 // ------------------------------------------------------------------- snapshot
 
 /// Status is hidden, Amount stands first, and the footer's first cell spans
@@ -2327,6 +2877,68 @@ fn table_filter_open_snapshots() {
     };
     common::snapshot_all_with("table_filter_open", vec2(420.0, 220.0), filter, |h| {
         h.get_by_label("Filter Status").click();
+        h.run();
+    });
+}
+
+/// Invoice cannot be hidden, Method is, and the amount stands first; the
+/// checkbox column is fixed.
+#[test]
+fn table_columns_menu_snapshots() {
+    let mut view = view(&["amount", "invoice", "status", "method"], &["method"]);
+    let columns = [
+        Column::checkbox()
+            .id("pick")
+            .name("Selection")
+            .hideable(false)
+            .movable(false),
+        Column::auto().id("invoice").name("Invoice").hideable(false),
+        Column::auto().id("status").name("Status"),
+        Column::auto().id("method").name("Method"),
+        Column::auto().id("amount").name("Amount"),
+    ];
+    let menu = |ui: &mut Ui| {
+        ui.add(TableColumnsMenu::new("Columns", &columns, &mut view));
+    };
+    common::snapshot_all_with("table_columns_menu", vec2(340.0, 300.0), menu, |h| {
+        h.get_by_label("Columns").click();
+        h.run();
+    });
+}
+
+/// Amount on its way to the place before Status.
+#[test]
+fn table_drag_snapshots() {
+    let mut view = TableView::new();
+    let table = |ui: &mut Ui| {
+        let columns = columns(["invoice", "status", "amount"]);
+        Table::new().columns(columns).view(&mut view).show(ui, |t| {
+            t.header(|r| {
+                r.head("Invoice");
+                r.head("Status");
+                TableHead::new("Amount").sort(SortState::Ascending).show(r);
+            });
+            for (id, amount) in [("INV001", "$150.00"), ("INV002", "$250.00")] {
+                t.row().show(|r| {
+                    r.text(id);
+                    r.text("Paid");
+                    r.text(amount);
+                });
+            }
+        });
+    };
+    common::snapshot_all_with("table_drag", vec2(420.0, 150.0), table, |h| {
+        let from = h.get_by_label("Amount").rect().center();
+        let to = h.get_by_label("Status").rect().left_center();
+        h.event(Event::PointerMoved(from));
+        h.event(Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        h.run();
+        h.event(Event::PointerMoved(to));
         h.run();
     });
 }

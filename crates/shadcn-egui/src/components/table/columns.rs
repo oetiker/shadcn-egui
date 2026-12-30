@@ -135,6 +135,11 @@ impl Column {
         self.id.as_deref()
     }
 
+    /// The caller's [`Column::name`].
+    pub(super) fn title(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// The caller's [`Column::hideable`].
     pub(super) fn is_hideable(&self) -> bool {
         self.hideable

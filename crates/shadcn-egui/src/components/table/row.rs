@@ -2,6 +2,7 @@
 
 use super::columns::covered;
 use super::content::{Content, Painted};
+use super::drag;
 use super::memory::{CellMemory, RowMemory};
 use super::tab_order::TabOrder;
 use super::{hide, node_bounds, Part, TableState, TOLERANCE};
@@ -601,7 +602,7 @@ impl TableRowUi<'_> {
         let chain = looks.chain(self.part, kind);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
         let state = self.state;
-        let (response, ()) = self.sized_cell(&slot, size, line, |ui| {
+        let (response, ()) = self.sized_cell(&slot, size, line, None, |ui| {
             let label = |ui: &mut Ui| look.label(ui, text, TextWrapMode::Extend);
             (part_ui(ui, slot.id, &chain, state, label), ())
         });
@@ -611,15 +612,34 @@ impl TableRowUi<'_> {
     /// The cell at `slot` with content whose `size` is known before it is
     /// drawn: it needs no pass to measure it. `add` gives the response of the
     /// widget that names the cell, and gets a `Ui` as wide as the content.
+    ///
+    /// A head that can be dragged is so up to `grip`, counted from where the
+    /// content begins, or all of it.
     pub(super) fn sized_cell<R>(
         &mut self,
         slot: &Slot,
         size: Vec2,
         line: f32,
+        grip: Option<f32>,
         add: impl FnOnce(&mut Ui) -> (Response, R),
     ) -> (Response, R) {
         let mut cell = self.cell_ui(slot, Some(Content::sized(size)), line);
         let ctx = cell.ctx().clone();
+        let column = slot.declared.start;
+        if self.table.grips
+            && slot.kind == Kind::Head
+            && self.part == Part::Header
+            && drag::is_grip(&self.table.columns[column])
+        {
+            let mut rect = slot.rect;
+            if let Some(grip) = grip {
+                rect.max.x = cell.max_rect().left() + grip;
+            }
+            // Selectable text would take the drag.
+            cell.style_mut().interaction.selectable_labels = false;
+            let drag = drag::grip(&cell, rect, slot.id.with("drag"), column);
+            self.table.drag = self.table.drag.or(drag);
+        }
         let start = self.tab.as_ref().map(|tab| tab.start(&ctx));
         let (response, inner) = add(&mut cell);
         if let Some((tab, start)) = self.tab.as_mut().zip(start) {

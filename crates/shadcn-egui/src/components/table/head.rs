@@ -177,7 +177,7 @@ impl TableHead {
         let (looks, state) = (r.table.looks.clone(), r.state);
         let chain = looks.chain(r.part, Kind::Head);
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
-        let shown = r.sized_cell(&slot, size, line, |ui| {
+        let shown = r.sized_cell(&slot, size, line, parts.grip(), |ui| {
             parts.draw(ui, &slot, &chain, state, active.zip(add))
         });
         if let Some(direction) = sort.and_then(direction) {
@@ -290,6 +290,13 @@ impl<'a> Parts<'a> {
         let height = filter.map_or(0.0, |size| size.y).max(self.head.y);
         let [left, right] = self.out;
         Vec2::new(width - left - right, height.max(self.look.line_height()))
+    }
+
+    /// Where the filter's button begins, from the left of the content: a drag of
+    /// the head starts before it.
+    fn grip(&self) -> Option<f32> {
+        let filter = self.head.x + self.gap - self.out[0];
+        self.filter.as_ref().map(|_| filter)
     }
 
     /// Draws the parts in the cell's `ui`. Gives the response of the sort button
@@ -429,17 +436,29 @@ fn show_filter_at<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let mut child = ui.new_child(UiBuilder::new().id_salt("filter").max_rect(rect));
+    let (trigger, inner) = popover_button(&mut child, button, |ui, _| add(ui));
+    ui.ctx()
+        .accesskit_node_builder(trigger.id, |node| node.set_toggled(active.into()));
+    inner
+}
+
+/// A `button` and the popover it opens, with `add` while that is open, which
+/// gets the button's box. The focus comes back to the button when it closes.
+pub(super) fn popover_button<R>(
+    ui: &mut Ui,
+    button: Button,
+    add: impl FnOnce(&mut Ui, Rect) -> R,
+) -> (Response, Option<R>) {
     // The button's id, before it is drawn: it shows whether its popup is open.
-    let popup = child.next_auto_id().with("popup");
+    let popup = ui.next_auto_id().with("popup");
     let ctx = ui.ctx().clone();
     let was_open = Popup::is_id_open(&ctx, popup);
-    let trigger = child.add(button.expanded(was_open));
+    let trigger = ui.add(button.expanded(was_open));
     debug_assert_eq!(popup, Popup::default_response_id(&trigger));
-    ctx.accesskit_node_builder(trigger.id, |node| node.set_toggled(active.into()));
-    let inner = Popover::new(&trigger).show(add);
+    let inner = Popover::new(&trigger).show(|ui| add(ui, trigger.rect));
     let closed = was_open && !Popup::is_id_open(&ctx, popup);
     return_focus(&trigger, popup, closed);
-    inner
+    (trigger, inner)
 }
 
 /// Gives the focus back to the `trigger` one pass after its `popup` `closed`,

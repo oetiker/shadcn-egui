@@ -65,6 +65,28 @@ impl<'a> Checkbox<'a> {
     }
 }
 
+/// The size of the box with the recipes `l` and its indicator's, `ind`.
+fn box_size(ui: &Ui, t: &Theme, l: &[&Recipe], ind: &[&Recipe], g: State) -> Vec2 {
+    // No size: CSS's initial `auto`, the indicator's tick inside the
+    // border. The box keeps that size unticked too, so it does not jump.
+    let side = pick(ind, |r| &r.icon_size, g).unwrap_or(t.metrics.icon);
+    let border = pick_len(l, |r| &r.border_width, g);
+    let auto = side + line_width(border, ui.ctx().pixels_per_point()) * 2.0;
+    vec2(
+        pick(l, |r| &r.width, g).unwrap_or(auto),
+        pick(l, |r| &r.height, g).unwrap_or(auto),
+    )
+}
+
+/// The width of a [`Checkbox`] of the default variant, for a list where some rows
+/// have none.
+pub(crate) fn box_width(ui: &Ui) -> f32 {
+    let t = Theme::current(ui.ctx());
+    let g = t.state(ui.ctx(), State::NONE);
+    let ind = [&*t.style.checkbox_indicator];
+    box_size(ui, &t, &[&*t.style.checkbox], &ind, g).x
+}
+
 impl Widget for Checkbox<'_> {
     fn ui(self, ui: &mut Ui) -> egui::Response {
         let t = Theme::current(ui.ctx());
@@ -78,19 +100,12 @@ impl Widget for Checkbox<'_> {
         let g = t.state(ui.ctx(), bits.with(State::INVALID, invalid));
         let get = |f: fn(&Recipe) -> &Prop<f32>| pick_len(&l, f, g);
 
-        // No size: CSS's initial `auto`, the indicator's tick inside the
-        // border. The box keeps that size unticked too, so it does not jump.
         let ind = [v.part(
             &t.style,
             |_, s| &s.checkbox_indicator,
             |r| &r.checkbox_indicator,
         )];
-        let side = pick(&ind, |r| &r.icon_size, g).unwrap_or(t.metrics.icon);
-        let auto = side + line_width(get(|r| &r.border_width), ui.ctx().pixels_per_point()) * 2.0;
-        let size = vec2(
-            pick(&l, |r| &r.width, g).unwrap_or(auto),
-            pick(&l, |r| &r.height, g).unwrap_or(auto),
-        );
+        let size = box_size(ui, &t, &l, &ind, g);
         // `mt-px` beside a FieldContent in a horizontal field.
         let mt = get(|r| &r.margin_top);
         let (rect, base) = crate::layout::allocate_item(ui, size + vec2(0.0, mt), Sense::hover());

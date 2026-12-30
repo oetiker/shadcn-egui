@@ -42,6 +42,16 @@ pub struct TableView {
     hidden: Vec<String>,
 }
 
+/// Checks that a view can tell the `columns` apart.
+pub(super) fn check_ids(columns: &[Column]) {
+    debug_assert!(
+        (columns.iter().enumerate())
+            .all(|(i, c)| c.key().is_some()
+                && columns[..i].iter().all(|other| other.key() != c.key())),
+        "a `TableView` needs a `Column::id` of its own on every column"
+    );
+}
+
 impl TableView {
     /// All columns, in the order they are declared.
     #[inline]
@@ -90,7 +100,6 @@ impl TableView {
     /// order, hidden ones included: one that followed the moved column stays
     /// where it was. A column that is not movable keeps its
     /// place, also when `to` is that place.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by Task 15"))]
     pub(crate) fn move_column(&mut self, columns: &[Column], id: &str, to: usize) {
         let Some(moved) = columns.iter().position(|c| c.key() == Some(id)) else {
             return;
@@ -119,6 +128,39 @@ impl TableView {
         }
     }
 
+    /// The gaps between the visible `columns`, counted from the left edge, where
+    /// the column `moved` lands if it is dropped there: it then stands beside a
+    /// column that is beside the gap now. A gap that a fixed column keeps it out
+    /// of is none. The gaps on both sides of it are: it stays.
+    pub(super) fn gaps(&self, columns: &[Column], moved: usize) -> Vec<usize> {
+        let order = self.screen_order(columns);
+        let at = order.iter().position(|&c| c == moved);
+        let Some((at, id)) = at.zip(columns[moved].key()) else {
+            return Vec::new();
+        };
+        let lands = |&gap: &usize| {
+            let mut view = self.clone();
+            view.move_column(columns, id, gap - usize::from(gap > at));
+            let new = view.screen_order(columns);
+            let now = new.iter().position(|&c| c == moved).unwrap_or(at);
+            let left = order[..gap].iter().rfind(|&&c| c != moved);
+            let right = order[gap..].iter().find(|&&c| c != moved);
+            new[..now].last() == left || new.get(now + 1) == right
+        };
+        (0..=order.len()).filter(lands).collect()
+    }
+
+    /// The place, as [`TableView::move_column`] counts, that brings the visible
+    /// column `c` to the other side of its visible neighbour, the left one or
+    /// the one on its `right`. `None` at the end and next to a fixed column.
+    pub(super) fn step(&self, columns: &[Column], c: usize, right: bool) -> Option<usize> {
+        let order = self.screen_order(columns);
+        let at = order.iter().position(|&other| other == c)?;
+        let to = if right { at + 1 } else { at.checked_sub(1)? };
+        let neighbour = &columns[*order.get(to)?];
+        (columns[c].is_movable() && neighbour.is_movable()).then_some(to)
+    }
+
     /// The visible ones of `columns` from left to right, as indices.
     pub(crate) fn screen_order(&self, columns: &[Column]) -> Vec<usize> {
         let mut order = self.full_order(columns);
@@ -130,7 +172,7 @@ impl TableView {
     }
 
     /// All `columns` from left to right, hidden ones included.
-    fn full_order(&self, columns: &[Column]) -> Vec<usize> {
+    pub(super) fn full_order(&self, columns: &[Column]) -> Vec<usize> {
         // The movable ones first; the fixed ones then push in between.
         let mut order = Vec::with_capacity(columns.len());
         for id in &self.order {
@@ -263,6 +305,57 @@ mod tests {
         v.move_column(&c, "d", 0);
         v.set_hidden("b", false);
         assert_eq!(shown(&v, &c), "dabc");
+    }
+
+    /// Dropped in one of its gaps, a column stands there; the others, beside a
+    /// fixed column, would put it elsewhere.
+    #[test]
+    fn gaps_are_where_a_column_lands() {
+        let gaps = |ids: &[&str], hidden: &[&str], moved: usize| {
+            view(&[], hidden).gaps(&columns(ids), moved)
+        };
+        assert_eq!(gaps(&["a", "b", "c"], &[], 0), [0, 1, 2, 3]);
+        // A fixed column at the start or the end keeps its place.
+        assert_eq!(gaps(&["=a", "b", "c"], &[], 2), [1, 2, 3]);
+        assert_eq!(gaps(&["a", "b", "=c"], &[], 0), [0, 1, 2]);
+        // In the middle: `a` changes places with `c`, over `b`.
+        assert_eq!(gaps(&["a", "=b", "c", "d"], &[], 0), [0, 1, 3, 4]);
+        assert_eq!(gaps(&["a", "=b", "c"], &[], 2), [0, 2, 3]);
+        assert_eq!(gaps(&["a", "b", "c"], &["b"], 0), [0, 1, 2]);
+        assert_eq!(gaps(&["a", "b", "c"], &["b"], 1), [0; 0]);
+    }
+
+    /// A step brings a visible column past its visible neighbour and changes
+    /// nothing else, whatever is hidden or fixed.
+    #[test]
+    fn steps_swap_visible_neighbours() {
+        let ids = ["a", "b", "c", "d", "e"];
+        // Each column is plain, hidden, fixed, or both.
+        for kinds in 0..4_usize.pow(5) {
+            let kind = |c: usize| kinds / 4_usize.pow(c as u32) % 4;
+            let columns: Vec<Column> = (0..5)
+                .map(|c| Column::auto().id(ids[c]).movable(kind(c) < 2))
+                .collect();
+            let mut view = view(&["d", "a", "e", "c", "b"], &[]);
+            for (c, id) in ids.iter().enumerate() {
+                view.set_hidden(id, kind(c) % 2 == 1);
+            }
+            let order = view.screen_order(&columns);
+            for (at, &c) in order.iter().enumerate() {
+                for right in [false, true] {
+                    let other = if right { at + 1 } else { at.wrapping_sub(1) };
+                    let fixed = |at: usize| order.get(at).is_none_or(|&c| kind(c) >= 2);
+                    let step = view.step(&columns, c, right);
+                    assert_eq!(step.is_none(), fixed(at) || fixed(other), "{kinds} {c}");
+                    let Some(to) = step else { continue };
+                    let mut moved = view.clone();
+                    moved.move_column(&columns, ids[c], to);
+                    let mut swapped = order.clone();
+                    swapped.swap(at, other);
+                    assert_eq!(moved.screen_order(&columns), swapped, "{kinds} {c} {right}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -14,9 +14,11 @@
 
 mod columns;
 mod content;
+mod drag;
 mod head;
 mod list;
 mod memory;
+mod menu;
 mod remote;
 mod row;
 mod store;
@@ -25,6 +27,7 @@ mod view;
 
 pub use columns::Column;
 pub use head::{SortState, TableHead, TableHeadOutput};
+pub use menu::TableColumnsMenu;
 pub use remote::RemoteRow;
 pub(crate) use row::RowInfo;
 pub use row::{TableRow, TableRowUi};
@@ -135,8 +138,9 @@ const TOLERANCE: f32 = 0.01; // behaviour-ok: float tolerance, not a design toke
 /// A long list goes into [`TableUi::rows`], which draws the rows in view
 /// only and scrolls them between the header and the footer.
 ///
-/// [`Table::view`] hides and moves columns, and a [`TableHead`] has a button to
-/// sort by its column and one to filter it.
+/// [`Table::view`] hides and moves columns, which the user does in a
+/// [`TableColumnsMenu`] or by dragging a head, and a [`TableHead`] has a button
+/// to sort by its column and one to filter it.
 #[must_use = "Call .show(ui, |t| ..)"]
 pub struct Table<'a> {
     columns: Vec<Column>,
@@ -265,6 +269,15 @@ impl<'a> Table<'a> {
     /// are put on the row's `Ui` outside its cells get no place in the Tab order
     /// of moved columns.
     ///
+    /// The user moves a column by dragging its head with the mouse: by its text,
+    /// its sort button or the space around them, not by its filter button. A line
+    /// shows where the column would land, a table that is wider than its room
+    /// scrolls when the pointer comes near its edge, and Escape ends the drag
+    /// without a change. So the text of a head cannot be selected here, unless its
+    /// column is not [`Column::movable`]. On a head a finger scrolls, as
+    /// elsewhere in the table; for touch and the keyboard there is the
+    /// [`TableColumnsMenu`].
+    ///
     /// The table keeps the view for the time of [`Table::show`], so its closure
     /// cannot use it; change it before or after. A change before it shows at
     /// once, one after it in the next pass.
@@ -292,13 +305,9 @@ impl<'a> Table<'a> {
             scroll_to,
             view,
         } = self;
-        let order: Rc<[usize]> = match view {
+        let order: Rc<[usize]> = match &view {
             Some(view) => {
-                debug_assert!(
-                    (columns.iter().enumerate()).all(|(i, c)| c.key().is_some()
-                        && columns[..i].iter().all(|other| other.key() != c.key())),
-                    "`Table::view` needs a `Column::id` of its own on every column"
-                );
+                view::check_ids(&columns);
                 view.screen_order(&columns).into()
             }
             None => (0..columns.len()).collect(),
@@ -415,6 +424,9 @@ impl<'a> Table<'a> {
             held,
             renews,
             redo: false,
+            grips: view.is_some() && !measuring,
+            drag: None,
+            drop: None,
             repaint: waits && !ui.input(|i| i.pointer.any_down()),
         };
         // Rows follow each other without a gap; cells get the caller's
@@ -430,6 +442,10 @@ impl<'a> Table<'a> {
             let max = egui::pos2(min.x + state.width, ui.cursor().top());
             let table = [looks.table()];
             looks.paint_behind(ui, slot, id, &[&table], Rect::from_min_max(min, max));
+            if let Some((drag, view)) = state.drag.zip(view.as_deref()) {
+                let rect = Rect::from_min_max(min, max);
+                state.drop = drag::show(ui, state, view, drag, rect, scrolls(natural));
+            }
             state.settle();
             // The first pass knows the table's width only now.
             let mut width = state.width;
@@ -484,6 +500,16 @@ impl<'a> Table<'a> {
         let rect = Rect::from_min_size(at.min, size);
         looks.paint_behind(&frame, back, id.with("container"), &[&container], rect);
         let response = layout::end_item(ui, frame, rect, Sense::hover());
+        if let Some(((column, to), view)) = state.drop.zip(view) {
+            if let Some(id) = state.columns[column].key() {
+                view.move_column(&state.columns, id, to);
+            }
+            // The next pass of this frame shows the new order.
+            ui.ctx().request_discard("a table's column was dropped");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
+        }
         if keeps {
             state.keep_basis(ui.ctx());
             ui.data_mut(|d| d.insert_temp(id, state.next));
@@ -606,6 +632,11 @@ pub(crate) struct TableState {
     renews: bool,
     /// This pass used a measure that turned out to be wrong.
     redo: bool,
+    /// The heads of movable columns can be dragged.
+    grips: bool,
+    /// The one that is, and where its column goes when it is dropped.
+    drag: Option<drag::Drag>,
+    drop: Option<drag::Drop>,
     /// A cell's content changed: the next frame measures it.
     repaint: bool,
 }
