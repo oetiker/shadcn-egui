@@ -899,6 +899,11 @@ struct Nested {
     /// The area inside may scroll both ways and is too large one way only.
     both: bool,
     stick: bool,
+    /// The page has nothing to scroll.
+    fits: bool,
+    /// An area between the two that scrolls as the page and has nothing to
+    /// scroll: egui's or the crate's.
+    middle: Option<bool>,
     slider: f32,
     clicks: usize,
 }
@@ -912,6 +917,8 @@ impl Nested {
             disabled: false,
             both: false,
             stick: false,
+            fits: false,
+            middle: None,
             slider: 0.0,
             clicks: 0,
         }
@@ -922,13 +929,15 @@ impl Nested {
     fn frame(&mut self, events: Vec<Event>) -> (f32, f32, bool) {
         let (page, both, disabled) = (self.page, self.both, self.disabled);
         let (egui_page, stick) = (self.egui_page, self.stick);
+        let (fits, middle) = (self.fits, self.middle);
         let (slider, clicks) = (&mut self.slider, &mut self.clicks);
         let ((outer, inner), out) = self.sim.pass(events, |ui| {
             if disabled {
                 ui.disable();
             }
             let mut inner = Vec2::ZERO;
-            let mut content = |ui: &mut Ui| {
+            let axes = egui::Vec2b::new(page == 0, page == 1);
+            let mut wide = |ui: &mut Ui| {
                 let area = match (both, page) {
                     (true, _) => ScrollArea::both(),
                     (_, 0) => ScrollArea::vertical(),
@@ -945,11 +954,24 @@ impl Nested {
                     ui.allocate_rect(Rect::from_min_size(start, size), egui::Sense::hover());
                 });
                 inner = shown.state.clamped_offset();
+            };
+            let mut content = |ui: &mut Ui| {
+                match middle {
+                    None => wide(ui),
+                    Some(true) => {
+                        egui::ScrollArea::new(axes).show(ui, &mut wide);
+                    }
+                    Some(false) if page == 0 => {
+                        ScrollArea::horizontal().show(ui, &mut wide);
+                    }
+                    Some(false) => {
+                        ScrollArea::vertical().show(ui, &mut wide);
+                    }
+                }
                 let mut rest = vec2(150.0, 150.0);
-                rest[page] = 1000.0;
+                rest[page] = if fits { 10.0 } else { 1000.0 };
                 ui.allocate_space(rest);
             };
-            let axes = egui::Vec2b::new(page == 0, page == 1);
             let mut offset = Vec2::ZERO;
             ui.scope_builder(egui::UiBuilder::new().max_rect(AREA), |ui| {
                 offset = if egui_page {
@@ -979,20 +1001,32 @@ impl Nested {
         self.frame(by.touch_down(OUTSIDE));
         self.frame(by.touch_up(OUTSIDE));
         self.frame(vec![]);
+        let steps = [0.2, 0.4, 0.6, 0.8, 1.0].map(|share| way * share);
+        self.drag(by, from, &steps, fling);
+        let (page, inner, _) = self.rest();
+        (page, inner)
+    }
+
+    /// The finger goes down at `from`, to each of `ways` from there, and up.
+    fn drag(&mut self, by: common::Backend, from: Pos2, ways: &[Vec2], fling: bool) {
         self.frame(by.touch_down(from));
-        for step in 1..=5 {
-            self.frame(by.touch_move(from + way * (step as f32 / 5.0)));
+        for &way in ways {
+            self.frame(by.touch_move(from + way));
         }
         if !fling {
             for _ in 0..30 {
                 self.frame(vec![]);
             }
         }
-        self.frame(by.touch_up(from + way));
-        for _ in 0..600 {
+        self.frame(by.touch_up(from + ways[ways.len() - 1]));
+    }
+
+    /// The offsets when all is at rest, and after how many frames that is.
+    fn rest(&mut self) -> (f32, f32, usize) {
+        for frames in 0..600 {
             let (page, inner, due) = self.frame(vec![]);
             if !due {
-                return (page, inner);
+                return (page, inner, frames);
             }
         }
         panic!("no rest");
@@ -1036,6 +1070,114 @@ fn a_touch_pan_across_an_area_scrolls_the_page_around_it() {
                 assert!((inner - 60.0).abs() < 0.6, "{what}: {inner}");
             }
         }
+    }
+}
+
+/// A page with nothing to scroll takes no pan: a slanted one moves the area in
+/// it, and a fling that moves nothing leaves nothing to draw.
+#[test]
+fn a_page_that_fits_takes_no_pan() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled, middle) in [
+            (false, false, None),
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some(false)),
+            (false, false, Some(true)),
+        ] {
+            let what = format!("page {page}, egui {egui_page}, disabled {disabled}, {middle:?}");
+            let way = |along: f32, across: f32| {
+                let mut way = Vec2::splat(-across);
+                way[1 - page] = -along;
+                way
+            };
+            let pan = |ways: &[Vec2], fling| {
+                let mut app = Nested {
+                    egui_page,
+                    disabled,
+                    middle,
+                    fits: true,
+                    ..Nested::new(page)
+                };
+                app.pan(by, OUTSIDE, Vec2::ZERO, false);
+                app.drag(by, from, ways, fling);
+                app.rest()
+            };
+            let slanted = [(2.0, 7.0), (20.0, 10.0), (60.0, 14.0)].map(|(a, b)| way(a, b));
+            let (outer, inner, _) = pan(&slanted, false);
+            assert_eq!(outer, 0.0, "{what}");
+            assert!((inner - 60.0).abs() < 0.6, "{what}, slanted: {inner}");
+            // A hair more across than 45 degrees, on both axes alike.
+            let diagonal = [10.0, 30.0, 60.0].map(|a| way(a, a + 0.1));
+            let (_, inner, _) = pan(&diagonal, false);
+            assert!((inner - 60.0).abs() < 0.6, "{what}, 45 degrees: {inner}");
+            let across = [20.0, 40.0, 60.0].map(|a| way(0.0, a));
+            let (outer, inner, frames) = pan(&across, true);
+            assert_eq!((outer, inner), (0.0, 0.0), "{what}");
+            assert!(frames < 10, "{what}: {frames} frames for nothing");
+        }
+    }
+}
+
+/// An area with nothing to scroll is stepped over on the way to the page.
+#[test]
+fn a_pan_passes_an_area_that_has_nothing_to_scroll() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled, egui_middle) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+            (true, false, true),
+        ] {
+            let what = format!("page {page}, egui {egui_page} {egui_middle}, disabled {disabled}");
+            let new = || Nested {
+                egui_page,
+                disabled,
+                middle: Some(egui_middle),
+                ..Nested::new(page)
+            };
+            let mut across = vec2(-15.0, -15.0);
+            across[page] = -60.0;
+            let (outer, inner) = new().pan(by, from, across, false);
+            if egui_page && egui_middle {
+                // Nothing of the crate's runs between two areas of egui's: the
+                // pan stays where it is.
+                assert_eq!(outer, 0.0, "{what}");
+                assert!((inner - 15.0).abs() < 0.6, "{what}: {inner}");
+                continue;
+            }
+            assert!((outer - 60.0).abs() < 0.6, "{what}: {outer}");
+            assert!(inner < 0.6, "{what}: {inner}");
+            let (flung, _) = new().pan(by, from, across, true);
+            assert!(flung > 70.0, "{what}: {flung}");
+        }
+    }
+}
+
+/// The area is there for a finger that goes down in the frame after a pan
+/// that went to the page.
+#[test]
+fn a_touch_right_after_a_pan_passed_on_reaches_the_area() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    for disabled in [false, true] {
+        let mut app = Nested {
+            disabled,
+            ..Nested::new(1)
+        };
+        app.pan(by, OUTSIDE, Vec2::ZERO, false);
+        app.drag(by, from, &[vec2(0.0, -10.0), vec2(0.0, -20.0)], false);
+        // Above the bar at the area's lower edge.
+        let from = pos2(150.0, 140.0);
+        app.drag(by, from, &[vec2(-20.0, 0.0), vec2(-60.0, 0.0)], false);
+        let (page, inner, _) = app.rest();
+        assert!((page - 20.0).abs() < 0.6, "disabled {disabled}: {page}");
+        assert!((inner - 60.0).abs() < 0.6, "disabled {disabled}: {inner}");
     }
 }
 

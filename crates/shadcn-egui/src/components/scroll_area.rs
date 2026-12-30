@@ -41,6 +41,10 @@
 //!   border around it (a 1 px frame) is outside, where the browser counts
 //!   the root's border in.
 //! - Key scrolling jumps where Chrome animates it.
+//! - A touch pan across the area scrolls the nearest area around it that has
+//!   something to scroll that way, the crate's or egui's. It stays in this
+//!   area where an egui area with nothing to scroll lies directly inside the
+//!   egui area that has: egui does not hand a pan on.
 //! - bits-ui's other visibility types (`scroll`, `auto`, `always`) and
 //!   `scrollHideDelay` are not offered yet.
 
@@ -51,7 +55,7 @@ use crate::style::{pick_len, Recipe, State};
 use crate::Theme;
 use egui::scroll_area::{DragScroll, ScrollAreaOutput, ScrollBarVisibility, ScrollSource};
 use egui::style::ScrollAnimation;
-use egui::{Id, IdSalt, Key, Margin, Modifiers, Rect, Sense, Ui, UiBuilder, Vec2, Vec2b};
+use egui::{Id, IdSalt, Key, Margin, Modifiers, Rect, Sense, Ui, UiBuilder, UiStack, Vec2, Vec2b};
 
 mod list;
 #[cfg(test)]
@@ -223,6 +227,7 @@ impl Scan {
         let start = self.start(&mut child);
         let inner = add(&mut child);
         self.end(&child, start);
+        hand_pan(&child);
         let mut used = child.min_rect();
         for d in 0..2 {
             if !self.direction[d] {
@@ -369,35 +374,79 @@ struct ScrollAxes(Vec2b);
 /// Whether `ui` is in an area that scrolls up and down, so that what goes
 /// past the view can be reached.
 pub(crate) fn scrolls_down(ui: &Ui) -> bool {
-    is_in_scroller(ui, 1)
+    scrollers_around(ui, 1).next().is_some()
 }
 
-/// Whether `ui` is in an area that scrolls along the axis `d`.
+/// The areas around `ui` that scroll along the axis `d`, the nearest one first:
+/// the frame of each one's egui content, and whether it is the crate's.
 ///
 /// egui does not tell which axes its own areas scroll. Such an area cuts its
 /// content to its view on an axis it scrolls and leaves the clip of what is
 /// around it on the other, so one with a larger clip on `d` scrolls only the
 /// other way. One that fills the clip around it along `d` counts as scrolling
 /// along it.
-fn is_in_scroller(ui: &Ui, d: usize) -> bool {
+fn scrollers_around(ui: &Ui, d: usize) -> impl Iterator<Item = (&UiStack, bool)> {
     let rounding = 1.0; // behaviour-ok: egui rounds the content's place to pixels
     let clip = ui.clip_rect().size()[d] - rounding;
-    let mut told = false;
-    for s in ui.stack().iter() {
+    // What the crate's area told of the next one out, egui's, of which it is
+    // made.
+    let mut told = None;
+    ui.stack().iter().filter_map(move |s| {
         if let Some(axes) = context::on_frame::<ScrollAxes>(s) {
-            if axes.0[d] {
-                return true;
-            }
-            // The next area out is egui's, which this one is made of.
-            told = true;
-        } else if s.kind() == Some(egui::UiKind::ScrollArea)
-            && !std::mem::take(&mut told)
-            && clip <= s.max_rect.size()[d]
-        {
-            return true;
+            told = Some(axes.0[d]);
+        }
+        if s.kind() != Some(egui::UiKind::ScrollArea) {
+            return None;
+        }
+        let told = told.take();
+        let scrolls = told.unwrap_or_else(|| clip <= s.max_rect.size()[d]);
+        scrolls.then_some((s, told.is_some()))
+    })
+}
+
+/// The area around `ui` a pan along `d` goes to, as the id of its content: the
+/// nearest one whose content was larger than its view in the last pass.
+///
+/// None where [`hand_pan`] cannot reach that area: it is egui's, and so is the
+/// one inside it that has nothing to scroll and would take the pan.
+fn pan_target(ui: &Ui, d: usize) -> Option<Id> {
+    let mut reached = true;
+    for (area, ours) in scrollers_around(ui, d) {
+        let id = area.unique_id;
+        let content = ui
+            .ctx()
+            .viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect));
+        // Whole pixels, as for the bars.
+        if content.is_some_and(|r| r.size()[d].round() > area.max_rect.size()[d].round()) {
+            return (ours || reached).then_some(id);
+        }
+        reached = ours;
+    }
+    None
+}
+
+/// Where the pan for the area with the content `area` waits, with its pass.
+fn pan_key(area: Id, d: usize) -> Id {
+    area.with(("shadcn_egui::scroll_area::passed_on", d))
+}
+
+/// Gives the area directly around `ui` the pan that waits for it. egui's
+/// areas take every pan along their axes, also with nothing to scroll, so it
+/// is given only once no other area is left on its way.
+fn hand_pan(ui: &Ui) {
+    let ctx = ui.ctx();
+    for d in 0..2 {
+        let Some((area, _)) = scrollers_around(ui, d).next() else {
+            continue;
+        };
+        let key = pan_key(area.unique_id, d);
+        let waits = ctx.data_mut(|data| data.remove_temp::<(u64, f32)>(key));
+        if let Some((_, by)) = waits.filter(|(pass, _)| *pass == ctx.cumulative_pass_nr()) {
+            let mut delta = Vec2::ZERO;
+            delta[d] = by;
+            ui.scroll_with_delta_animation(delta, ScrollAnimation::none());
         }
     }
-    false
 }
 
 /// Where a [`ScrollArea`] notes what the areas around it have to show of the
@@ -680,16 +729,12 @@ impl ScrollArea {
     }
 
     /// A touch pan mostly along an axis this area has nothing to scroll on
-    /// goes to the area around it, as in the browser; egui gives a drag to the
-    /// innermost area only. Tells whether the pan of this pass is such a one,
-    /// and how far the content of the area around moves, its fling included.
-    fn pass_on(&self, ui: &Ui, id: Id, mem: &mut Memory) -> (bool, Vec2) {
+    /// goes to the nearest area around it that has, as in the browser; egui
+    /// gives a drag to the innermost area only. Tells whether the pan of this
+    /// pass is such a one, and leaves the way of the other area's content, its
+    /// fling included, for [`hand_pan`].
+    fn pass_on(&self, ui: &Ui, drag: Id, mem: &mut Memory) -> bool {
         let ctx = ui.ctx();
-        let drag = if ui.is_enabled() {
-            id.with("area")
-        } else {
-            id.with(PAN)
-        };
         let dragged = ctx.is_being_dragged(drag);
         let stopped = ctx.drag_stopped_id() == Some(drag);
         let mut by = Vec2::ZERO;
@@ -701,7 +746,7 @@ impl ScrollArea {
             });
             if let Some((way, delta)) = way.filter(|(way, _)| way.length() > slop) {
                 let d = usize::from(way.y.abs() >= way.x.abs());
-                if !mem.too_large[d] && is_in_scroller(ui, d) {
+                if !mem.too_large[d] && pan_target(ui, d).is_some() {
                     mem.pan = Some(Pan::Around(d));
                     // The content follows the finger from where it went down.
                     by[d] = way[d] - delta[d];
@@ -740,7 +785,18 @@ impl ScrollArea {
                 }
             }
         }
-        (around.is_some(), by)
+        for d in 0..2 {
+            if by[d] == 0.0 {
+                continue;
+            }
+            if let Some(area) = pan_target(ui, d) {
+                let waits = (ctx.cumulative_pass_nr(), by[d]);
+                ctx.data_mut(|data| data.insert_temp(pan_key(area, d), waits));
+            } else {
+                mem.passed_on[d] = 0.0;
+            }
+        }
+        around.is_some()
     }
 
     fn run<R>(
@@ -778,7 +834,19 @@ impl ScrollArea {
             .or(state.map(|s| s.unclamped_offset()))
             .unwrap_or_default();
         let mut panned = false;
-        let (passes_on, by) = self.pass_on(ui, id, &mut mem);
+        // The widget that takes the pan: egui's, or this area's own.
+        let drag = id.with(if ui.is_enabled() { "area" } else { PAN });
+        let passes_on = self.pass_on(ui, drag, &mut mem);
+        if let Some(rect) = mem.pan_rect.filter(|_| passes_on) {
+            // It takes nothing in this pass, but a finger that goes down in the
+            // next one has to find it.
+            let input = if ui.is_enabled() {
+                &*ui
+            } else {
+                enabled_ui.get_or_insert_with(|| make_enabled_ui(ui))
+            };
+            input.interact(rect, drag, Sense::DRAG);
+        }
         if !ui.is_enabled() && state.is_some() && !passes_on {
             let before = start.y;
             panned = self.touch_pan(
@@ -874,9 +942,7 @@ impl ScrollArea {
         ui.spacing_mut().scroll.fade.strength = 0.0;
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let out = show(area, ui, &mut scan);
-        if by != Vec2::ZERO {
-            ui.scroll_with_delta_animation(by, ScrollAnimation::none());
-        }
+        hand_pan(ui);
         ui.spacing_mut().scroll.fade = scan.fade;
         ui.spacing_mut().scroll.kinetic = scan.kinetic;
         debug_assert_eq!(out.id, id, "the crate's area id is egui's");

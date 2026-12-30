@@ -151,8 +151,9 @@ impl Content {
     }
 
     /// Whether this frame could not tell if the content changed with the declared
-    /// columns: the next one measures it, if the columns stand. No repaint is due where the frame before was one like it, so an
-    /// app that declares other columns in every frame comes to rest.
+    /// columns: the next one measures it, if the columns stand. No repaint is
+    /// due where the frame before was one like it, so an app that declares other
+    /// columns in every frame comes to rest.
     pub(super) fn is_untold(&self) -> bool {
         self.seen
             .is_some_and(|seen| seen.untold && seen.before.is_some_and(|before| !before.untold))
