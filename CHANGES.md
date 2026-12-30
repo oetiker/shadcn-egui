@@ -30,6 +30,7 @@ are recorded here. The format is based on
 - An app that calls egui's `request_discard` in every frame drew at the full frame rate for ever where it showed a `layout::vstack` in a `layout::row`. It now sleeps when nothing changes.
 - An `AvatarGroup` at the end of a `layout::wrap_row` line ran past the edge, also inside a `layout::vstack`. It now goes to the next line as a whole, as in a browser.
 - A `layout::wrap_row` of several lines beside a higher item in a `layout::row` or another `wrap_row` hung below the middle. It is now centred with all its lines, and such a layout no longer takes two passes in every frame.
+- A `layout::vstack` or a Card in a `layout::wrap_row` that was once wider than the row stayed alone on its line when its content got smaller. It now goes back beside the item before it.
 - In a ScrollArea, Tab to a control that already filled the visible part from edge to edge moved the view to the middle of that control, so its beginning could go out of sight. The view now stays where it is in a direction the control already fills.
 - A Popover near the left or right side of the window covered its own button where it had no room below. It now opens above the button there, as it did in the middle of the window. Where it fits neither below nor above, it takes the side with more room.
 - A screen reader now tells of the button of a Popover and of a Select that it opens something and whether that is open. An open Popover, Dialog, Tooltip or Select list now has a place on the screen for assistive technology.

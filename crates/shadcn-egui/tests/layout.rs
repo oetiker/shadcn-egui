@@ -3076,6 +3076,59 @@ fn stacks_in_a_wrap_row_in_a_wrap_row_rest() {
     }
 }
 
+/// A stack once wider than its `wrap_row` line goes back beside the item before
+/// it when its content gets smaller, and the row rests.
+#[test]
+fn a_stack_that_shrinks_goes_back_to_its_line() {
+    use shadcn_egui::components::card::Card;
+    const LONG: &str = "a text that is a good deal wider than the whole line of the row";
+    type Stack = fn(&mut egui::Ui, bool) -> egui::Rect;
+    let stacks: [(&str, Stack); 3] = [
+        ("box", |ui, wide| {
+            layout::vstack(ui, 4.0, |ui| {
+                boxed(ui, if wide { 400.0 } else { 60.0 }, 20.0)
+            })
+        }),
+        ("text", |ui, wide| {
+            layout::vstack(ui, 4.0, |ui| {
+                ui.label(if wide { LONG } else { "short" }).rect
+            })
+        }),
+        ("card", |ui, wide| {
+            let text = if wide { LONG } else { "short" };
+            Card::new().show(ui, |ui| ui.label(text).rect)
+        }),
+    ];
+    for (name, stack) in stacks {
+        let run = |wide_frames: std::ops::Range<usize>, discards: bool| {
+            let (mut frame, mut at) = (0, egui::Rect::NOTHING);
+            let (why, delay) = last_of_frames(300.0, discards, |ui| {
+                // A frame can have several passes.
+                if ui.ctx().current_pass_index() == 0 {
+                    frame += 1;
+                }
+                layout::wrap_row(ui, 8.0, |ui| {
+                    boxed(ui, 100.0, 20.0);
+                    at = stack(ui, wide_frames.contains(&frame));
+                });
+            });
+            assert!(why.is_empty(), "{name} {discards}: {why:?}");
+            assert_eq!(delay, std::time::Duration::MAX, "{name} {discards}");
+            at
+        };
+        let never = run(0..0, false);
+        for discards in [false, true] {
+            let first = run(0..10, discards);
+            assert_eq!(first, never, "{name} {discards}: wide first");
+            let between = run(5..10, discards);
+            assert_eq!(between, never, "{name} {discards}: wide in between");
+            // A stack that stays wide rests on a line of its own.
+            let wide = run(0..100, discards);
+            assert!(wide.top() > never.bottom(), "{name} {discards}: {wide}");
+        }
+    }
+}
+
 /// A `wrap_row` of several lines beside a higher item is centred with all its
 /// lines, also after it gets another line.
 #[test]

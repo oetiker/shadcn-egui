@@ -896,11 +896,23 @@ pub(crate) fn as_flex_item<R, F: FnOnce(&mut Ui) -> R>(
         };
         return Ok(flex_item(ui, row, id, flex_column(), add));
     }
-    let stored = kept::get::<f32>(ui.ctx(), id);
-    if let Some(w) = stored {
+    let stored = kept::get::<Intrinsic>(ui.ctx(), id);
+    let store = may_store(ui, stored.is_some());
+    let mut known = stored.unwrap_or_default();
+    if known.stale && store {
+        // Measured again below, in a pass that is not shown.
+        ui.ctx().request_repaint();
+        known = Intrinsic::default();
+    }
+    if let Some(w) = known.max {
         wrap_line(ui, w);
     }
-    let fits = stored.is_none_or(|w| w <= ui.available_size_before_wrap().x);
+    let room = ui.available_size_before_wrap().x;
+    let fits = known.max.is_none_or(|w| w <= room);
+    let layer = ui.layer_id();
+    let first = ui
+        .ctx()
+        .graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
     let wrap = context::on_frame::<WrapContext>(ui.stack()).map(|w| w.0);
     let response = ui.scope_builder(flex_column(), |ui| {
         if fits {
@@ -914,9 +926,24 @@ pub(crate) fn as_flex_item<R, F: FnOnce(&mut Ui) -> R>(
         add(ui)
     });
     // Only an unwrapped pass measures the stack's own width.
-    let width = response.response.rect.width();
-    if fits && may_store(ui, stored.is_some()) && stored.is_none_or(|w| !same_width(w, width)) {
-        kept::set(ui.ctx(), id, width);
+    let size = response.response.rect.size();
+    if !store {
+        return Ok(response.inner);
+    }
+    if !fits {
+        // A stack wider than its line does not show its own width. When its
+        // content changes, the next frame measures it.
+        let hash = content_hash(ui.ctx(), layer, first);
+        if known.planned_pass(room, ui.ctx().pixels_per_point(), size, hash) {
+            ui.ctx().request_repaint();
+        }
+        kept::set(ui.ctx(), id, known);
+    } else if known.max.is_none_or(|w| !same_width(w, size.x)) {
+        known = Intrinsic {
+            max: Some(size.x),
+            ..Default::default()
+        };
+        kept::set(ui.ctx(), id, known);
         ui.ctx()
             .request_discard("layout::vstack width changed in a wrap_row");
     }
