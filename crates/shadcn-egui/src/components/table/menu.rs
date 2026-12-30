@@ -32,18 +32,23 @@ use egui::{Margin, Rect, Response, Ui, UiBuilder, Vec2, Widget};
 ///     Column::auto().id("status").name("Status"),
 ///     Column::auto().id("amount").name("Amount").align(egui::Align::Max),
 /// ];
-/// if ui.add(TableColumnsMenu::new("Columns", &columns, &mut view)).changed() {
-///     // Save `view.order()` and `view.hidden()`.
-/// }
-/// Table::new().columns(columns).view(&mut view).show(ui, |t| {
+/// let menu = ui.add(TableColumnsMenu::new("Columns", &columns, &mut view));
+/// let table = Table::new().columns(columns).view(&mut view).show(ui, |t| {
 ///     t.row().show(|r| {
 ///         r.text("INV001");
 ///         r.text("Paid");
 ///         r.text("$250.00");
 ///     });
 /// });
+/// // The menu, or the drag of a head.
+/// if menu.changed() || table.response.changed() {
+///     // Save `view.order()` and `view.hidden()`.
+/// }
 /// # });
 /// ```
+///
+/// The response is the button's, and `changed()` when the user changed the view
+/// in the list. The table's own response tells of a column that was dragged.
 ///
 /// Give it the columns and the view that [`Table::view`](super::Table::view)
 /// gets. A table drawn before the menu shows a change in the next pass.

@@ -19,7 +19,7 @@
 | Sort button in a head (Data Table guide) | `TableHead::new(text).sort(state).show(r).sort_clicked()`; the app picks the next `SortState` and orders its rows |
 | Filter for a column (the crate's own) | `TableHead::new(text).show_filter(r, active, \|ui\| ..)` in place of `.show(r)`: a button with a popover; the app filters its rows |
 | Hidden and moved columns | `.id(..)` and `.name(..)` on every column, a `TableView` in the app's state, `Table::view(&mut view)`. The code of the rows stays as it is. `Column::hideable(false)` and `Column::movable(false)` rule either out |
-| "Columns" menu (Data Table guide) | `ui.add(TableColumnsMenu::new("Columns", &columns, &mut view))`; `.changed()` tells when to save `view.order()` and `view.hidden()` |
+| "Columns" menu (Data Table guide) | `ui.add(TableColumnsMenu::new("Columns", &columns, &mut view))`; `.changed()` tells of a change in its list. A drag of a head is `.response.changed()` of `Table::show`: save `view.order()` and `view.hidden()` after either |
 
 ## Which rows
 
@@ -66,8 +66,8 @@ impl Invoices {
             Column::auto().id("invoice").name("Invoice").hideable(false),
             Column::auto().id("amount").name("Amount").align(egui::Align::Max),
         ];
-        ui.add(TableColumnsMenu::new("Columns", &columns, &mut self.view));
-        Table::new().columns(columns).view(&mut self.view).show(ui, |t| {
+        let menu = ui.add(TableColumnsMenu::new("Columns", &columns, &mut self.view));
+        let table = Table::new().columns(columns).view(&mut self.view).show(ui, |t| {
             t.header(|r| {
                 let active = !self.number.is_empty();
                 TableHead::new("Invoice").show_filter(r, active, |ui| {
@@ -92,6 +92,10 @@ impl Invoices {
                 });
             }
         });
+        // By the menu, or by dragging a head.
+        if menu.changed() || table.response.changed() {
+            // Save `self.view.order()` and `self.view.hidden()`.
+        }
     }
 }
 ```

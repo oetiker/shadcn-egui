@@ -2262,6 +2262,8 @@ struct Movable {
     sorts: usize,
     /// How many times the menu said that the view changed.
     changes: usize,
+    /// How many times the table did.
+    drops: usize,
     /// The menu's button.
     menu: Option<Response>,
     /// The boxes of the cells of the body, by the declared column, in each pass
@@ -2285,6 +2287,7 @@ impl Movable {
             page: false,
             sorts: 0,
             changes: 0,
+            drops: 0,
             menu: None,
             passes: vec![],
             out: egui::FullOutput::default(),
@@ -2332,6 +2335,7 @@ impl Movable {
             page,
             sorts,
             changes,
+            drops,
             menu,
             passes,
             ..
@@ -2350,7 +2354,7 @@ impl Movable {
                 if !*plain {
                     table = table.view(view);
                 }
-                table.show(ui, |t| {
+                let shown = table.show(ui, |t| {
                     t.header(|r| {
                         for name in names.chars() {
                             let head = TableHead::new(name);
@@ -2383,6 +2387,7 @@ impl Movable {
                         }
                     });
                 });
+                *drops += usize::from(shown.response.changed());
             });
             passes.push(cells);
         };
@@ -2643,11 +2648,15 @@ fn drag_moves_the_column() {
         app.run(common::pointer_up(to));
         assert_eq!(app.order(), order, "{name}");
         assert_eq!((app.line(), app.sorts), (None, 0));
+        // An app saves the view on this. The menu does not tell of a drag.
+        let moved = usize::from(order != "ABCD");
+        assert_eq!((app.drops, app.changes), (moved, 0), "{name}");
         for (cell, width) in app.cells().iter().zip(widths) {
             assert!((cell.expect("shown").width() - width).abs() < 0.01);
         }
         app.idle(3);
         assert_eq!(app.order(), order);
+        assert_eq!(app.drops, moved, "once");
     }
 }
 

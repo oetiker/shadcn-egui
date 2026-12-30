@@ -252,6 +252,8 @@ ui.add(TableColumnsMenu::new("Columns", &columns, &mut self.view));
   say so. Nested overlays are work of their own (conformance 5.1).
 - **Hidden columns and order:** `TableView` holds the order and the hidden columns by
   column id. The app owns it, reads it to save it (`order()`, `hidden()`) and sets it.
+  Two responses say `changed()` when the user changed it: that of the columns menu, and
+  that of `Table::show` after a drag that moved a column.
   The app draws every row in the declared order; the table leaves out hidden
   cells, whose closures do not run, and puts the others in their place. So row
   code does not change with the view. A hidden cell or head has no response:

@@ -282,6 +282,10 @@ impl<'a> Table<'a> {
     /// cannot use it; change it before or after. A change before it shows at
     /// once, one after it in the next pass.
     ///
+    /// To save the view, look at two responses: that of [`Table::show`] is
+    /// `changed()` after a drag, that of the [`TableColumnsMenu`] after a change
+    /// there.
+    ///
     /// When the app declares its columns in another order, the view and the
     /// widths follow the ids; the focus and the state of the widgets in the cells
     /// stay with the declared place.
@@ -294,6 +298,10 @@ impl<'a> Table<'a> {
     /// Shows the table. `add` draws its parts in upstream's order: the
     /// header, the rows, the footer; any of them can be left out. Another
     /// order fails a `debug_assert!`.
+    ///
+    /// The response is the table's, and [`Response::changed`](egui::Response::changed)
+    /// in the pass in which the user dropped a column at another place of the
+    /// [`TableView`].
     pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut TableUi<'_>) -> R) -> InnerResponse<R> {
         let Self {
             columns,
@@ -502,32 +510,35 @@ impl<'a> Table<'a> {
         let size = Vec2::new(outer.min(layout::room_width(ui)), top + height + bottom);
         let rect = Rect::from_min_size(at.min, size);
         looks.paint_behind(&frame, back, id.with("container"), &[&container], rect);
-        let response = layout::end_item(ui, frame, rect, Sense::hover());
+        let mut response = layout::end_item(ui, frame, rect, Sense::hover());
         if let Some(((column, to), view)) = state.drop.zip(view) {
-            if let Some(id) = state.columns[column].key() {
-                view.move_column(&state.columns, id, to);
-            }
-            // The next pass of this frame shows the new order.
-            ui.ctx().request_discard("a table's column was dropped");
-            if !ui.ctx().will_discard() {
-                ui.ctx().request_repaint();
+            let id = state.columns[column].key();
+            if id.is_some_and(|id| view.move_column(&state.columns, id, to)) {
+                response.mark_changed();
+                // Shows the new order.
+                another_pass(ui.ctx(), "a table's column was dropped");
             }
         }
         if keeps {
             state.keep_basis(ui.ctx());
             ui.data_mut(|d| d.insert_temp(id, state.next));
             if state.redo {
-                ui.ctx()
-                    .request_discard("a table's columns or rows changed");
-                if !ui.ctx().will_discard() {
-                    ui.ctx().request_repaint();
-                }
+                another_pass(ui.ctx(), "a table's columns or rows changed");
             }
             if state.repaint {
                 ui.ctx().request_repaint();
             }
         }
         InnerResponse::new(inner, response)
+    }
+}
+
+/// Has this pass done again: at once, or in the next frame where egui has no
+/// pass left in this one.
+fn another_pass(ctx: &egui::Context, why: &'static str) {
+    ctx.request_discard(why);
+    if !ctx.will_discard() {
+        ctx.request_repaint();
     }
 }
 

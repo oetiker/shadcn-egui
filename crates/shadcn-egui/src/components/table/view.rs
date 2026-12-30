@@ -99,13 +99,13 @@ impl TableView {
     /// counted without it; past the end means last. The others keep their
     /// order, hidden ones included: one that followed the moved column stays
     /// where it was. A column that is not movable keeps its
-    /// place, also when `to` is that place.
-    pub(crate) fn move_column(&mut self, columns: &[Column], id: &str, to: usize) {
+    /// place, also when `to` is that place. Tells whether the view changed.
+    pub(crate) fn move_column(&mut self, columns: &[Column], id: &str, to: usize) -> bool {
         let Some(moved) = columns.iter().position(|c| c.key() == Some(id)) else {
-            return;
+            return false;
         };
         if !columns[moved].is_movable() {
-            return;
+            return false;
         }
         let mut all = self.full_order(columns);
         all.retain(|&c| c != moved);
@@ -123,9 +123,11 @@ impl TableView {
             order: ids.map(str::to_owned).collect(),
             hidden: self.hidden.clone(),
         };
-        if new.screen_order(columns) != before {
+        let changed = new.screen_order(columns) != before;
+        if changed {
             *self = new;
         }
+        changed
     }
 
     /// The gaps between the visible `columns`, counted from the left edge, where
