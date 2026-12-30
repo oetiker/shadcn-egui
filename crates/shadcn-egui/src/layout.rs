@@ -925,6 +925,7 @@ pub(crate) fn as_flex_item<R, F: FnOnce(&mut Ui) -> R>(
     let room = ui.available_size_before_wrap().x;
     let fits = known.max.is_none_or(|w| w <= room);
     let layer = ui.layer_id();
+    let asked = passes_asked(ui.ctx());
     let first = ui
         .ctx()
         .graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
@@ -948,7 +949,7 @@ pub(crate) fn as_flex_item<R, F: FnOnce(&mut Ui) -> R>(
     if !fits {
         // A stack wider than its line does not show its own width. When its
         // content changes, the next frame measures it.
-        let hash = settled_hash(ui.ctx(), layer, first);
+        let hash = settled_hash(ui.ctx(), layer, first, asked);
         if known.planned_pass(room, ui.ctx().pixels_per_point(), size, hash) {
             ui.ctx().request_repaint();
         }
@@ -1284,13 +1285,28 @@ pub(crate) fn content_hash(ctx: &egui::Context, layer: egui::LayerId, first: usi
     Some(h.finish())
 }
 
-/// [`content_hash`] for the memo of a stack: `None` in every pass that asked
-/// for another one. Where egui has no pass left, the pass is shown, but a
-/// layout in it has not settled, so what it shows is no measure of the
-/// content: a stack that kept it would find a change in the next frame, and
-/// measure again in every frame beside a row that takes a pass more.
-fn settled_hash(ctx: &egui::Context, layer: egui::LayerId, first: usize) -> Option<u64> {
-    if ctx.output(|o| o.requested_discard()) {
+/// How often this pass was asked for another one so far.
+fn passes_asked(ctx: &egui::Context) -> usize {
+    ctx.output(|o| o.request_discard_reasons.len())
+}
+
+/// [`content_hash`] for the memo of a stack: `None` where the stack's own
+/// content asked for another pass, that is, where [`passes_asked`] is above
+/// `asked`, its value before the content. Where egui has no pass left, the
+/// pass is shown, but a layout in the content has not settled, so what it shows
+/// is no measure of the content: a stack that kept it would find a change in the
+/// next frame, and measure again in every frame.
+///
+/// A request from outside the content does not count. An app, or a row above, can
+/// ask in every pass, and a stack without a hash in all of them would never find
+/// that its content changed.
+fn settled_hash(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    first: usize,
+    asked: usize,
+) -> Option<u64> {
+    if passes_asked(ctx) > asked {
         return None;
     }
     content_hash(ctx, layer, first)
@@ -1459,6 +1475,7 @@ fn flex_item<R>(
     }
     let mut content = egui::Vec2::ZERO;
     let layer = ui.layer_id();
+    let asked = passes_asked(ui.ctx());
     let first = ui
         .ctx()
         .graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
@@ -1478,7 +1495,7 @@ fn flex_item<R>(
     if store {
         let (ppp, hash) = (
             ui.ctx().pixels_per_point(),
-            settled_hash(ui.ctx(), layer, first),
+            settled_hash(ui.ctx(), layer, first, asked),
         );
         match target {
             None => known.unwrapped = Some((content, ppp)),
@@ -1968,6 +1985,7 @@ pub(crate) fn reverse_column<R>(
         Some(room.width())
     };
     let layer = ui.layer_id();
+    let asked = passes_asked(ui.ctx());
     let first = ui
         .ctx()
         .graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
@@ -1995,7 +2013,7 @@ pub(crate) fn reverse_column<R>(
                 ui.ctx().request_repaint();
             }
             Some(w) => {
-                if known.fitted_pass(w, ppp, size, settled_hash(ui.ctx(), layer, first)) {
+                if known.fitted_pass(w, ppp, size, settled_hash(ui.ctx(), layer, first, asked)) {
                     ui.ctx().request_discard(why);
                 }
             }

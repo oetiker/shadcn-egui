@@ -3479,3 +3479,116 @@ fn an_avatar_group_is_centred_on_the_line_it_starts() {
         );
     }
 }
+
+/// Twenty frames of `add` with the first text and twenty with the second, the
+/// app asleep at the end of both. Gives the rects that `add` pushes in the last
+/// pass.
+fn after_a_text_change(
+    what: &str,
+    width: f32,
+    [before, after]: [&str; 2],
+    add: impl Fn(&mut egui::Ui, &str, &mut Vec<egui::Rect>),
+) -> Vec<egui::Rect> {
+    let ctx = vega();
+    let mut rects = vec![];
+    for i in 0..40 {
+        let size = egui::vec2(width, 600.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(f64::from(i) / 60.0),
+            ..Default::default()
+        };
+        let out = common::no_textures(ctx.run_ui(input, |ui| {
+            rects.clear();
+            add(ui, if i < 20 { before } else { after }, &mut rects);
+        }));
+        if i == 19 || i == 39 {
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert_eq!(delay, std::time::Duration::MAX, "{what}, frame {i}");
+        }
+    }
+    rects
+}
+
+/// `add` with a text that gets shorter, and one that gets longer, ends where a new
+/// context places the new text.
+fn follows_its_text(
+    what: &str,
+    width: f32,
+    add: impl Fn(&mut egui::Ui, &str, &mut Vec<egui::Rect>),
+) {
+    const LONG: &str = "lorem ipsum dolor sit amet consectetur lorem ipsum";
+    const SHORT: &str = "lorem ipsum dolor si";
+    let [short, long] =
+        [SHORT, LONG].map(|text| after_a_text_change(what, width, [text, text], &add));
+    assert_ne!(short, long, "{what}: the text moves nothing");
+    let shorter = after_a_text_change(what, width, [LONG, SHORT], &add);
+    let longer = after_a_text_change(what, width, [SHORT, LONG], &add);
+    assert_eq!([shorter, longer], [short, long], "{what}: shorter, longer");
+}
+
+/// A stack follows its text where the app asks for another pass in every pass, so
+/// that no pass is free of a request.
+#[test]
+fn a_stack_follows_its_text_where_the_app_asks_in_every_pass() {
+    follows_its_text("in a row", 333.0, |ui, text, r| {
+        ui.ctx().request_discard("the app");
+        layout::row(ui, 8.0, |ui| {
+            layout::vstack(ui, 8.0, |ui| ui.label(text));
+            r.push(boxed(ui, 60.0, 20.0));
+        });
+    });
+}
+
+/// The same in a `wrap_row`, where the long text is wider than the line.
+#[test]
+fn a_stack_follows_its_text_in_a_wrap_row_where_the_app_asks_in_every_pass() {
+    follows_its_text("in a wrap_row", 240.0, |ui, text, r| {
+        ui.ctx().request_discard("the app");
+        layout::wrap_row(ui, 8.0, |ui| {
+            boxed(ui, 60.0, 20.0);
+            r.push(layout::vstack(ui, 8.0, |ui| ui.label(text)).rect);
+        });
+    });
+}
+
+/// The same for the stacked buttons of a dialog's footer in unbounded room, each as
+/// wide as the widest.
+#[test]
+fn a_footer_follows_its_text_where_the_app_asks_in_every_pass() {
+    follows_its_text("a dialog's footer", 300.0, |ui, text, r| {
+        use shadcn_egui::components::{button::Button, dialog};
+        ui.ctx().request_discard("the app");
+        ui.scope(|ui| {
+            ui.set_max_width(f32::INFINITY);
+            dialog::footer(ui, |ui| {
+                r.push(ui.add(Button::new("Cancel")).rect);
+                r.push(ui.add(Button::new(text)).rect);
+            });
+        });
+    });
+}
+
+/// A stack follows its text below a part of the page that takes two passes in every
+/// frame.
+#[test]
+fn a_stack_follows_its_text_below_a_row_that_takes_two_passes() {
+    use shadcn_egui::components::badge::Badge;
+    follows_its_text("below a wrap_row", 300.0, |ui, text, r| {
+        layout::vstack(ui, 8.0, |ui| {
+            layout::wrap_row(ui, 16.0, |ui| {
+                layout::vstack(ui, 8.0, |ui| ui.add(Badge::new("New")));
+                boxed(ui, 54.0, 65.0);
+                boxed(ui, 10.0, 139.0);
+            });
+            let above = ui.ctx().output(|o| o.request_discard_reasons.len());
+            if ui.ctx().current_pass_index() == 1 {
+                assert!(above > 0, "the wrap_row above asks for no pass");
+            }
+            layout::row(ui, 8.0, |ui| {
+                layout::vstack(ui, 8.0, |ui| ui.label(text));
+                r.push(boxed(ui, 60.0, 20.0));
+            });
+        });
+    });
+}
