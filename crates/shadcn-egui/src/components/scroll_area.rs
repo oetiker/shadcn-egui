@@ -605,6 +605,11 @@ fn bar_id(area: Id, d: usize) -> Id {
     area.with(("shadcn_egui::scroll_area::bar", d))
 }
 
+/// The Tab stop of the area with this id ([`ScrollAreaOutput::id`]).
+pub(crate) fn stop_id(area: Id) -> Id {
+    area.with("shadcn_egui::scroll_area::viewport")
+}
+
 /// Whether the user holds a bar of the area with this id
 /// ([`ScrollAreaOutput::id`]).
 pub(crate) fn bar_held(ctx: &egui::Context, area: Id) -> bool {
@@ -975,7 +980,7 @@ impl ScrollArea {
             );
             mem.list.user_moved |= start.y != before;
         }
-        let focus_id = id.with("shadcn_egui::scroll_area::viewport");
+        let focus_id = stop_id(id);
         let mut stretch = Stretch::default();
         let mut reset = false;
         let mut list_stop = None;

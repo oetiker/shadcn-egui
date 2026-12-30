@@ -2,6 +2,8 @@
 //! implementation notes 16), and states egui's `WidgetInfo` lacks
 //! (`aria-invalid`).
 
+mod common;
+
 use egui::accesskit::{Invalid, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -610,5 +612,152 @@ fn roles_and_indexes() {
         let total = rows[4].get_all_by_role(Role::Cell).next();
         assert_eq!(data(&total.expect("a cell")).column_span(), Some(2));
         rows[2].get_by_role_and_label(Role::Button, "Open");
+    }
+}
+
+/// What stands open over the page in a test.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Open {
+    Popover,
+    Dialog,
+    Select,
+    Tooltip,
+    Filter,
+    Columns,
+}
+
+const TRIGGER: &str = "Open";
+
+/// A page with one overlay of this kind. Gives the id of what opens it.
+fn overlay_page(ui: &mut egui::Ui, what: Open) -> egui::Id {
+    use shadcn_egui::components::table::{Column, Table, TableColumnsMenu, TableHead, TableView};
+    use shadcn_egui::components::{button::Button, dialog::Dialog, popover::Popover};
+    use shadcn_egui::components::{select::Select, tooltip::tooltip};
+    match what {
+        Open::Popover => {
+            let button = ui.add(Button::new(TRIGGER));
+            Popover::new(&button).show(|ui| ui.label("content"));
+            button.id
+        }
+        Open::Dialog => {
+            Dialog::new("dialog", "Title").show(ui.ctx(), &mut true, |ui| ui.label("content"));
+            egui::Id::NULL
+        }
+        Open::Select => ui.add(Select::new("select", &mut 0, &["One", "Two"])).id,
+        Open::Tooltip => tooltip(ui.add(Button::new(TRIGGER)), "content").id,
+        Open::Filter => {
+            let mut id = egui::Id::NULL;
+            Table::new().columns([Column::auto()]).show(ui, |t| {
+                t.header(|r| {
+                    let filter = |ui: &mut egui::Ui| id = ui.label("content").id;
+                    TableHead::new("Status").show_filter(r, false, filter);
+                });
+            });
+            id
+        }
+        Open::Columns => {
+            let columns = [Column::auto().id("a").name("A")];
+            let mut view = TableView::new();
+            ui.add(TableColumnsMenu::new(TRIGGER, &columns, &mut view))
+                .id
+        }
+    }
+}
+
+type Nodes = Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>;
+
+/// The nodes before and after the overlay was opened.
+fn overlay_nodes(what: Open) -> [Nodes; 2] {
+    let ctx = egui::Context::default();
+    Theme::vega().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut time = 0.0;
+    let mut frame = |events: Vec<egui::Event>| {
+        time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let out = common::no_textures(ctx.run_ui(input, |ui| {
+            overlay_page(ui, what);
+        }));
+        out.platform_output.accesskit_update.expect("nodes").nodes
+    };
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    let closed = frame(vec![]);
+    let trigger = closed.iter().find(|(_, n)| match what {
+        Open::Select => n.role() == Role::ComboBox,
+        _ => n.role() == Role::Button,
+    });
+    let at = trigger.and_then(|(_, n)| n.bounds()).expect("a trigger");
+    let at = egui::pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
+    if what == Open::Tooltip {
+        frame(vec![egui::Event::PointerMoved(at)]);
+    } else if what != Open::Dialog {
+        frame(common::pointer_down(at));
+        frame(common::pointer_up(at));
+    }
+    for _ in 0..60 {
+        frame(vec![]);
+    }
+    [closed, frame(vec![])]
+}
+
+/// Each node of an open overlay has a place on the screen: a screen reader finds
+/// it by touch there, and egui_kittest walks the nodes.
+#[test]
+fn an_open_overlay_has_bounds() {
+    let mut without = vec![];
+    for what in [
+        Open::Popover,
+        Open::Dialog,
+        Open::Select,
+        Open::Tooltip,
+        Open::Filter,
+        Open::Columns,
+    ] {
+        let [closed, open] = overlay_nodes(what);
+        let expected = if what == Open::Dialog {
+            0
+        } else {
+            closed.len()
+        };
+        assert!(open.len() > expected, "{what:?} is open");
+        for (_, node) in &open {
+            // egui gives a plain `Ui` no bounds; a screen reader does not meet it.
+            let is_met = !matches!(node.role(), Role::Window | Role::GenericContainer);
+            if is_met && node.bounds().is_none() {
+                without.push((what, node.role()));
+            }
+        }
+    }
+    assert!(without.is_empty(), "{without:?}");
+}
+
+/// The button of a popover tells that it opens something, and whether it is open.
+#[test]
+fn a_popover_trigger_tells_that_it_opens_something() {
+    for what in [Open::Popover, Open::Filter, Open::Columns] {
+        let nodes = overlay_nodes(what);
+        let button = nodes[0].iter().find(|(_, n)| n.role() == Role::Button);
+        let button = button.expect("a trigger").0;
+        let told = nodes.map(|nodes| {
+            let trigger = nodes.iter().find(|(id, _)| *id == button);
+            let trigger = &trigger.expect("a trigger").1;
+            (trigger.has_popup(), trigger.is_expanded())
+        });
+        let dialog = Some(egui::accesskit::HasPopup::Dialog);
+        assert_eq!(
+            told,
+            [(dialog, Some(false)), (dialog, Some(true))],
+            "{what:?}"
+        );
     }
 }

@@ -40,14 +40,14 @@ pub use store::{RowsFrame, RowsShown};
 pub use view::TableView;
 
 use crate::components::scroll_area::{scrolls_down, ScrollArea};
-use crate::components::shared::{on_pixels, part_painter, part_ui, RecipeBox};
+use crate::components::shared::{node_bounds, on_pixels, part_painter, part_ui, RecipeBox};
 use crate::components::text::TextLook;
 use crate::kept;
 use crate::layout;
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len, Prop, Recipe, State, Style};
 use crate::Theme;
-use egui::accesskit::{self, Role};
+use egui::accesskit::Role;
 use egui::layers::ShapeIdx;
 use egui::{
     Align, CornerRadius, Id, IdSalt, InnerResponse, Layout, Painter, Rect, Sense, Shape, Stroke,
@@ -475,11 +475,21 @@ impl<'a> Table<'a> {
             // The scroll bar lies over the table's lower edge: over the
             // caption, or over rows that cannot scroll out from under it.
             let clear_bar = caption.is_some() || state.window.count > 0;
+            // The caption names the view of the rows too, else what names the table.
+            let mut name = ui.unique_id().accesskit_id();
             if let Some(text) = caption {
-                let name = looks.caption(ui, id, text, width).accesskit_id();
+                name = looks.caption(ui, id, text, width).accesskit_id();
                 // The caption is in the table's own node, as upstream's.
                 ui.ctx()
                     .accesskit_node_builder(ui.unique_id(), |node| node.push_labelled_by(name));
+            }
+            if let Some(stop) = state
+                .window
+                .stop
+                .filter(|id| ui.ctx().has_accesskit_node(*id))
+            {
+                ui.ctx()
+                    .accesskit_node_builder(stop, |node| node.push_labelled_by(name));
             }
             if clear_bar && scrolls(natural) {
                 ui.add_space(looks.scroll_bar(ui));
@@ -555,17 +565,6 @@ fn another_pass(ctx: &egui::Context, why: &'static str) {
 /// the passes after.
 fn hide(ui: &mut Ui) {
     ui.set_opacity(0.0); // behaviour-ok: not painted, not a design token
-}
-
-/// `rect` as an accessibility node's bounds. egui gives them to widgets
-/// only, and a cell's node is its `Ui`'s.
-fn node_bounds(rect: Rect) -> accesskit::Rect {
-    accesskit::Rect {
-        x0: rect.min.x.into(),
-        y0: rect.min.y.into(),
-        x1: rect.max.x.into(),
-        y1: rect.max.y.into(),
-    }
 }
 
 /// Where each column of `widths` begins, from the table's left edge, with the

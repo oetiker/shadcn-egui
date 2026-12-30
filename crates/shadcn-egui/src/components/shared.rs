@@ -1998,6 +1998,30 @@ pub fn hit_area(ui: &Ui, rect: Rect, id: Id, sense: egui::Sense) -> Response {
     ui.interact(rect, id, sense)
 }
 
+/// `rect` as an accessibility node's bounds, for a node that is no widget's: egui
+/// gives them to widgets only.
+pub(crate) fn node_bounds(rect: Rect) -> egui::accesskit::Rect {
+    egui::accesskit::Rect {
+        x0: rect.min.x.into(),
+        y0: rect.min.y.into(),
+        x1: rect.max.x.into(),
+        y1: rect.max.y.into(),
+    }
+}
+
+/// The id of the accessibility node of the overlay (a popup, a dialog, a tooltip)
+/// that `ui` is in: that of its area's `Ui`.
+pub(crate) fn overlay_node(ui: &Ui) -> Id {
+    let is_area = |s: &&egui::UiStack| s.kind().is_some_and(|k| k.is_area());
+    let area = ui.stack().iter().find(is_area);
+    area.map_or(ui.unique_id(), |s| s.unique_id)
+}
+
+/// Gives the [`overlay_node`] `id` of an overlay on `rect` its bounds.
+pub(crate) fn set_overlay_bounds(ctx: &Context, id: Id, rect: Rect) {
+    ctx.accesskit_node_builder(id, |node| node.set_bounds(node_bounds(rect)));
+}
+
 /// The ids among `ids` that name a widget [`hit_area`] registered in this
 /// pass of this viewport. The pass's set is read in place, not cloned:
 /// every crate row asks once per pass.

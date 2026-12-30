@@ -42,8 +42,9 @@ use crate::components::icon::paint_icon;
 use crate::components::motion::{side_and_origin, Enter};
 use crate::components::scroll_area::{focus_without_scroll, ScrollArea};
 use crate::components::shared::{
-    content_ui, disabled_cursor, interaction_state, line_width, opacity, part_painter, pressable,
-    report_invalid, transitioned_text, ActivationKeys, RecipeBox, DEFAULT_SIDE_OFFSET,
+    content_ui, disabled_cursor, interaction_state, line_width, opacity, overlay_node,
+    part_painter, pressable, report_invalid, set_overlay_bounds, transitioned_text, ActivationKeys,
+    RecipeBox, DEFAULT_SIDE_OFFSET,
 };
 use crate::components::text::TextLook;
 use crate::style::app::{default_variant, state_size};
@@ -504,12 +505,8 @@ impl Widget for Select<'_> {
                 .show(|ui| {
                     // bits' content is `role="listbox"`; egui gives the
                     // popup's Ui the `dialog` role.
-                    let popup = ui
-                        .stack()
-                        .iter()
-                        .find(|s| s.kind() == Some(egui::UiKind::Popup))
-                        .map_or(ui.unique_id(), |s| s.unique_id);
-                    ui.ctx().accesskit_node_builder(popup, |node| {
+                    let node = overlay_node(ui);
+                    ui.ctx().accesskit_node_builder(node, |node| {
                         node.set_role(egui::accesskit::Role::ListBox);
                     });
                     enter.mark(ui, popup_id);
@@ -643,8 +640,11 @@ impl Widget for Select<'_> {
                                 });
                         },
                     );
-                    slot
+                    (slot, node)
                 });
+            if let Some(list) = &list {
+                set_overlay_bounds(&ctx, list.inner.1, list.response.rect);
+            }
             if let Some(i) = hover_hl.filter(|&i| i != hl) {
                 ctx.data_mut(|d| d.insert_temp(hl_id, i));
                 ctx.request_repaint();
@@ -663,7 +663,7 @@ impl Widget for Select<'_> {
                 ctx.data_mut(|d| d.insert_temp(refocus_id, pass));
                 ctx.request_repaint();
             }
-            if let Some((list, slot)) = list.and_then(|l| l.inner.map(|slot| (l, slot))) {
+            if let Some((list, slot)) = list.and_then(|l| l.inner.0.map(|slot| (l, slot))) {
                 let (layer, list_rect) = (list.response.layer_id, list.response.rect);
                 panel.paint_reserved(&ctx, layer, slot, list_rect);
                 // bits' select content aligns to the trigger's start.

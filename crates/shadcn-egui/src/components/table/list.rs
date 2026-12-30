@@ -3,7 +3,7 @@
 
 use super::row::pointer_held;
 use super::{Looks, Part, RowInfo, TableRow, TableState, TableUi, TOLERANCE};
-use crate::components::scroll_area::{List, ScrollArea};
+use crate::components::scroll_area::{stop_id, List, ScrollArea};
 use crate::components::shared::RecipeBox;
 use crate::style::State;
 use crate::theme::theme_generation;
@@ -68,6 +68,8 @@ pub(crate) struct Shown {
 /// what the pass finds out about it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Window {
+    /// The view of the rows as a Tab stop.
+    pub(super) stop: Option<Id>,
     /// The height for the table without its container's padding.
     pub(super) room: f32,
     /// The rows get the height of one at least.
@@ -580,6 +582,7 @@ pub(crate) fn show_body(
     let size = Vec2::new(table.width, area.min_rect().height());
     ui.advance_cursor_after_rect(Rect::from_min_size(min, size));
     table.window.bottom = ui.cursor().top();
+    table.window.stop = Some(stop_id(out.id));
     out.inner.0
 }
 

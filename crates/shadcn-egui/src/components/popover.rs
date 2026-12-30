@@ -21,11 +21,14 @@
 use crate::components::context;
 use crate::components::free_content;
 use crate::components::motion::{side_and_origin, Enter};
-use crate::components::shared::{content_ui, opacity, part_ui, RecipeBox, DEFAULT_SIDE_OFFSET};
+use crate::components::shared::{
+    content_ui, opacity, overlay_node, part_ui, set_overlay_bounds, RecipeBox, DEFAULT_SIDE_OFFSET,
+};
 use crate::components::text::{content_scope, TextLook};
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len};
 use crate::Theme;
+use egui::accesskit::HasPopup;
 use egui::{Popup, PopupCloseBehavior, RectAlign, Response, TextWrapMode, Ui, UiBuilder};
 
 default_variant!(
@@ -160,20 +163,36 @@ impl<'a> Popover<'a> {
                     })
                     .inner
                 });
-                (inner.inner, slot)
-            })?;
-        let (inner, slot) = shown.inner;
+                (inner.inner, slot, overlay_node(ui))
+            });
+        tell_trigger(self.trigger, Popup::is_id_open(&self.trigger.ctx, id));
+        let shown = shown?;
+        let (inner, slot, node) = shown.inner;
         let (ctx, layer, rect) = (
             &self.trigger.ctx,
             shown.response.layer_id,
             shown.response.rect,
         );
+        set_overlay_bounds(ctx, node, rect);
         if let Some(slot) = slot {
             panel.paint_reserved(ctx, layer, slot, rect);
             let (side, origin) = side_and_origin(rect, self.trigger.rect, egui::Align::Center);
             enter.transform(ctx, layer, slot, origin, &l, g | side);
         }
         Some(inner)
+    }
+}
+
+/// Tells assistive technology that the `trigger` opens a popover (bits-ui's
+/// `aria-haspopup="dialog"`) and whether that is `open` (`aria-expanded`).
+pub(crate) fn tell_trigger(trigger: &Response, open: bool) {
+    let ctx = &trigger.ctx;
+    // Not a widget without a node: it would get an empty one.
+    if ctx.has_accesskit_node(trigger.id) {
+        ctx.accesskit_node_builder(trigger.id, |node| {
+            node.set_has_popup(HasPopup::Dialog);
+            node.set_expanded(open);
+        });
     }
 }
 
