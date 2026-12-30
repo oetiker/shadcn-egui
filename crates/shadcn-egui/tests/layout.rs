@@ -3289,3 +3289,193 @@ fn an_avatar_group_wraps_as_a_whole() {
         }
     }
 }
+
+/// Frames of this content as [`last_of_frames`], without a discard by the app. Each of
+/// the last four still frames takes one pass, asks for no other and leaves the
+/// rects that `add` pushes where they were. Gives those rects.
+fn rests_in_place(
+    what: &str,
+    width: f32,
+    mut add: impl FnMut(&mut egui::Ui, &mut Vec<egui::Rect>),
+) -> Vec<egui::Rect> {
+    let ctx = vega();
+    let mut shown: Vec<Vec<egui::Rect>> = vec![];
+    for i in 0..40 {
+        let size = egui::vec2(width, 600.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(f64::from(i) / 60.0),
+            ..Default::default()
+        };
+        let (mut rects, mut passes) = (vec![], 0);
+        let out = common::no_textures(ctx.run_ui(input, |ui| {
+            rects.clear();
+            passes += 1;
+            add(ui, &mut rects);
+        }));
+        if i < 36 {
+            continue;
+        }
+        let why = &out.platform_output.request_discard_reasons;
+        assert!(why.is_empty(), "{what}, frame {i}: {why:?}");
+        assert_eq!(passes, 1, "{what}, frame {i}");
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert_eq!(delay, std::time::Duration::MAX, "{what}, frame {i}");
+        shown.push(rects);
+    }
+    assert!(shown.iter().all(|r| *r == shown[0]), "{what}: {shown:?}");
+    shown.remove(0)
+}
+
+/// A `vstack` in a row that holds a `wrap_row` rests where the row shrinks it,
+/// and its items stay where they are.
+#[test]
+fn a_stack_with_a_wrap_row_in_a_row_rests() {
+    // The row gives the stack 157 points, then the 244 of its widest item: the
+    // boxes are on three lines, then on two.
+    let r = rests_in_place("shrunk", 480.0, |ui, r| {
+        layout::row_top(ui, 24.0, |ui| {
+            boxed(ui, 299.0, 17.0);
+            layout::vstack(ui, 16.0, |ui| {
+                layout::wrap_row(ui, 4.0, |ui| {
+                    r.push(boxed(ui, 99.0, 20.0));
+                    r.push(boxed(ui, 80.0, 32.0));
+                    r.push(boxed(ui, 244.0, 17.0));
+                });
+            });
+        });
+    });
+    assert_eq!(r[1].left(), r[0].right() + 4.0, "{r:?}");
+    assert_eq!(r[1].center().y, r[0].center().y, "{r:?}");
+    assert_eq!(r[2].left(), r[0].left(), "{r:?}");
+    assert!(r[2].top() >= r[1].bottom() + 4.0, "{r:?}");
+
+    // The stack is as wide as its widest item, and its row of two lines at no
+    // width has one line there.
+    let r = rests_in_place("at its own width", 200.0, |ui, r| {
+        layout::row(ui, 8.0, |ui| {
+            boxed(ui, 204.0, 17.0);
+            layout::vstack(ui, 8.0, |ui| {
+                layout::wrap_row(ui, 8.0, |ui| {
+                    r.push(boxed(ui, 80.0, 32.0));
+                    r.push(boxed(ui, 67.0, 32.0));
+                });
+                r.push(boxed(ui, 230.0, 35.0));
+            });
+        });
+    });
+    assert_eq!(
+        (r[1].left(), r[1].top()),
+        (r[0].right() + 8.0, r[0].top()),
+        "{r:?}"
+    );
+    assert_eq!(r[2].top(), r[0].bottom() + 8.0, "{r:?}");
+
+    // The same with widgets.
+    use shadcn_egui::components::avatar::{Avatar, AvatarGroup};
+    use shadcn_egui::components::button::Button;
+    let group = |ui: &mut egui::Ui, n: usize| {
+        let avatars = |ui: &mut egui::Ui| {
+            for name in &["AB", "CD", "EF", "GH", "IJ"][..n] {
+                ui.add(Avatar::new(*name));
+            }
+        };
+        AvatarGroup::new().show(ui, avatars).response.rect
+    };
+    rests_in_place("widgets", 200.0, |ui, r| {
+        layout::row(ui, 8.0, |ui| {
+            ui.label("lorem ipsum dolor sit amet con");
+            layout::vstack(ui, 8.0, |ui| {
+                layout::wrap_row(ui, 8.0, |ui| {
+                    r.push(group(ui, 3));
+                    r.push(ui.add(Button::new("lorem i")).rect);
+                });
+                let r = std::cell::RefCell::new(&mut *r);
+                layout::space_between(
+                    ui,
+                    |ui| r.borrow_mut().push(group(ui, 5)),
+                    |ui| r.borrow_mut().push(boxed(ui, 94.0, 35.0)),
+                );
+            });
+        });
+    });
+}
+
+/// A `vstack` in a row rests where its `wrap_row` holds a full-width widget: at
+/// the stack's width that widget takes a line of its own, so the stack is higher
+/// there than unwrapped.
+#[test]
+fn a_stack_whose_wrap_row_holds_a_full_width_widget_rests() {
+    use shadcn_egui::components::progress::Progress;
+    let r = rests_in_place("a progress", 800.0, |ui, r| {
+        layout::row(ui, 24.0, |ui| {
+            layout::vstack(ui, 16.0, |ui| {
+                r.push(boxed(ui, 128.0, 32.0));
+                layout::wrap_row(ui, 4.0, |ui| {
+                    r.push(boxed(ui, 44.0, 17.0));
+                    r.push(ui.add(Progress::new(0.5)).rect);
+                    r.push(boxed(ui, 70.0, 20.0));
+                });
+            });
+        });
+    });
+    assert_eq!(r[2].width(), 128.0, "{r:?}");
+    assert!(
+        r[1].bottom() < r[2].top() && r[2].bottom() < r[3].top(),
+        "{r:?}"
+    );
+}
+
+/// A `vstack` wider than its `wrap_row` line rests where a row in it takes a pass
+/// more to settle than the stack.
+#[test]
+fn a_stack_wider_than_its_line_rests_while_its_content_settles() {
+    rests_in_place("a space_between", 120.0, |ui, r| {
+        layout::wrap_row(ui, 16.0, |ui| {
+            layout::vstack(ui, 8.0, |ui| {
+                layout::space_between(
+                    ui,
+                    |_| {},
+                    |ui| r.push(ui.label("lorem ipsum dolor sit amet conse").rect),
+                );
+                layout::row(ui, 8.0, |ui| {
+                    let long = "lorem ipsum dolor sit amet consectetur lorem ipsum dolor si";
+                    r.push(ui.label(long).rect);
+                });
+            });
+        });
+    });
+}
+
+/// An `AvatarGroup` that starts a line of a `wrap_row` is centred on that line,
+/// as on a line that it does not start, and the row rests beside a nested one.
+#[test]
+fn an_avatar_group_is_centred_on_the_line_it_starts() {
+    use shadcn_egui::components::avatar::{Avatar, AvatarGroup};
+    let group = |ui: &mut egui::Ui| {
+        let avatars = |ui: &mut egui::Ui| {
+            ui.add(Avatar::new("AB"));
+            ui.add(Avatar::new("CD"));
+        };
+        AvatarGroup::new().show(ui, avatars).response.rect
+    };
+    for nested in [false, true] {
+        let r = rests_in_place(&format!("nested {nested}"), 200.0, |ui, r| {
+            layout::wrap_row(ui, 16.0, |ui| {
+                r.push(boxed(ui, 180.0, 32.0));
+                r.push(group(ui));
+                r.push(boxed(ui, 54.0, 65.0));
+                if nested {
+                    layout::wrap_row(ui, 24.0, |ui| r.push(boxed(ui, 10.0, 139.0)));
+                }
+            });
+        });
+        assert_eq!(r[1].left(), r[0].left(), "{nested}: {r:?}");
+        assert!(r[1].top() >= r[0].bottom(), "{nested}: {r:?}");
+        assert_eq!(r[2].left(), r[1].right() + 16.0, "{nested}: {r:?}");
+        assert!(
+            (r[1].center().y - r[2].center().y).abs() < 0.1,
+            "{nested}: {r:?}"
+        );
+    }
+}

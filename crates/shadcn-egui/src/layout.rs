@@ -637,6 +637,13 @@ pub(crate) fn whole_row<R>(
     if let Some(w) = stored {
         wrap_line(ui, w);
     }
+    // egui gives a `Ui` the height its row has left, which is none on a
+    // line that the crate started: the row is centred on its line as a leaf
+    // widget is.
+    let (line, room) = (ui.cursor(), ui.available_rect_before_wrap());
+    if line.bottom().is_finite() && room.bottom() < line.bottom() {
+        builder = builder.max_rect(room.with_max_y(line.bottom()));
+    }
     let inner = ui.scope_builder(builder, add);
     let width = inner.response.rect.width();
     if may_store(ui, stored.is_some()) && stored.is_none_or(|w| !same_width(w, width)) {
@@ -777,7 +784,15 @@ fn overflow_row<R>(
     if wrap.is_some() && !room_width(ui).is_finite() {
         size.x = f32::INFINITY;
     }
-    ui.allocate_ui_with_layout(size, layout, |room| {
+    // The room of a wrap_row starts at its top. Centred, a room kept for
+    // more lines than the row has now counts down to its middle, and the
+    // row is higher in that pass than its lines.
+    let room_layout = if wrap.is_some() {
+        layout.with_cross_align(egui::Align::Min)
+    } else {
+        layout
+    };
+    ui.allocate_ui_with_layout(size, room_layout, |room| {
         let max = room.max_rect();
         let mut builder = row_builder(max, layout);
         if let Some(Wrap { context, below }) = wrap {
@@ -933,7 +948,7 @@ pub(crate) fn as_flex_item<R, F: FnOnce(&mut Ui) -> R>(
     if !fits {
         // A stack wider than its line does not show its own width. When its
         // content changes, the next frame measures it.
-        let hash = content_hash(ui.ctx(), layer, first);
+        let hash = settled_hash(ui.ctx(), layer, first);
         if known.planned_pass(room, ui.ctx().pixels_per_point(), size, hash) {
             ui.ctx().request_repaint();
         }
@@ -1071,7 +1086,8 @@ struct Intrinsic {
     /// hash means the content or its font changed, and `max` and `min`
     /// with it, also where the wrapped block kept its size.
     seen: Option<([f32; 4], u64)>,
-    /// The content was laid out after `seen` in a pass without a hash.
+    /// The content was laid out after `seen`, at its width, in a pass
+    /// without a hash: what it painted there is not known.
     unsure: bool,
     /// The last unwrapped pass: the content's size and the scale. A stack that fits is laid out at its
     /// unwrapped width, where its content must have this size.
@@ -1079,9 +1095,23 @@ struct Intrinsic {
     /// Set when `seen` or `unwrapped` no longer match: the next pass
     /// measures the content again.
     stale: bool,
+    /// The unwrapped size of a content that is not as high at that width as
+    /// unwrapped: a `w-full` child of a [`wrap_row`] takes a line of its
+    /// own at a width, and no width without one. Kept over a new
+    /// measurement: a content that changed has another unwrapped size then,
+    /// one that did not has this one again.
+    reflows: Option<egui::Vec2>,
 }
 
 impl Intrinsic {
+    /// The memo for a new measurement of the content.
+    fn measured_again(self) -> Self {
+        Self {
+            reflows: self.reflows,
+            ..Self::default()
+        }
+    }
+
     /// Records a pass laid out at `w`, the unwrapped width `max` holds,
     /// whose content had `size` and painted `hash` ([`content_hash`]) at
     /// the scale `ppp`. Such a pass must find the content as large as
@@ -1090,15 +1120,31 @@ impl Intrinsic {
     /// the memo turns stale and this returns `true`, so the caller
     /// discards the pass and the next one measures again, as text may
     /// wrap at the old width.
+    ///
+    /// A content may be higher at its unwrapped width than unwrapped
+    /// (`reflows`). The first such pass counts as a change; when the new
+    /// measurement finds the unwrapped size it had, later ones do not.
     fn fitted_pass(&mut self, w: f32, ppp: f32, size: egui::Vec2, hash: Option<u64>) -> bool {
         // Its text may report up to `TEXT_WIDTH_ROUNDING` narrower than
         // unwrapped, at the same height.
-        let changed = self.unwrapped.is_some_and(|(old, p)| {
-            p != ppp
+        let mut changed = false;
+        if let Some((old, p)) = self.unwrapped {
+            let width = p != ppp
                 || size.x > old.x + ROW_HEIGHT_EPSILON
-                || size.x < old.x - TEXT_WIDTH_ROUNDING - ROW_HEIGHT_EPSILON
-                || (old.y - size.y).abs() > ROW_HEIGHT_EPSILON
-        });
+                || size.x < old.x - TEXT_WIDTH_ROUNDING - ROW_HEIGHT_EPSILON;
+            let height = (old.y - size.y).abs() > ROW_HEIGHT_EPSILON;
+            // Measured again, the content had this unwrapped size before and
+            // another height at that width: it did not change.
+            let known = self
+                .reflows
+                .is_some_and(|was| (was - old).abs().max_elem() <= ROW_HEIGHT_EPSILON);
+            changed = width || (height && !known);
+            if height {
+                self.reflows = Some(old);
+            } else if hash.is_some() {
+                self.reflows = None;
+            }
+        }
         self.planned_pass(w, ppp, size, hash) || {
             self.stale |= changed;
             changed
@@ -1109,24 +1155,32 @@ impl Intrinsic {
     /// `size` and painted `hash` ([`content_hash`]) at the scale `ppp`, and
     /// tells whether the content changed: the memo is stale then.
     ///
-    /// Without a hash only the size tells. What such a pass showed is compared
-    /// in the next one with a hash; where that is at another width, the content
-    /// counts as changed.
+    /// Without a hash, at the width of the last pass with one, only the size
+    /// tells. What such a pass showed is compared in the next one with a hash;
+    /// where that is at another width, the content counts as changed.
+    ///
+    /// A pass without a hash at another width tells nothing and forgets the
+    /// last pass: a row that changes the stack's width, or a row inside it
+    /// that changes its lines, asks for that pass itself, and a stack that
+    /// took it for a change would measure again in every frame.
     fn planned_pass(&mut self, w: f32, ppp: f32, size: egui::Vec2, hash: Option<u64>) -> bool {
         let now = [w, ppp, size.x, size.y];
-        let changed = self.seen.is_some_and(|(old, painted)| {
-            if old[..2] == now[..2] {
-                old != now || hash.is_some_and(|hash| hash != painted)
-            } else {
-                self.unsure && hash.is_some()
-            }
-        });
-        match hash {
-            Some(hash) => {
+        let here = self.seen.filter(|(old, _)| old[..2] == now[..2]);
+        let changed = match here {
+            Some((old, painted)) => old != now || hash.is_some_and(|hash| hash != painted),
+            None => self.unsure && hash.is_some(),
+        };
+        match (hash, here) {
+            (Some(hash), _) => {
                 self.seen = Some((now, hash));
                 self.unsure = false;
             }
-            None => self.unsure = true,
+            (None, Some(_)) => self.unsure = true,
+            // A pass at another width that egui discards is on the way to a
+            // new layout: nothing it shows is kept, and what the last pass
+            // with a hash showed is no longer there to compare.
+            (None, None) if !self.unsure => self.seen = None,
+            (None, None) => {}
         }
         self.stale |= changed;
         changed
@@ -1228,6 +1282,18 @@ pub(crate) fn content_hash(ctx: &egui::Context, layer: egui::LayerId, first: usi
         textures.meta(id).map(|m| m.resolution).hash(&mut h);
     }
     Some(h.finish())
+}
+
+/// [`content_hash`] for the memo of a stack: `None` in every pass that asked
+/// for another one. Where egui has no pass left, the pass is shown, but a
+/// layout in it has not settled, so what it shows is no measure of the
+/// content: a stack that kept it would find a change in the next frame, and
+/// measure again in every frame beside a row that takes a pass more.
+fn settled_hash(ctx: &egui::Context, layer: egui::LayerId, first: usize) -> Option<u64> {
+    if ctx.output(|o| o.requested_discard()) {
+        return None;
+    }
+    content_hash(ctx, layer, first)
 }
 
 fn flex_items_id(row: egui::Id) -> egui::Id {
@@ -1389,7 +1455,7 @@ fn flex_item<R>(
         ui.ctx()
             .request_discard("layout: a vstack in a row measures its content");
         ui.ctx().request_repaint();
-        known = Intrinsic::default();
+        known = known.measured_again();
     }
     let mut content = egui::Vec2::ZERO;
     let layer = ui.layer_id();
@@ -1412,7 +1478,7 @@ fn flex_item<R>(
     if store {
         let (ppp, hash) = (
             ui.ctx().pixels_per_point(),
-            content_hash(ui.ctx(), layer, first),
+            settled_hash(ui.ctx(), layer, first),
         );
         match target {
             None => known.unwrapped = Some((content, ppp)),
@@ -1894,7 +1960,7 @@ pub(crate) fn reverse_column<R>(
         // followed by a frame at the measured width.
         ui.ctx().request_discard(why);
         ui.ctx().request_repaint();
-        known = Intrinsic::default();
+        known = known.measured_again();
     }
     let width = if unbounded {
         known.max
@@ -1929,7 +1995,7 @@ pub(crate) fn reverse_column<R>(
                 ui.ctx().request_repaint();
             }
             Some(w) => {
-                if known.fitted_pass(w, ppp, size, content_hash(ui.ctx(), layer, first)) {
+                if known.fitted_pass(w, ppp, size, settled_hash(ui.ctx(), layer, first)) {
                     ui.ctx().request_discard(why);
                 }
             }
@@ -1968,6 +2034,40 @@ mod tests {
         assert!(!known.planned_pass(100.0, 1.0, size, None));
         assert!(known.planned_pass(70.0, 1.0, other, Some(2)), "unknown");
         assert!(known.stale);
+
+        // A pass without a hash at a new width is on the way to a new layout.
+        let mut known = seen();
+        assert!(!known.planned_pass(70.0, 1.0, other, None));
+        assert!(!known.planned_pass(70.0, 1.0, size, Some(2)), "a new width");
+        assert!(!known.stale);
+    }
+
+    /// A content that is higher at its unwrapped width than unwrapped is
+    /// measured once more, then taken as it is; another unwrapped size is a
+    /// change again.
+    #[test]
+    fn a_fitting_stack_may_be_higher_than_unwrapped() {
+        let (unwrapped, fitted) = (egui::vec2(128.0, 68.0), egui::vec2(128.0, 97.0));
+        let measured = |known: Intrinsic, size| Intrinsic {
+            max: Some(128.0),
+            unwrapped: Some((size, 1.0)),
+            ..known.measured_again()
+        };
+        let mut known = measured(Intrinsic::default(), unwrapped);
+        assert!(known.fitted_pass(128.0, 1.0, fitted, Some(1)), "first");
+        let mut known = measured(known, unwrapped);
+        assert!(!known.fitted_pass(128.0, 1.0, fitted, Some(1)), "known");
+        assert!(!known.fitted_pass(128.0, 1.0, fitted, Some(1)), "still");
+        assert!(known.fitted_pass(128.0, 1.0, fitted, Some(2)), "the hash");
+
+        let mut known = measured(known, egui::vec2(128.0, 40.0));
+        assert!(
+            known.fitted_pass(128.0, 1.0, fitted, Some(2)),
+            "other content"
+        );
+        let mut known = measured(known, egui::vec2(128.0, 40.0));
+        assert!(!known.fitted_pass(128.0, 1.0, egui::vec2(128.0, 40.0), Some(3)));
+        assert_eq!(known.reflows, None, "as high as unwrapped");
     }
 
     #[test]
