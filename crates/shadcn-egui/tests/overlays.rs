@@ -10,6 +10,7 @@ use shadcn_egui::components::popover::{popover_header, Popover};
 use shadcn_egui::components::scroll_area::ScrollArea;
 use shadcn_egui::components::select::{Select, SelectSize};
 use shadcn_egui::components::tooltip::tooltip;
+use shadcn_egui::style::Style;
 use shadcn_egui::Theme;
 use shadcn_egui::{MenuColor, Palette, Preset, StyleName};
 
@@ -2111,4 +2112,56 @@ fn an_opening_overlay_draws_its_box_only_in_place() {
             }
         }
     }
+}
+
+/// A long list takes the room of the window on the side of the trigger with more of
+/// it, as upstream's, and stays clear of the trigger; a short one its own height.
+#[test]
+fn a_select_list_takes_the_room_of_the_window() {
+    let names: Vec<String> = (0..80).map(|i| format!("Option {i}")).collect();
+    let mut wrong = vec![];
+    for style in [Style::vega(), Style::nova(), Style::lyra(), Style::mira()] {
+        let theme = Theme::new(style, Palette::light(), Palette::dark(), 10.0);
+        for (x, y) in [
+            (20.0, 0.0),
+            (20.0, 100.0),
+            (20.0, 700.0),
+            (560.0, 100.0),
+            (560.0, 964.0),
+        ] {
+            for (count, long) in [(80, true), (3, false)] {
+                let seen = std::cell::Cell::new((egui::Rect::NOTHING, egui::Id::NULL));
+                let mut chosen = 0;
+                let options: Vec<&str> = names[..count].iter().map(String::as_str).collect();
+                let theme = theme.clone();
+                let mut h = Harness::builder()
+                    .with_size(vec2(640.0, 1000.0))
+                    .with_accessibility_check(false)
+                    .build_ui(|ui| {
+                        theme.clone().apply(ui.ctx());
+                        let r = egui::Rect::from_min_size(egui::pos2(x, y), vec2(60.0, 36.0));
+                        let select = Select::new("many", &mut chosen, &options).width(60.0);
+                        let trigger = ui.put(r, select);
+                        seen.set((trigger.rect, egui::Popup::default_response_id(&trigger)));
+                    });
+                h.run();
+                h.get_by_role(egui::accesskit::Role::ComboBox).click();
+                h.run();
+                let (trigger, id) = seen.get();
+                let list = h.ctx.memory(|m| m.area_rect(id)).expect("the list is open");
+                let below = 1000.0 - trigger.bottom();
+                let room = below.max(trigger.top());
+                let gap = if below >= trigger.top() || (!long && below > 200.0) {
+                    list.top() - trigger.bottom()
+                } else {
+                    trigger.top() - list.bottom()
+                };
+                let fills = (list.height() - (room - 4.0)).abs() < 1.0;
+                if (gap - 4.0).abs() > 1.0 || fills != long {
+                    wrong.push(format!("{x} {y} {count}: {list} {trigger}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

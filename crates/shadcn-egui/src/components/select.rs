@@ -485,10 +485,10 @@ impl Widget for Select<'_> {
                 }
             }
             let screen = ctx.content_rect();
-            let max_h = (screen.bottom() - rect.bottom()).max(rect.top() - screen.top())
-                - side_offset
-                - gpt
-                - gpb;
+            let [bt, _, bb, _] = panel.border_widths();
+            // bits' `max-h-(--bits-select-content-available-height)`.
+            let room = (screen.bottom() - rect.bottom()).max(rect.top() - screen.top());
+            let max_h = (room - side_offset - gpt - gpb - bt - bb).max(0.0);
             let hl = ctx.data(|d| d.get_temp::<usize>(hl_id));
             let hl_missing = hl.is_none();
             let hl = hl.unwrap_or(if has_value { *self.selected } else { 0 });
@@ -515,6 +515,9 @@ impl Widget for Select<'_> {
                     // egui's sizing pass draws nothing: no box either.
                     let slot = ui.is_visible().then(|| RecipeBox::reserve(ui));
                     ui.set_width(inner_w);
+                    // egui gives a popup a height of its own at most, however high
+                    // the window is.
+                    ui.set_max_height(max_h);
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     // The rows sit in the group, the group in the viewport,
                     // the viewport in the content.
@@ -526,7 +529,7 @@ impl Widget for Select<'_> {
                         gs,
                         |ui| {
                             ScrollArea::vertical()
-                                .max_height(max_h.max(0.0))
+                                .max_height(max_h)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     for (i, galley) in galleys.iter().enumerate() {
