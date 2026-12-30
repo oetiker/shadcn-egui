@@ -320,5 +320,5 @@ store reads rows again every 250 ms at most.
   rows than it is asked for. Beyond that the table stays at its index and
   shows other rows. With keys there is no such limit.
 - The place in the list is not saved: after a restart of the app the table opens
-  at the top. `scroll_to_index` or `scroll_to_key` right after `RemoteRows::new()`
+  at the top. `scroll_to_row` or `scroll_to_key` right after `RemoteRows::new()`
   opens it elsewhere.

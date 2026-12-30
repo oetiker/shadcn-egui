@@ -104,7 +104,7 @@ impl App {
     fn at(rows: u32, top: u64) -> Self {
         let mut app = Self::new(rows);
         app.rest();
-        app.store.scroll_to_index(top);
+        app.store.scroll_to_row(top);
         app.rest();
         app
     }
@@ -368,7 +368,7 @@ fn first_answer_fills_the_screen() {
 fn placeholders_then_rows() {
     let mut app = App::at(10_000, 0);
     assert!(!app.table_node().is_busy());
-    app.store.scroll_to_index(5000);
+    app.store.scroll_to_row(5000);
     let seen = app.frame(vec![]);
     assert!(seen.rows.is_empty() && app.bars().len() >= 27);
     assert!(app.table_node().is_busy());
@@ -384,7 +384,7 @@ fn placeholders_then_rows() {
 fn placeholder_bars_stand_in_their_columns() {
     let mut app = App::at(1000, 0).still();
     let text = app.rest().second;
-    app.store.scroll_to_index(500);
+    app.store.scroll_to_row(500);
     app.frame(vec![]);
     let bars = app.bars();
     // Three quarters of a column, the second one from its text on.
@@ -500,13 +500,13 @@ fn focus_stays_with_the_key() {
         (Some(304), before.top_of(304))
     );
     // Far away, and changed there.
-    app.store.scroll_to_index(3000);
+    app.store.scroll_to_row(3000);
     assert_eq!(app.rest().focused, Some(304));
     app.server.insert(app.time, 0, 5);
     let seen = app.rest();
     assert_eq!(seen.focused, Some(304));
     assert!(!(HEADER..HEADER + VIEW).contains(&(seen.top_of(304) + LINE / 2.0)));
-    app.store.scroll_to_index(284);
+    app.store.scroll_to_row(284);
     assert_eq!(app.rest().focused, Some(304));
     assert!(app.rest().top_of(304) > HEADER);
 }
@@ -536,10 +536,10 @@ fn a_deleted_row_with_the_focus_does_not_come_back() {
     app.frame(vec![]);
     app.server.delete(app.time, 304..305);
     app.rest();
-    app.store.scroll_to_index(3000);
+    app.store.scroll_to_row(3000);
     assert_eq!(app.rest().focused, Some(304));
     app.server.network.delay = 0.5..0.5;
-    app.store.scroll_to_index(300);
+    app.store.scroll_to_row(300);
     for _ in 0..60 {
         let seen = app.frame(vec![]);
         assert_eq!(seen.focused, Some(304));
@@ -754,7 +754,7 @@ fn discarded_passes_with_all_that_is_due() {
         }
         app.show(vec![]);
     }
-    app.store.scroll_to_index(600);
+    app.store.scroll_to_row(600);
     app.discard = true;
     app.show(vec![]);
     let seen = app.rest();
@@ -775,7 +775,7 @@ fn widths_measured_again_after_reset() {
         app.rest();
         // A scroll through placeholders changes nothing.
         let wide = app.rest().second;
-        app.store.scroll_to_index(200);
+        app.store.scroll_to_row(200);
         for _ in 0..3 {
             assert_eq!(app.frame(vec![]).second, wide);
         }
@@ -882,7 +882,7 @@ fn a_hidden_column_is_measured_after_a_reset() {
 
 #[test]
 #[cfg(debug_assertions)]
-#[should_panic(expected = "call RemoteRows::scroll_to_index")]
+#[should_panic(expected = "call RemoteRows::scroll_to_row")]
 fn scroll_to_row_with_remote_rows_panics_in_debug() {
     let mut store: RemoteRows<Row, Key> = RemoteRows::new();
     egui::__run_test_ui(|ui| {
@@ -1343,7 +1343,7 @@ fn tab_leaves_a_deleted_row_of_moved_columns() {
         let mut app = App::new(5000);
         app.view = Some(moved(["c", "b", "a"]));
         app.rest();
-        app.store.scroll_to_index(300);
+        app.store.scroll_to_row(300);
         app.rest();
         app.focus = Some(304);
         app.frame(vec![]);
@@ -1369,7 +1369,7 @@ fn tab_passes_a_row_that_shows_twice() {
         let mut app = App::new(1000);
         app.view = Some(moved(["c", "b", "a"]));
         app.rest();
-        app.store.scroll_to_index(300);
+        app.store.scroll_to_row(300);
         app.rest();
         app.focus = Some(if back { 301 } else { 300 });
         app.frame(vec![]);

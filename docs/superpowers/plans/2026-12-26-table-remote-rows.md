@@ -246,7 +246,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {         // Default as new()
     pub fn closed(&mut self, list: ListId, why: impl Into<String>);
     pub fn reset(&mut self); pub fn reopen(&mut self);
     pub fn scroll_to_first(&mut self); pub fn scroll_to_last(&mut self);
-    pub fn scroll_to_index(&mut self, index: u64); pub fn scroll_to_key(&mut self, key: K);
+    pub fn scroll_to_row(&mut self, index: u64); pub fn scroll_to_key(&mut self, key: K);
     pub fn count(&self) -> Option<u64>; pub fn get(&self, index: u64) -> Option<(&K, &T)>;
     pub fn update<R>(&mut self, key: &K, edit: impl FnOnce(&mut T) -> R) -> Option<R>;
     pub fn is_loading(&self) -> bool; pub fn error(&self) -> Option<&str>; pub fn new_above(&self) -> u64;

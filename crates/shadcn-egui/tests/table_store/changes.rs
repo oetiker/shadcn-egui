@@ -9,7 +9,7 @@ use shadcn_egui::components::table::{RequestKind, RowAnchor, RowChange, RowReque
 fn keyed(rows: u32, top: u64) -> Driver {
     let mut d = Driver::new(Store::new().anchor_by_key(true), Server::new(rows));
     d.rest();
-    d.store.scroll_to_index(top);
+    d.store.scroll_to_row(top);
     d.rest();
     d
 }
@@ -266,9 +266,9 @@ fn rule8_index_anchor_finds_a_row_that_moved_up() {
         let mut d = at(1000, 300);
         d.server.network.most = most;
         // The store hears of the limit.
-        d.store.scroll_to_index(600);
+        d.store.scroll_to_row(600);
         d.rest();
-        d.store.scroll_to_index(300);
+        d.store.scroll_to_row(300);
         d.rest();
         let row = d.first().expect("a row");
         d.server.delete(d.now, 285..288);
@@ -285,7 +285,7 @@ fn rule8_index_anchor_reaches_half_an_answer_and_half_a_screen() {
         for insert in [true, false] {
             let mut d = at(3000, 100);
             d.server.network.most = 50;
-            d.store.scroll_to_index(1000);
+            d.store.scroll_to_row(1000);
             d.rest();
             let row = d.first().expect("a row");
             if insert {
@@ -305,7 +305,7 @@ fn rule8_index_anchor_with_small_changes_and_a_server_limit() {
         let mut d = at(3000, 100);
         d.server.network.most = 50;
         d.server.network.delay = [0.05..0.05, 0.4..0.4][seed as usize % 2].clone();
-        d.store.scroll_to_index(500);
+        d.store.scroll_to_row(500);
         d.rest();
         let requests = d.requests();
         for _ in 0..1800 {
@@ -409,7 +409,7 @@ fn rule7_an_older_answer_does_not_take_back_a_count() {
     // Rows come at the end during the request, and the user goes there.
     store.changed(request.list, change(1031, Some(1000), &[]));
     assert_eq!(store.count(), Some(1031));
-    store.scroll_to_index(985);
+    store.scroll_to_row(985);
     pass(&mut store, 1.1, 985);
     store.answer(request.id, window(1000, 745..845));
     assert_eq!(store.begin_frame(1.2).shift, 0);
@@ -473,7 +473,7 @@ fn rule8_an_answer_for_a_place_the_app_gave_up_leaves_the_view() {
     let (mut store, _) = keyed_store();
     store.scroll_to_key(5000);
     let request = ask(&mut store, 1.0, 300);
-    store.scroll_to_index(310);
+    store.scroll_to_row(310);
     store.begin_frame(1.1);
     pass(&mut store, 1.1, 310);
     // The list has other rows there by now.
@@ -583,7 +583,7 @@ fn rule8_a_request_above_old_rows_is_not_sent_again_and_again() {
         d.server.network.most = 50;
         d.server.network.delay = delay..delay;
         d.rest();
-        d.store.scroll_to_index(1000);
+        d.store.scroll_to_row(1000);
         d.rest();
         let mut due = 0.0;
         let mut frame = |d: &mut Driver, rows: f64| {
@@ -688,7 +688,7 @@ fn rule8_rows_above_come_while_the_reader_scrolls_up() {
             d.server.network.most = 50;
             d.server.network.delay = 0.2..0.2;
             d.rest();
-            d.store.scroll_to_index(1500);
+            d.store.scroll_to_row(1500);
             d.rest();
             let mut due = f64::from(phase) / 8.0;
             let (mut run, mut longest) = (0, 0);
@@ -731,7 +731,7 @@ fn rule8_a_short_failure_does_not_lose_the_place() {
         for reopen in [false, true] {
             let mut d = keyed(3000, 0);
             d.server.network.most = most;
-            d.store.scroll_to_index(1000);
+            d.store.scroll_to_row(1000);
             d.rest();
             let first = d.held()[0];
             d.server.network.fails_each = 1;
@@ -953,7 +953,7 @@ fn scroll_to_first_last_index_key() {
     d.store.scroll_to_key(20);
     d.rest();
     assert_eq!((d.top, d.first()), (25.0, Some((20, 0.0))));
-    d.store.scroll_to_index(500);
+    d.store.scroll_to_row(500);
     d.server.insert(d.now, 0, 5);
     d.rest();
     d.check_drawn();
@@ -1028,7 +1028,7 @@ fn scroll_to_arrives_after_rows_went_at_the_end() {
             let to = start as Key - back;
             match goal {
                 "key" => d.store.scroll_to_key(to),
-                "index" => d.store.scroll_to_index(u64::from(to)),
+                "index" => d.store.scroll_to_row(u64::from(to)),
                 _ => d.store.scroll_to_last(),
             }
             d.rest();
@@ -1157,7 +1157,7 @@ fn focused_row_deleted_while_far_down() {
     for mut d in [at(1000, 10), keyed(1000, 10)] {
         d.focus = Some(15);
         d.show(0.0);
-        d.store.scroll_to_index(700);
+        d.store.scroll_to_row(700);
         d.rest();
         let row = d.first().expect("a row");
         d.server.delete(d.now, 15..16);

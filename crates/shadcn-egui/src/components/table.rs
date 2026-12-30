@@ -246,7 +246,7 @@ impl<'a> Table<'a> {
     /// (`Align::Min`), the centre or the bottom of the view, or with `None`
     /// only as far as it takes to show the whole row. An index past the end
     /// means the last row. A table with [`TableUi::remote_rows`] fails a
-    /// `debug_assert!`: there [`RemoteRows::scroll_to_index`] does this.
+    /// `debug_assert!`: there [`RemoteRows::scroll_to_row`] does this.
     ///
     /// Call it in the frame that is to scroll, not in every frame: the user
     /// could not scroll away. A table of [`TableUi::row`]s ignores it.

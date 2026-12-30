@@ -445,7 +445,7 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
 
     /// Puts the row at `index` at the top of the view, or the list's last rows
     /// in view when it is near the end or past it.
-    pub fn scroll_to_index(&mut self, index: u64) {
+    pub fn scroll_to_row(&mut self, index: u64) {
         self.go(Goal::Index(index));
     }
 

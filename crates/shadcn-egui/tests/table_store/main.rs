@@ -21,7 +21,7 @@ fn driver(rows: u32) -> Driver {
 fn at(rows: u32, top: u64) -> Driver {
     let mut d = driver(rows);
     d.rest();
-    d.store.scroll_to_index(top);
+    d.store.scroll_to_row(top);
     d.rest();
     d
 }
@@ -86,7 +86,7 @@ fn rule1_focused_row_is_kept() {
     d.focus = Some(5);
     d.show(0.0);
     for first in [300, 900] {
-        d.store.scroll_to_index(first);
+        d.store.scroll_to_row(first);
         d.rest();
         assert_eq!(d.store.get(5), Some((&5, &(5, 0))));
         assert_eq!(d.held().iter().filter(|&&i| i < first - 101).count(), 1);
@@ -113,7 +113,7 @@ fn rule1_page_smaller_than_the_screen() {
     for page in [0, 1, 10, 19] {
         let mut d = Driver::new(Store::new().page_size(page), Server::new(1000));
         d.rest();
-        d.store.scroll_to_index(500);
+        d.store.scroll_to_row(500);
         d.rest();
         d.check_drawn();
         // The screen's 20 rows count as the page.
@@ -197,7 +197,7 @@ fn rule2_asks_at_a_quarter_page() {
 #[test]
 fn rule2_asks_upwards_and_for_the_nearer_end() {
     let mut store = Store::new();
-    store.scroll_to_index(500);
+    store.scroll_to_row(500);
     // The first request goes where the app wants to be.
     let request = ask(&mut store, 0.0, 0);
     assert_eq!(asked(&request), 499..621);
@@ -209,7 +209,7 @@ fn rule2_asks_upwards_and_for_the_nearer_end() {
     assert_eq!((request.before, request.after), (99, 0));
     // Ten rows too far down: the nearer end is above, by one row less.
     let mut store = Store::new();
-    store.scroll_to_index(500);
+    store.scroll_to_row(500);
     let request = ask(&mut store, 0.0, 0);
     store.answer(request.id, window(1000, 489..532));
     assert_eq!(asked(&ask(&mut store, 1.0, 500)), 399..489);
@@ -222,7 +222,7 @@ fn rule2_one_request_at_a_time() {
     let before = d.requests();
     // Ten jumps in the second that the answer takes.
     for i in 1..=10 {
-        d.store.scroll_to_index(i * 5000);
+        d.store.scroll_to_row(i * 5000);
         d.step(0.0);
         assert_eq!(d.requests(), before + 1);
     }
@@ -306,7 +306,7 @@ fn rule3_peaks_are_not_fast() {
 fn rule3_a_jump_has_no_speed() {
     let mut d = at(100_000, 0);
     let before = d.requests();
-    d.store.scroll_to_index(50_000);
+    d.store.scroll_to_row(50_000);
     // Also when the user scrolls a little in the same frame.
     d.step(0.25);
     assert_eq!(d.requests(), before + 1);
@@ -317,7 +317,7 @@ fn rule4_short_answers_fill_the_screen_first() {
     let mut d = driver(1000);
     d.screen = 60.0;
     d.server.network.most = 50;
-    d.store.scroll_to_index(500);
+    d.store.scroll_to_row(500);
     d.rest();
     d.check_drawn();
     let log: Vec<_> = d.server.log.iter().map(|(_, r)| asked(r).start).collect();
@@ -386,7 +386,7 @@ fn rule4_count_smaller_than_position() {
     let mut d = at(1000, 900);
     d.server.rows.truncate(300);
     // Nobody told the store; it finds out by the next request.
-    d.store.scroll_to_index(700);
+    d.store.scroll_to_row(700);
     let before = d.requests();
     d.rest();
     assert_eq!(d.top, 280.0);
@@ -419,7 +419,7 @@ fn rule4_a_list_that_shrinks_with_each_answer_ends_in_a_pause() {
     let mut store = Store::new();
     let request = ask(&mut store, 0.0, 0);
     store.answer(request.id, window(1_000_000, 0..121));
-    store.scroll_to_index(900_000);
+    store.scroll_to_row(900_000);
     // Each answer says that the list ends above the view, and has no rows.
     let mut count = 900_000;
     let requests = until_pause(&mut store, 900_000, |_| {
@@ -615,7 +615,7 @@ fn rule14_empty_list() {
     assert_eq!((d.requests(), d.store.is_loading()), (1, false));
     assert_eq!((d.store.get(0), d.store.error()), (None, None));
     d.store.scroll_to_last();
-    d.store.scroll_to_index(5);
+    d.store.scroll_to_row(5);
     d.rest();
     assert_eq!(d.requests(), 1);
     // Another query.
@@ -743,7 +743,7 @@ fn duplicate_keys_from_the_server() {
     assert_eq!(d.store.get(5), None);
     assert_eq!(d.store.get(7), Some((&5, &(5, 77))), "the later row stays");
     assert_eq!(d.requests(), 1);
-    d.store.scroll_to_index(80);
+    d.store.scroll_to_row(80);
     d.rest();
     d.wait(300.0);
     let copies = [90, 122].map(|i| d.store.get(i).is_some());
@@ -765,7 +765,7 @@ fn jump_is_given_until_a_pass_has_ended() {
     store.reset();
     let request = ask(&mut store, 0.0, 0);
     store.answer(request.id, window(1000, 0..121));
-    store.scroll_to_index(40);
+    store.scroll_to_row(40);
     let jump = RowsFrame {
         count: Some(1000),
         shift: 0,
@@ -855,7 +855,7 @@ fn nonsense_from_the_server() {
                 }
             }
             match round % 3 {
-                0 => store.scroll_to_index(odd(&mut rng, 5000)),
+                0 => store.scroll_to_row(odd(&mut rng, 5000)),
                 1 => store.scroll_to_last(),
                 _ if seed % 2 == 0 => store.scroll_to_key(rng.below(500) as u32),
                 _ => store.reset(),
@@ -879,7 +879,7 @@ fn a_troubled_network_settles() {
         d.server.network.fails = 0.1;
         for _ in 0..10 {
             match rng.below(4) {
-                0 => d.store.scroll_to_index(rng.below(3100)),
+                0 => d.store.scroll_to_row(rng.below(3100)),
                 1 => d.scroll(rng.unit() * 8.0 - 4.0, 1.0),
                 2 => d.wait(rng.unit() * 3.0),
                 _ => d.store.reopen(),

@@ -250,7 +250,7 @@ impl Game {
         match what {
             0 => {
                 let index = self.rng.below(self.d.server.rows.len() as u64);
-                self.d.store.scroll_to_index(index);
+                self.d.store.scroll_to_row(index);
             }
             1 => self.d.store.scroll_to_first(),
             2 => self.d.store.scroll_to_last(),

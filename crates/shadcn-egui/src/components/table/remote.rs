@@ -126,7 +126,7 @@ impl TableUi<'_> {
     {
         debug_assert!(
             self.table.window.scroll_to.is_none(),
-            "Table::scroll_to_row does not scroll `remote_rows`: call RemoteRows::scroll_to_index"
+            "Table::scroll_to_row does not scroll `remote_rows`: call RemoteRows::scroll_to_row"
         );
         let ctx = self.ui.ctx().clone();
         let now = ctx.input(|i| i.time);

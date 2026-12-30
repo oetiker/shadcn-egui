@@ -352,7 +352,7 @@ arrives; the docs say so. The store's own timers (4.3) wake the app by
 - There is no «last» anchor: `scroll_to_last` asks for the last index, once the
   count is known.
 - Methods: `answer`, `fail`, `changed`, `closed`, `reset`, `reopen`, `take_requests`,
-  `scroll_to_first`, `scroll_to_last`, `scroll_to_index`, `scroll_to_key` (needs
+  `scroll_to_first`, `scroll_to_last`, `scroll_to_row`, `scroll_to_key` (needs
   `anchor_by_key`, `debug_assert!`), `count() -> Option<u64>`, `get(index)`,
   `update(&key, |row| ..)`, `is_loading`, `error`, `new_above`, `page_size(usize)`.
 - `answer` returns `false` for every answer it does not take, so the app can close the

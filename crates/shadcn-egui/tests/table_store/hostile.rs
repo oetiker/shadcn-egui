@@ -45,7 +45,7 @@ fn rows_inserted_untold_leave_no_hole() {
     let mut d = driver(1000);
     d.rest();
     d.server.insert_untold(0, 1);
-    d.store.scroll_to_index(80);
+    d.store.scroll_to_row(80);
     rest_soon(&mut d, "a jump");
     d.check_drawn();
 }
@@ -73,7 +73,7 @@ fn rows_deleted_untold_leave_no_hole() {
         for n in [1, 3, 30] {
             let mut d = driver(1000);
             d.server.network.most = most;
-            d.store.scroll_to_index(600);
+            d.store.scroll_to_row(600);
             d.rest();
             d.server.rows.drain(..n);
             for step in 0..150 {
@@ -190,7 +190,7 @@ fn a_growing_list_ends() {
 fn a_list_that_shrinks_and_grows_ends_in_a_pause() {
     let (mut store, mut key, mut long) = (Store::new(), 0, false);
     run(&mut store, 0.0, 20.0, |_| window(1000, 0..121));
-    store.scroll_to_index(500);
+    store.scroll_to_row(500);
     let requests = run(&mut store, 1.0, 20.0, |request| {
         long = !long;
         let at = request.offset().expect("an index");
@@ -203,7 +203,7 @@ fn a_list_that_shrinks_and_grows_ends_in_a_pause() {
 fn a_run_costs_one_request_per_missing_row_at_most() {
     let (mut store, mut key, mut good) = (Store::new(), 0, 0);
     run(&mut store, 0.0, 20.0, |_| window(1000, 0..121));
-    store.scroll_to_index(500);
+    store.scroll_to_row(500);
     // One row at a time, and shortly before all are there a key that comes
     // again, so that all are read once more.
     let requests = run(&mut store, 1.0, 20.0, |request| {
@@ -229,10 +229,10 @@ fn a_gap_at_the_top_of_the_screen_is_closed_from_below() {
     // 11 rows are missing above the held ones, and the server sends 10.
     let mut d = driver(1000);
     d.server.network.most = 10;
-    d.store.scroll_to_index(600);
+    d.store.scroll_to_row(600);
     d.rest();
     let start = d.held()[0];
-    d.store.scroll_to_index(start - 10);
+    d.store.scroll_to_row(start - 10);
     rest_soon(&mut d, "a jump");
     d.check_drawn();
 }
@@ -242,7 +242,7 @@ fn one_row_in_each_answer_fills_the_screen() {
     let mut d = driver(1000);
     d.server.network.most = 1;
     d.server.network.delay = 0.001..0.001;
-    d.store.scroll_to_index(500);
+    d.store.scroll_to_row(500);
     d.show(0.0);
     d.wait(0.9);
     // Without a pause, which would take a second.
@@ -267,7 +267,7 @@ fn one_row_in_each_answer_fills_the_screen() {
 fn upwards(short: usize, most: usize) -> usize {
     let mut d = driver(5000);
     d.server.network.most = most;
-    d.store.scroll_to_index(4000);
+    d.store.scroll_to_row(4000);
     d.rest();
     let before = d.requests();
     while d.top > 3000.0 {
@@ -383,7 +383,7 @@ fn a_key_at_two_far_places_is_found_out() {
     let mut d = driver(1000);
     d.server.network.most = 20;
     d.server.rows[110] = (70, (70, 77));
-    d.store.scroll_to_index(80);
+    d.store.scroll_to_row(80);
     d.wait(600.0);
     let first = d.requests();
     d.wait(600.0);
@@ -422,7 +422,7 @@ fn nonsense_then_a_good_server() {
             d.now += step;
             let mut moved = true;
             match rng.below(40) {
-                0 => d.store.scroll_to_index(odd(&mut rng, 1000)),
+                0 => d.store.scroll_to_row(odd(&mut rng, 1000)),
                 1 => d.store.scroll_to_last(),
                 2 if by_key => d.store.scroll_to_key(rng.below(400) as u32),
                 3 => d.store.reset(),
@@ -514,7 +514,7 @@ fn a_key_that_is_gone_from_its_row_is_asked_for_by_key() {
 /// waits for blank rows, while each third request fails.
 fn seconds_with_failures(most: usize, down: bool) -> f64 {
     let mut d = driver(3000);
-    d.store.scroll_to_index(if down { 500 } else { 1500 });
+    d.store.scroll_to_row(if down { 500 } else { 1500 });
     d.rest();
     d.server.network.most = most;
     d.server.network.fails_each = 3;
@@ -564,7 +564,7 @@ fn rule7_untold_changes_are_read_again_every_250_ms_at_most() {
     d.rest();
     d.server.insert_untold(0, 1);
     for jump in 1..=5 {
-        d.store.scroll_to_index(1000 + jump * 300);
+        d.store.scroll_to_row(1000 + jump * 300);
         d.show(0.0);
         // The answer under way and the one for this place.
         d.wait(0.12);
@@ -579,7 +579,7 @@ fn check_rows_stay(seed: u64, most: usize) {
     let mut d = driver(1000);
     d.screen = 60.0;
     d.server.network.most = most;
-    d.store.scroll_to_index(400);
+    d.store.scroll_to_row(400);
     d.rest();
     let mut had: Vec<u64> = d.drawn().collect();
     for round in 0..40 {
@@ -659,7 +659,7 @@ fn rows_that_never_come_do_not_keep_old_ones() {
             let mut d = driver(1000);
             d.server.phantoms = 300;
             d.server.network.most = most;
-            d.store.scroll_to_index(first);
+            d.store.scroll_to_row(first);
             d.show(0.0);
             d.wait(20.0);
             assert_eq!(wrong(&d), [], "{most} rows from {first}: before");
@@ -686,7 +686,7 @@ fn update_reaches_a_row_at_each_place_where_it_shows() {
     assert_eq!(store.get(95), Some((&95, &(95, 7))));
     assert_eq!(store.get(121), Some((&95, &(95, 7))));
     // The new place is dropped, the old one still shows.
-    store.scroll_to_index(20);
+    store.scroll_to_row(20);
     let first = store.begin_frame(1.1).scroll_to.expect("a jump");
     pass(&mut store, 1.1, first - 1);
     pass(&mut store, 1.1, 0);
@@ -697,7 +697,7 @@ fn update_reaches_a_row_at_each_place_where_it_shows() {
     );
     assert_eq!(store.get(95), Some((&95, &(95, 8))));
     // And it is gone with the last place.
-    store.scroll_to_index(500);
+    store.scroll_to_row(500);
     pass(&mut store, 1.1, 500);
     assert_eq!(store.update(&95, |_| ()), None);
 }
@@ -755,7 +755,7 @@ fn old_rows_are_read_without_a_pause_for_blank_ones_that_never_come() {
     let mut d = driver(1000);
     d.server.phantoms = 300;
     d.server.network.most = 1;
-    d.store.scroll_to_index(979);
+    d.store.scroll_to_row(979);
     d.show(0.0);
     d.wait(120.0);
     assert_eq!(wrong(&d), []);
@@ -819,7 +819,7 @@ fn rule5_a_server_that_gives_nothing_is_asked_twice_a_minute() {
             let wake = store.end_frame(now, shown);
             (wake, store.take_requests().pop())
         };
-        store.scroll_to_index(first);
+        store.scroll_to_row(first);
         let request = shown(&mut store, 0.0).1.expect("a request");
         let from = asked(&request).start;
         let all = window(count, from as u32..(from as u32 + 80).min(count as u32));

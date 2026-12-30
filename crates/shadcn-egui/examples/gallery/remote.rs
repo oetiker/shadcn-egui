@@ -736,7 +736,7 @@ mod tests {
     fn a_click_on_the_head_sorts() {
         let mut h = section();
         frames(&mut h, 1.0);
-        h.state_mut().rows.scroll_to_index(500);
+        h.state_mut().rows.scroll_to_row(500);
         frames(&mut h, 1.0);
         click(&mut h, Role::Button, "Payment");
         let first = text_top(&h, "PAY-0000001").expect("the oldest is at the top");
@@ -765,7 +765,7 @@ mod tests {
     fn the_filter_shows_the_chosen_statuses() {
         let mut h = section();
         frames(&mut h, 1.0);
-        h.state_mut().rows.scroll_to_index(500);
+        h.state_mut().rows.scroll_to_row(500);
         click(&mut h, Role::Button, "Filter Status");
         // It stays open over a choice.
         click(&mut h, Role::CheckBox, "Pending");
@@ -813,7 +813,7 @@ mod tests {
                 statuses: [false, true, false],
             };
             frames(&mut h, 1.0);
-            h.state_mut().rows.scroll_to_index(100_000);
+            h.state_mut().rows.scroll_to_row(100_000);
             frames(&mut h, 1.0);
             let (key, _) = h.state().rows.get(100_003).expect("a row in view");
             let text = name(*key);
@@ -1292,7 +1292,7 @@ mod tests {
     fn rows_that_come_above_do_not_move_the_view() {
         let mut h = section();
         frames(&mut h, 1.0);
-        h.state_mut().rows.scroll_to_index(500_000);
+        h.state_mut().rows.scroll_to_row(500_000);
         frames(&mut h, 1.0);
         let text = "PAY-0499995";
         let top = text_top(&h, text).expect("a row in view");
