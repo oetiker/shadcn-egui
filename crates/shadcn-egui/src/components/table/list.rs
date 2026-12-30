@@ -8,7 +8,7 @@ use crate::components::shared::RecipeBox;
 use crate::style::State;
 use crate::theme::theme_generation;
 use egui::emath::GuiRounding as _;
-use egui::{Align, Id, IdMap, Layout, Rect, Sense, Ui, UiBuilder, Vec2};
+use egui::{Align, FocusDirection, Id, IdMap, Layout, Rect, Sense, Ui, UiBuilder, Vec2};
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -404,20 +404,52 @@ pub(crate) fn show_body(
             let layer = ui.layer_id();
             let ctx = ui.ctx().clone();
             let widgets = || ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+            let size = Vec2::new(table.width, height);
+            let slot = |at: f64| {
+                let top = Vec2::new(0.0, (at * f64::from(height)) as f32);
+                Rect::from_min_size(origin + top, size).round_ui()
+            };
+            // Tab from the body's own stop goes to the first row that is wholly
+            // in view: a row above it would move the view back. The `probe`
+            // takes the focus from the rows before and hands it on there.
+            let clip = ui.clip_rect().y_range();
+            let whole = |&index: &u64| {
+                let row = slot(row_at(index)).y_range();
+                clip.contains(row.min) && clip.contains(row.max)
+            };
+            let entry = drawn.clone().find(whole).unwrap_or(first);
+            let probe = table.id.with("tab from the stop");
+            let mut waits = false;
             // Each row, and how many widgets there were behind it.
             let mut ends = Vec::new();
             // How many rows a key has had: a second one gets ids of its own.
             let mut same = IdMap::<u32>::default();
             let start = widgets();
             for index in rows {
+                // Tab from a row kept above goes to the next one drawn.
+                if index == drawn.start && index < entry && above.is_none() {
+                    waits = ctx.memory_mut(|m| {
+                        if m.focused().is_none() {
+                            m.interested_in_focus(probe, layer);
+                        }
+                        m.has_focus(probe)
+                    });
+                }
+                if index == entry && waits {
+                    ctx.memory_mut(|m| {
+                        if m.has_focus(probe) {
+                            m.move_focus(FocusDirection::Next);
+                            m.interested_in_focus(probe, layer);
+                        }
+                    });
+                }
                 let at = match far {
                     // Out of the `Ui`'s reach: next to the drawn rows.
                     Some(far) if far == index && index < drawn.start => row_at(drawn.start) - 1.0, // behaviour-ok: one row above
                     Some(far) if far == index => row_at(drawn.end),
                     _ => row_at(index),
                 };
-                let top = Vec2::new(0.0, (at * f64::from(height)) as f32);
-                let rect = Rect::from_min_size(origin + top, Vec2::new(table.width, height));
+                let rect = slot(at);
                 let id = key(index);
                 let copies = same.entry(id).or_default();
                 let row_id = if *copies == 0 { id } else { id.with(*copies) };
@@ -432,7 +464,7 @@ pub(crate) fn show_body(
                         count: if endless { count + 1 } else { count },
                     },
                     key: row_id,
-                    slot: Some(rect.round_ui()),
+                    slot: Some(rect),
                     selected: None,
                     expanded: false,
                     sense: Sense::hover(),
@@ -542,8 +574,10 @@ impl TableUi<'_> {
     /// runs.
     ///
     /// Rows that overflow are a Tab stop, for the arrow keys, Page Up, Page
-    /// Down, Home and End. The row that has the focus keeps it when it is
-    /// scrolled away.
+    /// Down, Home and End; from there, Tab goes to the first row in view.
+    /// Page Up, Page Down, Home and End also scroll the rows while one of
+    /// them, or a widget in it that does not use these keys itself, has the
+    /// focus. The row that has the focus keeps it when it is scrolled away.
     pub fn rows<R>(&mut self, count: usize, mut add: impl FnMut(TableRow<'_>, usize) -> R) {
         let id = self.table.id.with("row");
         let key = |index: u64| id.with(index);

@@ -397,7 +397,9 @@ impl ScrollArea {
     /// that moves along between passes: `add_contents` draws row `i` at
     /// `(i - base) * row_height` below the top of its `Ui`. The bar, Home and
     /// End are those of the whole list, and a list that overflows is a Tab
-    /// stop also when its rows take focus.
+    /// stop also when its rows take focus. One step of the wheel goes at most
+    /// to the end of that stretch, about half its length ([`STRETCH`]): no
+    /// device sends a longer one.
     pub(crate) fn show_list<R>(
         mut self,
         ui: &mut Ui,

@@ -519,6 +519,142 @@ fn home_end_page_keys() {
     }
 }
 
+/// The focus is on a row, or on a button in it: the page keys scroll its
+/// scroller, as in a browser, and the focus stays where it is.
+#[test]
+fn page_keys_with_the_focus_in_a_row() {
+    for on_button in [true, false] {
+        let mut app = App::high(M);
+        let mut ask = true;
+        let mut go = |app: &mut App, events| {
+            let mut focused = None;
+            let seen = app.cells(events, &mut |row, i| {
+                let mut button = None;
+                let row = row.sense(Sense::click()).show(|r| {
+                    r.text(format!("Row {i}"));
+                    button = r.cell(|ui| ui.add(Button::new("Go").size(ButtonSize::Xs)));
+                });
+                let button = button.expect("a cell").inner;
+                let widget = if on_button { &button } else { &row.response };
+                if i == 3 && std::mem::take(&mut ask) {
+                    widget.request_focus();
+                }
+                if widget.has_focus() {
+                    focused = Some(i);
+                }
+                row.response
+            });
+            (seen, focused)
+        };
+        go(&mut app, vec![]);
+        go(&mut app, vec![]);
+        for (key, first) in [
+            (Key::PageDown, 9),
+            (Key::PageUp, 0),
+            (Key::End, M - 11),
+            (Key::PageDown, M - 11),
+            (Key::Home, 0),
+        ] {
+            go(&mut app, common::key(key));
+            go(&mut app, vec![]);
+            let (seen, focused) = go(&mut app, vec![]);
+            assert_eq!(seen.first().0, first, "{key:?} {on_button}");
+            assert_eq!(focused, Some(3), "{key:?} {on_button}");
+        }
+        // Space is the row's or the button's.
+        go(&mut app, common::key(Key::Space));
+        go(&mut app, vec![]);
+        assert_eq!(go(&mut app, vec![]).0.first().0, 0);
+    }
+}
+
+/// A widget in a row that uses the page keys itself keeps them.
+#[test]
+fn page_keys_stay_with_a_widget_that_uses_them() {
+    use shadcn_egui::components::{input::Input, select::Select, slider::Slider};
+    for kind in ["input", "slider", "select"] {
+        let mut app = App::new(M);
+        app.set = Box::new(|table| table.row_height(49.0));
+        let (mut text, mut value, mut choice) = ("abc".to_owned(), 50.0, 0);
+        let mut ask = true;
+        let mut go = |app: &mut App, events| {
+            let seen = app.cells(events, &mut |row, i| {
+                let row = row.show(|r| {
+                    r.text(format!("Row {i}"));
+                    r.cell(|ui| {
+                        if i != 3 {
+                            return;
+                        }
+                        let widget = match kind {
+                            "input" => ui.add(Input::new(&mut text)),
+                            "slider" => ui.add(Slider::new(&mut value, 0.0..=100.0).step(1.0)),
+                            _ => ui.add(Select::new("s", &mut choice, &["One", "Two"])),
+                        };
+                        if std::mem::take(&mut ask) {
+                            widget.request_focus();
+                        }
+                    });
+                });
+                row.response
+            });
+            seen.first().0
+        };
+        go(&mut app, vec![]);
+        go(&mut app, vec![]);
+        if kind == "select" {
+            go(&mut app, common::key(Key::Enter));
+            go(&mut app, vec![]);
+            assert!(egui::Popup::is_any_open(&app.ctx));
+        }
+        for key in [Key::PageDown, Key::End, Key::Home, Key::PageUp] {
+            go(&mut app, common::key(key));
+            go(&mut app, vec![]);
+            assert_eq!(go(&mut app, vec![]), 0, "{kind} {key:?}");
+        }
+    }
+}
+
+/// Tab from the body's stop goes to the first row that is wholly in view, and
+/// the view stays; Shift+Tab goes on to the row above.
+#[test]
+fn tab_into_a_scrolled_body_keeps_the_view() {
+    let scrolls = [
+        ("PageDown", common::key(Key::PageDown)),
+        ("End", common::key(Key::End)),
+        ("wheel", wheel(MID, vec2(0.0, -1000.0))),
+    ];
+    for (name, events) in scrolls {
+        let mut app = App::high(M);
+        app.buttons(vec![]);
+        // The body is the first Tab stop.
+        app.buttons(common::key(Key::Tab));
+        app.buttons(vec![]);
+        app.buttons(events);
+        for _ in 0..60 {
+            app.buttons(vec![]);
+        }
+        let before = app.buttons(vec![]);
+        assert_eq!(before.focused, None, "{name}");
+        let (first, out) = before.first();
+        assert!(first > 5, "{name}: {first}");
+        app.buttons(common::key(Key::Tab));
+        for _ in 0..5 {
+            app.buttons(vec![]);
+        }
+        let seen = app.buttons(vec![]);
+        let whole = first + usize::from(out > 0.05);
+        assert_eq!(seen.focused, Some(whole), "{name}");
+        assert_eq!(seen.first(), (first, out), "{name}");
+        app.buttons(common::key_with(Modifiers::SHIFT, Key::Tab));
+        for _ in 0..5 {
+            app.buttons(vec![]);
+        }
+        let seen = app.buttons(vec![]);
+        assert_eq!(seen.focused, Some(whole - 1), "{name}");
+        assert!(seen.row(whole - 1).top() >= seen.header.bottom() - 0.1);
+    }
+}
+
 /// The body is a Tab stop also when its rows hold widgets.
 #[test]
 fn body_with_widgets_is_a_tab_stop() {

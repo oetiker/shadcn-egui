@@ -1215,6 +1215,49 @@ fn placeholders_are_heard_as_on_the_screen() {
     assert!(rows.iter().all(|columns| *columns == [0, 1, 2]), "{rows:?}");
 }
 
+/// With the focus in a row, the page keys scroll the body and the focus stays;
+/// from the body's own stop, Tab goes to the first row in view.
+#[test]
+fn page_keys_and_tab_in_remote_rows() {
+    let first = |seen: &Seen| {
+        let row = seen.rows.iter().find(|row| row.2.top() >= HEADER - 0.05);
+        row.expect("a row in view").1
+    };
+    for view in [None, Some(moved(["c", "b", "a"]))] {
+        let mut app = App::at(5000, 300);
+        app.view = view;
+        app.focus = Some(304);
+        app.frame(vec![]);
+        app.rest();
+        for (key, to) in [
+            (Press::PageDown, 308),
+            (Press::PageUp, 300),
+            (Press::End, 4992),
+            (Press::Home, 0),
+        ] {
+            app.frame(press(key));
+            let seen = app.rest();
+            assert_eq!(seen.focused, Some(304), "{key:?}");
+            assert_eq!(first(&seen), to, "{key:?}");
+        }
+
+        app.ctx.memory_mut(|m| m.stop_text_input());
+        app.rest();
+        let stop = tab(&mut app, false).expect("the body's stop");
+        assert!(!app.last.ids.contains(&stop));
+        app.frame(press(Press::PageDown));
+        let before = app.rest();
+        let id = tab(&mut app, false);
+        let seen = app.rest();
+        let at = seen.ids.iter().position(|i| Some(*i) == id);
+        assert_eq!(seen.rows[at.expect("a row")].1, first(&before));
+        assert_eq!(seen.top_of(12), before.top_of(12), "the view stays");
+        tab(&mut app, true);
+        let seen = app.rest();
+        assert!(seen.top_of(first(&before)) > before.top_of(first(&before)));
+    }
+}
+
 /// A row that is gone from the list is drawn after the last one while it has
 /// the focus. Tab goes on from it, and it goes.
 #[test]

@@ -195,7 +195,10 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
 - Every cell has an id made from its row and its column, never from a call
   counter, so a hidden cell or a row that goes does not rename other widgets.
 - A windowed body whose rows overflow is always a Tab stop, also when they hold widgets.
-  Otherwise it would gain and lose the focus as rows arrive.
+  Otherwise it would gain and lose the focus as rows arrive. Tab from it goes to
+  the first row that is wholly in view. Page Up, Page Down, Home and End also
+  scroll the body while a row or a widget in it has the focus, unless the widget
+  uses them itself; the focus stays on the row.
 - The vertical bar sits at the table's visible right edge, whatever the
   sideways scroll.
 - Auto widths come from the drawn rows and only grow while scrolling, so

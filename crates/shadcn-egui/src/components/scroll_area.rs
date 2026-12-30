@@ -21,7 +21,10 @@
 //! and holds no focusable widget is a Tab stop and shows the viewport's
 //! focus ring; focused, the arrow keys scroll it by 40 px, Page Up/Down
 //! and Space (Shift+Space up) by 87.5 % of its height, Home and End to
-//! the start and the end. A widget inside that takes focus is scrolled
+//! the start and the end. The rows of a table's windowed body are such an
+//! area, a Tab stop in any case, and there Page Up/Down, Home and End also
+//! work while a row or a widget in it has the focus, unless that widget uses
+//! them itself. A widget inside that takes focus is scrolled
 //! into view, centred if it was not fully visible, as the browser scrolls
 //! a focused element. Focus from a press on the widget itself does not
 //! scroll, nor does focus the program gives with [`focus_without_scroll`],
@@ -589,6 +592,14 @@ fn pressed_in_pass(ctx: &egui::Context, id: Id) -> bool {
             .is_some_and(|r| r.interact_pointer_pos().is_some())
 }
 
+/// Whether Page Up, Page Down, Home and End are for the focused widget `id` or
+/// an open popup, and not for the list around it. The crate's widgets take the
+/// keys they use out of the input; egui's text fields only read them, and a
+/// popup may come later in the pass.
+fn keeps_page_keys(ctx: &egui::Context, id: Id) -> bool {
+    egui::text_edit::TextEditState::load(ctx, id).is_some() || egui::Popup::is_any_open(ctx)
+}
+
 /// The bar of the area `area` along the axis `d`.
 fn bar_id(area: Id, d: usize) -> Id {
     area.with(("shadcn_egui::scroll_area::bar", d))
@@ -1000,8 +1011,9 @@ impl ScrollArea {
                 let focused = ctx.memory(|m| m.has_focus(focus_id));
                 let resp = input.interact(view, focus_id, Sense::FOCUSABLE);
                 // egui takes the focus away on a click that hits something
-                // above the stop, as the content is here.
-                let taken = focused && !ctx.memory(|m| m.has_focus(focus_id));
+                // above the stop, as the content is here. Tab takes it too.
+                let press = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
+                let taken = focused && press && !ctx.memory(|m| m.has_focus(focus_id));
                 if taken && input.rect_contains_pointer(view) {
                     resp.request_focus();
                 }
@@ -1159,13 +1171,15 @@ impl ScrollArea {
         } else {
             list_stop
         };
+        let page = inner.height() * PAGE_SHARE;
+        let own_focus = stop.as_ref().is_some_and(|resp| resp.has_focus());
         if let Some(resp) = stop {
             // A scroller `<div>` has no disabled state.
             ctx.accesskit_node_builder(resp.id, |node| {
                 node.set_role(egui::accesskit::Role::ScrollView);
                 node.clear_disabled();
             });
-            if resp.has_focus() {
+            if own_focus {
                 ctx.memory_mut(|m| {
                     m.set_focus_lock_filter(
                         focus_id,
@@ -1176,7 +1190,6 @@ impl ScrollArea {
                         },
                     )
                 });
-                let page = inner.height() * PAGE_SHARE;
                 let keys = ctx.input_mut(|i| {
                     let mut n = |m: Modifiers, k: Key| i.count_and_consume_key(m, k) as f32;
                     let none = Modifiers::NONE;
@@ -1186,31 +1199,12 @@ impl ScrollArea {
                     [
                         (n(none, Key::ArrowRight) - n(none, Key::ArrowLeft)) * LINE_STEP,
                         (n(none, Key::ArrowDown) - n(none, Key::ArrowUp)) * LINE_STEP
-                            + (n(none, Key::PageDown) + n(none, Key::Space)
-                                - n(none, Key::PageUp)
-                                - shift_space)
-                                * page,
-                        n(none, Key::Home),
-                        n(none, Key::End),
+                            + (n(none, Key::Space) - shift_space) * page,
                     ]
                 });
-                if self.direction.x {
-                    offset.x += keys[0];
-                }
-                if self.direction.y {
-                    offset.y += keys[1];
-                    // The ends of a list are not those of its stretch.
-                    if keys[2] > 0.0 {
-                        match whole {
-                            Some(_) => mem.list.jump = Some(0.0),
-                            None => offset.y = 0.0,
-                        }
-                    }
-                    if keys[3] > 0.0 {
-                        match whole {
-                            Some(_) => mem.list.jump = Some(f64::INFINITY),
-                            None => offset.y = max_scroll.y,
-                        }
+                for d in 0..2 {
+                    if self.direction[d] {
+                        offset[d] += keys[d];
                     }
                 }
             }
@@ -1218,6 +1212,32 @@ impl ScrollArea {
             RecipeBox::resolve(&ctx, &t, &viewport, st)
                 .transitioned(&ctx, focus_id, &viewport, st)
                 .paint(&part_painter(ui, focus_id, &[&viewport[..]], st), inner);
+        }
+        // In a list also from a widget in it, as in the browser.
+        let from_content = whole.is_some()
+            && overflow[1]
+            && scan.focused.is_some_and(|id| !keeps_page_keys(&ctx, id));
+        if own_focus || from_content {
+            let [pages, home, end] = ctx.input_mut(|i| {
+                let mut n = |k: Key| i.count_and_consume_key(Modifiers::NONE, k) as f32;
+                [n(Key::PageDown) - n(Key::PageUp), n(Key::Home), n(Key::End)]
+            });
+            if self.direction.y {
+                offset.y += pages * page;
+                // The ends of a list are not those of its stretch.
+                if home > 0.0 {
+                    match whole {
+                        Some(_) => mem.list.jump = Some(0.0),
+                        None => offset.y = 0.0,
+                    }
+                }
+                if end > 0.0 {
+                    match whole {
+                        Some(_) => mem.list.jump = Some(f64::INFINITY),
+                        None => offset.y = max_scroll.y,
+                    }
+                }
+            }
         }
 
         // Visibility: bits' `type="hover"`.
