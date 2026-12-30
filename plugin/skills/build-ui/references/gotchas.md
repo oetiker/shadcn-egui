@@ -75,6 +75,11 @@
   opening a Popover closes any open menu or combo box (as on the web). For a
   popover inside a popover, keep the inner one's state yourself
   (`egui::Popup::..open_bool(&mut flag)`).
+- **`egui_extras` tables take shadcn's look, with two limits.** The theme gives a
+  `TableBuilder` table the lines, fills and padding of shadcn's Table. The hover
+  fill shows only with `TableBuilder::sense(egui::Sense::click())`, and the text of
+  a selected row has the focus ring's colour, which `egui_extras` takes from the
+  selection. The crate's `Table` (`table.md`) has neither limit.
 - **`egui::ScrollArea` keeps egui's look.** Its bar takes egui's widget
   colours, so under a theme the thumb turns `accent` on hover, and it
   fades the content at the edges. Where upstream scrolls, use

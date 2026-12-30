@@ -1229,7 +1229,7 @@ impl Theme {
     /// limits come from `egui_extras`: it paints the text of a selected row
     /// in `visuals.selection.stroke`'s colour (the ring colour, which other
     /// widgets use too), and it shows the hover fill only in a table with
-    /// `TableBuilder::sense`.
+    /// `TableBuilder::sense(Sense::click())`.
     pub fn apply(&self, ctx: &egui::Context) {
         self.apply_inner(ctx, None);
     }

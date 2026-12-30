@@ -476,6 +476,9 @@ impl Default for GalleryState {
 /// example does. Fonts and icon libraries whose feature is off are not
 /// offered.
 ///
+/// Two galleries in one window each need a `Ui::push_id` of their own around
+/// them, or their widgets share ids.
+///
 /// [`gallery_ui_with`] adds sections of the app's own.
 pub fn gallery_ui(ui: &mut egui::Ui, state: &mut GalleryState) {
     gallery_ui_with(ui, state, "", []);

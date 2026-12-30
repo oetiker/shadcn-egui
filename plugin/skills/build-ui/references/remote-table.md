@@ -15,10 +15,9 @@ In each frame, in this order:
 2. Show the table with `t.remote_rows(&mut rows, |row, contents| ..)`.
 3. Send `rows.take_requests()`.
 
-For rows that are all in memory use `TableUi::rows` or `rows_by_key`; the table
-draws only those in view. `cargo run --example gallery --features
-fonts-all,icons-all`, section "Remote table", plays a slow server with failures
-and live inserts.
+Rows that are all in memory, sort, filter and columns: `table.md`.
+`cargo run --example gallery --features fonts-all,icons-all`, section "Remote
+table", plays a slow server with failures and live inserts.
 
 ## An `offset`/`limit` endpoint
 
@@ -313,8 +312,9 @@ store reads rows again every 250 ms at most.
 - The table takes the height that its `Ui` has left. In a vertical scroll area
   that is what the view leaves below the content above the table, and one row
   at least: give the table its height there, with `Table::height`.
-- All rows have one height, that of a line of text. Rows with widgets need
-  `Table::row_height`: what is higher is cut off.
+- The limits of `table.md` hold too, with rows of equal height among them: rows
+  with a `Button`, and in some styles with a `Badge`, need `Table::row_height`.
+- Tab leaves the table at a row that is not loaded yet.
 - Without `anchor_by_key` the view keeps its row while about 100 rows at most come
   or go above it between two answers, and fewer when the server sends fewer
   rows than it is asked for. Beyond that the table stays at its index and

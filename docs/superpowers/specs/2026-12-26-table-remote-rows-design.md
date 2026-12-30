@@ -159,8 +159,9 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
   looks for the first visible key from there outwards; when that entry is gone,
   for the next one it drew. The search ends after 10'000 calls of the key
   closure in a pass, those for the row that has the focus included; then the table
-  stays at its index. An unchanged list costs one call beside those for the drawn
-  rows, and one more with the focus in a row.
+  stays at its index. An unchanged list costs one call beside those for the rows in
+  view and one on each side of them; a row that has the focus adds one call, or
+  three when it is out of view.
 
 - Draws the visible rows plus one on each side, so Tab reaches the next row.
   One windowed body per table, not mixed with `row()` (`debug_assert!`), except

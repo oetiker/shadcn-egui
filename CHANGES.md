@@ -8,14 +8,19 @@ are recorded here. The format is based on
 
 ### New
 
-- `Theme::icons` has four new slots, `sort_none`, `sort_ascending`, `sort_descending` and `filter`, filled by every icon library. An app's own icon set built from `IconSlots::all(icon)` shows `icon` in these slots until it sets them.
+- `Table` draws shadcn's table: a header, rows, a footer and a caption in columns that fit their content, have a fixed width or take the room that is left. A row can be selected, expanded or clicked, with the mouse or the keyboard. A table wider than its room scrolls sideways.
+- A `Table` shows long lists: `rows` draws only the rows in view, so a million rows scroll as smoothly as a hundred, while the header and the footer stay in place. With `rows_by_key` the view and the focus keep their place in a list that changes above them, such as a live log, and new entries at the top glide in. All rows of such a list have the same height (`Table::row_height`).
+- A `Table` shows lists that live on a server, with `remote_rows` and a `RemoteRows` store: it loads the rows near the view, tries again after a failure and keeps the view in place when the list changes. The app sends the requests with its own network code. The `build-ui` skill has examples for an `offset`/`limit` endpoint and for a server that reports changes.
+- A `TableHead` gives a column a button to sort by it, one that opens a filter, or both. The app orders and filters its rows. A filter cannot hold a `Select`.
+- The user can hide and move the columns of a `Table` that has a `TableView`: in the list of a `TableColumnsMenu` button, or by dragging a head with the mouse. An app can save the order and the hidden columns and set them again.
+- `Theme::icons` has four new slots for the sort and filter buttons of a `TableHead`: `sort_none`, `sort_ascending`, `sort_descending` and `filter`. Every icon library fills them. An app's own icon set built from `IconSlots::all(icon)` shows `icon` in these slots until it sets them.
 - The component gallery (the example, the browser gallery and `reference::gallery_ui`) has a sidebar from 768 points of width on: a click on a section's name scrolls the page to its card, until the user scrolls or moves the focus. The cards stand in the order of the sidebar, in one column where two have no room. The preset bar scrolls away with the page in a narrower window, and where it would fill more than half of the height.
 - An app that shows the gallery can add sections of its own below the components, under a heading of its own in the sidebar, with `reference::gallery_ui_with` and `GallerySection`.
 - The gallery example ends with the section "Remote table", a table over a million rows of a simulated slow server, which sorts and filters them; its columns can be hidden and moved. The Table's card, also in `reference::gallery_ui`, sorts by the amount, filters by the status and has a "Columns" menu to hide and move columns. `#remote-table` at the end of the browser gallery's address goes straight to it.
 
 ### Changed
 
-- Tables built with `egui_extras` now look like shadcn's Table: no stripes, a line under the header and between the rows, shadcn's hover and selected row colours and wider cell padding. `egui_extras` still draws the text of a selected row in the focus ring colour.
+- Tables built with `egui_extras` now look like shadcn's Table: no stripes, a line under the header and between the rows, shadcn's hover and selected row colours and wider cell padding. The hover colour shows only in a table with `TableBuilder::sense(Sense::click())`, and `egui_extras` still draws the text of a selected row in the focus ring colour.
 
 ### Fixed
 
@@ -24,6 +29,7 @@ are recorded here. The format is based on
 - The lines of a `layout::wrap_row` were too close together, at any gap, where cards or `layout::vstack`s start them: 12 points apart instead of 24, for example. They are now the full gap apart, also in egui's `horizontal_wrapped`, so such a layout can get a little higher.
 - In a ScrollArea, Tab to a control that already filled the visible part from edge to edge moved the view to the middle of that control, so its beginning could go out of sight. The view now stays where it is in a direction the control already fills.
 - A Popover near the left or right side of the window covered its own button where it had no room below. It now opens above the button there, as it did in the middle of the window. Where it fits neither below nor above, it takes the side with more room.
+- The memory of an app grew with every new widget it showed, for example while scrolling through a long list, and was never given back. What the crate keeps for a widget now goes about ten seconds after the widget is gone.
 
 ## 0.12.0 - 2026-12-25
 

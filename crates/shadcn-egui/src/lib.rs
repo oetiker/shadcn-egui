@@ -137,6 +137,8 @@ mod skill_docs {
     struct Presets;
     #[doc = include_str!("../../../plugin/skills/build-ui/references/remote-table.md")]
     struct RemoteTable;
+    #[doc = include_str!("../../../plugin/skills/build-ui/references/table.md")]
+    struct Table;
     #[doc = include_str!("../../../plugin/skills/build-ui/references/token-map.md")]
     struct TokenMap;
     #[doc = include_str!("../../../plugin/skills/port-component/SKILL.md")]

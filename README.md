@@ -53,7 +53,7 @@ reinstalled only when they change. An app that installs fonts of its own uses
 ## Components
 
 Button, Badge, Input, Label, Card, Tabs, Switch, Checkbox, Select, Slider,
-Separator, Tooltip, Popover, Dialog and Icon (`IconView`):
+Separator, Tooltip, Popover, Dialog, Table and Icon (`IconView`):
 
 ```rust
 use shadcn_egui::components::button::Button;

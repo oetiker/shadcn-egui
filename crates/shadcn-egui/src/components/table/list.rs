@@ -601,8 +601,8 @@ impl TableUi<'_> {
     /// in a row none begins. Under reduced motion
     /// (`style.animation_time == 0`) the new entries show at once.
     ///
-    /// `key` is called for the rows drawn and once more, or twice with the
-    /// focus in a row. After a change it is called up to 10'000 times in all,
+    /// `key` is called for the rows in view, one on each side of them, and once
+    /// more. A row that has the focus adds one call, or three out of view. After a change it is called up to 10'000 times in all,
     /// from the old place of the first row in view outwards. When none of the
     /// rows in view is found, the table stays at its index. Two entries should
     /// not have the same key: both show, but the focus in one of them can go

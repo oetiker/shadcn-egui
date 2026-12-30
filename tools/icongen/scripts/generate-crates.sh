@@ -15,7 +15,8 @@ want=" ${*:-lucide tabler phosphor remixicon hugeicons} "
 
 slots() {
   # One icon per IconSlots field (icongen's SLOT_NAMES), as upstream's
-  # IconPlaceholder names them for that library.
+  # IconPlaceholder names them for that library. Where upstream names none
+  # (some of the sort and filter icons), the library's icon of the same shape.
   case $1 in
     lucide) echo check=check,select_trigger=chevron-down,chevron_down_plain=chevron-down,chevron_up=chevron-up,chevron_left=chevron-left,chevron_right=chevron-right,more_horizontal=more-horizontal,close=x,loader=loader-circle,sort_none=arrow-up-down,sort_ascending=arrow-up,sort_descending=arrow-down,filter=list-filter ;;
     tabler) echo check=check,select_trigger=selector,chevron_down_plain=chevron-down,chevron_up=chevron-up,chevron_left=chevron-left,chevron_right=chevron-right,more_horizontal=dots,close=x,loader=loader,sort_none=arrows-sort,sort_ascending=arrow-up,sort_descending=arrow-down,filter=filter-2 ;;
