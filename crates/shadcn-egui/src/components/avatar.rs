@@ -684,7 +684,8 @@ fn composite_texture(ctx: &Context, job: Composite) -> TextureHandle {
 /// A row of overlapping avatars (`<Avatar.Group>`):
 /// `AvatarGroup::new().show(ui, |ui| ..)` with [`Avatar`]s and an
 /// [`AvatarGroupCount`] inside. The avatars overlap by the style's
-/// `-space-x-*` and each gets a ring in the page colour.
+/// `-space-x-*` and each gets a ring in the page colour. In a
+/// [`layout::wrap_row`] the group goes to the next line as a whole.
 ///
 /// The count takes its size from the largest and smallest avatars of the
 /// previous pass; where they change, the pass is discarded and redone. Two
@@ -749,9 +750,9 @@ impl AvatarGroup {
         };
         // `flex -space-x-*`: a crate row whose items overlap.
         let space = pick_len(&l, |r| &r.space_x, st);
-        let inner = ui.scope_builder(context::push(group.push(UiBuilder::new()), parts), |ui| {
-            layout::row(ui, space, add)
-        });
+        let builder = context::push(group.push(UiBuilder::new()), parts);
+        let width = id.with("shadcn_egui::avatar_group::width");
+        let inner = layout::whole_row(ui, width, builder, |ui| layout::row(ui, space, add));
         let _ = group.end(ui.ctx());
         inner
     }

@@ -568,14 +568,9 @@ impl TableRowUi<'_> {
         let view = self.ui.clip_rect();
         let rows = view.y_range();
         let in_view = rows.contains(slot.rect.top()) && rows.contains(slot.rect.bottom());
-        // Nor anything in a pass that it will discard: an app that asks for one
-        // in every frame would change each cell there and back.
-        let in_view = in_view && !ctx.will_discard();
-        let painted = in_view.then(|| Painted {
-            hash: egui::util::hash((
-                layout::content_hash(&ctx, layer, first),
-                senses(&ctx, layer, widgets),
-            )),
+        let hash = in_view.then(|| layout::content_hash(&ctx, layer, first));
+        let painted = hash.flatten().map(|hash| Painted {
+            hash: egui::util::hash((hash, senses(&ctx, layer, widgets))),
             cut: [
                 (view.left() - slot.rect.left()).max(0.0),
                 (slot.rect.right() - view.right()).max(0.0),

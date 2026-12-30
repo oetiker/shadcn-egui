@@ -493,8 +493,18 @@ pub fn wrap_row<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     } else {
         egui::Layout::left_to_right(egui::Align::Center)
     };
-    let size = egui::vec2(ui.available_size_before_wrap().x, band);
-    let wrap = WrapContext(ui.wrap_mode());
+    // Placed by the height of all its lines: placed by its first, a row of
+    // several in a centred row hangs below the middle.
+    let all = |heights: &[f32]| {
+        let gaps = heights.len().saturating_sub(1) as f32 * gap;
+        heights.iter().sum::<f32>() + gaps
+    };
+    let height = all(&heights);
+    let size = egui::vec2(ui.available_size_before_wrap().x, height);
+    let wrap = Wrap {
+        context: WrapContext(ui.wrap_mode()),
+        below: height - band,
+    };
     let row = layout.with_main_wrap(true);
     let (inner, lines, started) = overflow_row(ui, size, row, Some(wrap), |_, ui| {
         let key = wrap_lines_id(ui.unique_id());
@@ -529,7 +539,7 @@ pub fn wrap_row<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
                 .any(|(a, b)| (a - b).abs() > ROW_HEIGHT_EPSILON)
     });
     if changed && may_store(ui, stored.is_some()) {
-        kept::set(ui.ctx(), id, measured);
+        kept::set(ui.ctx(), id, measured.clone());
         // egui grows the line to each item as it comes, so a line that
         // started lower than it ends places its items as one that started
         // at its height only when the first item is the tallest.
@@ -540,7 +550,9 @@ pub fn wrap_row<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
                         && l.first < l.height - ROW_HEIGHT_EPSILON)
             })
         });
-        if misplaced {
+        let centred =
+            ui.layout().is_horizontal() && ui.layout().vertical_align() == egui::Align::Center;
+        if misplaced || (centred && !same_width(all(&measured), height)) {
             ui.ctx()
                 .request_discard("layout::wrap_row line height changed");
         }
@@ -553,6 +565,13 @@ pub fn wrap_row<R>(ui: &mut Ui, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// text back.
 #[derive(Clone, Copy)]
 struct WrapContext(egui::TextWrapMode);
+
+/// What [`overflow_row`] needs for a [`wrap_row`].
+struct Wrap {
+    context: WrapContext,
+    /// How much of the row's height is below its first line.
+    below: f32,
+}
 
 /// What a [`wrap_row`] knows about its lines in a pass: each line's height
 /// in the previous pass, the lines that started at it (line and height),
@@ -592,10 +611,40 @@ fn wrap_item(ui: &mut Ui, width: f32) {
 /// Where an item `width` wide does not fit the rest of the line of the
 /// wrapping `ui`, starts the next line for it (see [`start_line`]): the
 /// one line break of [`wrap_item`], [`as_flex_item`] and [`begin_block`].
-pub(crate) fn wrap_line(ui: &mut Ui, width: f32) {
+fn wrap_line(ui: &mut Ui, width: f32) {
     if !at_line_start(ui) && width > ui.available_size_before_wrap().x {
         start_line(ui);
     }
+}
+
+/// A `Ui` built with `builder` for one crate row that is an item of `ui` as a
+/// whole (an avatar group). In a [`wrap_row`] it goes to the next line where
+/// its width of the last pass, kept under `id`, does not fit. In a [`vstack`]
+/// it is part of the flex column, so the row is as wide as its content.
+pub(crate) fn whole_row<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    mut builder: egui::UiBuilder,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    if !ui.layout().is_horizontal() {
+        builder = context::push(builder, VstackContext);
+    }
+    if wrap_line_width(ui).is_none() {
+        return ui.scope_builder(builder, add);
+    }
+    let stored = kept::get::<f32>(ui.ctx(), id);
+    if let Some(w) = stored {
+        wrap_line(ui, w);
+    }
+    let inner = ui.scope_builder(builder, add);
+    let width = inner.response.rect.width();
+    if may_store(ui, stored.is_some()) && stored.is_none_or(|w| !same_width(w, width)) {
+        kept::set(ui.ctx(), id, width);
+        ui.ctx()
+            .request_discard("layout: a row's width changed in a wrap_row");
+    }
+    inner
 }
 
 /// The width of a whole line where `ui` is a [`wrap_row`]: the most a flex
@@ -722,7 +771,7 @@ fn overflow_row<R>(
     ui: &mut Ui,
     mut size: egui::Vec2,
     layout: egui::Layout,
-    wrap: Option<WrapContext>,
+    wrap: Option<Wrap>,
     add: impl FnOnce(&Ui, &mut Ui) -> R,
 ) -> R {
     if wrap.is_some() && !room_width(ui).is_finite() {
@@ -731,9 +780,11 @@ fn overflow_row<R>(
     ui.allocate_ui_with_layout(size, layout, |room| {
         let max = room.max_rect();
         let mut builder = row_builder(max, layout);
-        if let Some(wrap) = wrap {
-            let info = builder.ui_stack_info.clone();
-            builder = builder.ui_stack_info(context::inherited_info(info, wrap));
+        if let Some(Wrap { context, below }) = wrap {
+            // egui makes the first line as high as the `Ui`.
+            let line = max.with_max_y(max.bottom() - below);
+            let info = context::inherited_info(builder.ui_stack_info.clone(), context);
+            builder = builder.max_rect(line).ui_stack_info(info);
         }
         let mut row = room.new_child(builder);
         let inner = add(room, &mut row);
@@ -1010,8 +1061,10 @@ impl Intrinsic {
     /// the memo turns stale and this returns `true`, so the caller
     /// discards the pass and the next one measures again, as text may
     /// wrap at the old width.
-    fn fitted_pass(&mut self, w: f32, ppp: f32, size: egui::Vec2, hash: u64) -> bool {
-        let seen = ([w, ppp, size.x, size.y], hash);
+    ///
+    /// Without a `hash` only the size tells.
+    fn fitted_pass(&mut self, w: f32, ppp: f32, size: egui::Vec2, hash: Option<u64>) -> bool {
+        let seen = hash.map(|hash| ([w, ppp, size.x, size.y], hash));
         // Its text may report up to `TEXT_WIDTH_ROUNDING` narrower than
         // unwrapped, at the same height.
         let changed = self.unwrapped.is_some_and(|(old, p)| {
@@ -1021,8 +1074,9 @@ impl Intrinsic {
                 || (old.y - size.y).abs() > ROW_HEIGHT_EPSILON
         }) || self
             .seen
-            .is_some_and(|s| s.0[..2] == seen.0[..2] && s != seen);
-        self.seen = Some(seen);
+            .zip(seen)
+            .is_some_and(|(old, new)| old.0[..2] == new.0[..2] && old != new);
+        self.seen = seen.or(self.seen);
         self.stale |= changed;
         changed
     }
@@ -1045,9 +1099,14 @@ impl Intrinsic {
 ///
 /// The hash covers what one pass painted, so it is compared only between
 /// passes at the same planned width: a pass that paints nothing (egui's
-/// invisible sizing pass of an `Area`) hashes as empty content.
-pub(crate) fn content_hash(ctx: &egui::Context, layer: egui::LayerId, first: usize) -> u64 {
+/// invisible sizing pass of an `Area`) hashes as empty content. `None` in a
+/// pass that egui will discard: it paints nothing from the request on, so an
+/// app that asks for one in every frame would change the content there and back.
+pub(crate) fn content_hash(ctx: &egui::Context, layer: egui::LayerId, first: usize) -> Option<u64> {
     use std::hash::{Hash, Hasher};
+    if ctx.will_discard() {
+        return None;
+    }
     fn image(
         id: egui::TextureId,
         uv: impl Iterator<Item = egui::Pos2>,
@@ -1117,7 +1176,7 @@ pub(crate) fn content_hash(ctx: &egui::Context, layer: egui::LayerId, first: usi
     for id in images {
         textures.meta(id).map(|m| m.resolution).hash(&mut h);
     }
-    h.finish()
+    Some(h.finish())
 }
 
 fn flex_items_id(row: egui::Id) -> egui::Id {
@@ -1316,17 +1375,18 @@ fn flex_item<R>(
                 }
             }
             Some(w) => {
-                let seen = ([w, ppp, content.x, content.y], hash);
+                let seen = hash.map(|hash| ([w, ppp, content.x, content.y], hash));
                 if known
                     .seen
-                    .is_some_and(|s| s.0[..2] == seen.0[..2] && s != seen)
+                    .zip(seen)
+                    .is_some_and(|(old, new)| old.0[..2] == new.0[..2] && old != new)
                 {
                     // A shrunk stack wraps anyway: measured next frame, so
                     // this one keeps a valid layout.
                     known.stale = true;
                     ui.ctx().request_repaint();
                 }
-                known.seen = Some(seen);
+                known.seen = seen.or(known.seen);
             }
         }
     }

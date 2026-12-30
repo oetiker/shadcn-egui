@@ -1718,9 +1718,6 @@ fn avatar_gallery(ui: &mut egui::Ui, _: &mut GalleryState) {
             }
         });
         let _ = ui.add(Avatar::new("PP").badge(AvatarBadge::new().icon(icons)));
-        // Four avatars of 32 points that overlap by 8: a group does not go to
-        // the next line by itself.
-        layout::wrap_line(ui, 104.0);
         AvatarGroup::new().show(ui, |ui| {
             for name in ["CN", "LR", "ER"] {
                 let _ = ui.add(Avatar::new(name));
