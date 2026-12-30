@@ -42,9 +42,10 @@
 //!   the root's border in.
 //! - Key scrolling jumps where Chrome animates it.
 //! - A touch pan across the area scrolls the nearest area around it that has
-//!   something to scroll that way, the crate's or egui's. It stays in this
-//!   area where an egui area with nothing to scroll lies directly inside the
-//!   egui area that has: egui does not hand a pan on.
+//!   something to scroll that way, the crate's or egui's. If that one does not
+//!   move, the pan comes back to this area: at its end, and where an egui area
+//!   that scrolls the same way, with nothing to scroll, lies directly inside an
+//!   egui area, as egui does not hand a pan on.
 //! - bits-ui's other visibility types (`scroll`, `auto`, `always`) and
 //!   `scrollHideDelay` are not offered yet.
 
@@ -171,9 +172,6 @@ struct Memory {
     too_large: Vec2b,
     /// Whose the touch pan on this area is, once its direction is known.
     pan: Option<Pan>,
-    /// The fling left by a pan that went to the area around: the content's
-    /// speed in points per second.
-    passed_on: Vec2,
     /// Of a list: its stretch.
     list: ListMemory,
 }
@@ -182,8 +180,43 @@ struct Memory {
 #[derive(Clone, Copy, Debug)]
 enum Pan {
     Own,
-    /// The area around, along this axis.
-    Around(usize),
+    Around(Passed),
+}
+
+/// A pan that scrolls an area around this one, and the fling it leaves.
+#[derive(Clone, Copy, Debug)]
+struct Passed {
+    /// The area's content `Ui`.
+    area: Id,
+    /// The axis.
+    d: usize,
+    /// Whether it is the crate's. egui does not tell whether an area of its own
+    /// scrolls this way.
+    ours: bool,
+    /// Whether the pan has moved it.
+    sure: bool,
+    /// Where its content was in the last pass.
+    was: f32,
+    /// Whether it was to move by a pixel or more, and for how many passes it
+    /// has not. egui moves the content two passes later.
+    asked: bool,
+    still: u8,
+    /// The way not yet handed on.
+    owed: f32,
+    /// The finger's way since, which this area makes up if the pan comes back.
+    missed: Vec2,
+    /// The fling: the finger's speed in points per second.
+    vel: Vec2,
+}
+
+/// The way the content of the area `area` is to move along the axis `d`, noted
+/// in the pass `pass` for [`hand_pan`].
+#[derive(Clone, Copy)]
+struct Handed {
+    pass: u64,
+    area: Id,
+    d: usize,
+    by: f32,
 }
 
 /// What the content held, read at its end inside the egui area.
@@ -404,47 +437,63 @@ fn scrollers_around(ui: &Ui, d: usize) -> impl Iterator<Item = (&UiStack, bool)>
     })
 }
 
-/// The area around `ui` a pan along `d` goes to, as the id of its content: the
-/// nearest one whose content was larger than its view in the last pass.
-///
-/// None where [`hand_pan`] cannot reach that area: it is egui's, and so is the
-/// one inside it that has nothing to scroll and would take the pan.
-fn pan_target(ui: &Ui, d: usize) -> Option<Id> {
-    let mut reached = true;
+/// The content of `area`, if it was larger than the view along `d` in the last
+/// pass.
+fn overflowing(ui: &Ui, area: &UiStack, d: usize) -> Option<egui::WidgetRect> {
+    let content = |v: &egui::ViewportState| v.prev_pass.widgets.get(area.unique_id).copied();
+    // Whole pixels, as for the bars.
+    let larger = |rect: Rect| rect.size()[d].round() > area.max_rect.size()[d].round();
+    ui.ctx().viewport(content).filter(|w| larger(w.rect))
+}
+
+/// The area around `ui` that a pan along `d` in the direction of `way` goes to:
+/// the nearest one with something to scroll, unless it is at its end there. An
+/// egui area at its end may be one that does not scroll along `d` at all, so the
+/// ones around it are asked too. Tells whether it is the crate's.
+fn pan_target(ui: &Ui, d: usize, way: f32) -> Option<(&UiStack, bool)> {
     for (area, ours) in scrollers_around(ui, d) {
-        let id = area.unique_id;
-        let content = ui
-            .ctx()
-            .viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect));
-        // Whole pixels, as for the bars.
-        if content.is_some_and(|r| r.size()[d].round() > area.max_rect.size()[d].round()) {
-            return (ours || reached).then_some(id);
+        let Some(content) = overflowing(ui, area, d) else {
+            continue;
+        };
+        let (all, seen) = (content.rect, content.interact_rect);
+        let hidden = if way > 0.0 {
+            seen.min[d] - all.min[d]
+        } else {
+            all.max[d] - seen.max[d]
+        };
+        if hidden.round() > 0.0 {
+            return Some((area, ours));
         }
-        reached = ours;
+        if ours {
+            break;
+        }
     }
     None
 }
 
-/// Where the pan for the area with the content `area` waits, with its pass.
-fn pan_key(area: Id, d: usize) -> Id {
-    area.with(("shadcn_egui::scroll_area::passed_on", d))
+/// Where the pan of this pass waits for its area.
+fn pan_key(ctx: &egui::Context) -> Id {
+    Id::NULL.with(("shadcn_egui::scroll_area::handed", ctx.viewport_id()))
 }
 
-/// Gives the area directly around `ui` the pan that waits for it. egui's
-/// areas take every pan along their axes, also with nothing to scroll, so it
-/// is given only once no other area is left on its way.
+/// Gives the pan that waits to its area, once the areas between that would
+/// take it are done. That is directly inside the area, or, if it is egui's,
+/// outside of the crate's areas in it: no code of the crate runs later.
 fn hand_pan(ui: &Ui) {
-    let ctx = ui.ctx();
-    for d in 0..2 {
-        let Some((area, _)) = scrollers_around(ui, d).next() else {
-            continue;
-        };
-        let key = pan_key(area.unique_id, d);
-        let waits = ctx.data_mut(|data| data.remove_temp::<(u64, f32)>(key));
-        if let Some((_, by)) = waits.filter(|(pass, _)| *pass == ctx.cumulative_pass_nr()) {
+    let (ctx, key) = (ui.ctx(), pan_key(ui.ctx()));
+    let waits = ctx.data(|data| data.get_temp::<Handed>(key));
+    let Some(pan) = waits.filter(|pan| pan.pass == ctx.cumulative_pass_nr()) else {
+        return;
+    };
+    for (n, (area, ours)) in scrollers_around(ui, pan.d).enumerate() {
+        if area.unique_id == pan.area && (n == 0 || !ours) {
+            ctx.data_mut(|data| data.remove::<Handed>(key));
             let mut delta = Vec2::ZERO;
-            delta[d] = by;
+            delta[pan.d] = pan.by;
             ui.scroll_with_delta_animation(delta, ScrollAnimation::none());
+        }
+        if ours || area.unique_id == pan.area {
+            return;
         }
     }
 }
@@ -730,73 +779,106 @@ impl ScrollArea {
 
     /// A touch pan mostly along an axis this area has nothing to scroll on
     /// goes to the nearest area around it that has, as in the browser; egui
-    /// gives a drag to the innermost area only. Tells whether the pan of this
-    /// pass is such a one, and leaves the way of the other area's content, its
-    /// fling included, for [`hand_pan`].
-    fn pass_on(&self, ui: &Ui, drag: Id, mem: &mut Memory) -> bool {
+    /// gives a drag to the innermost area only. Leaves the way of the other
+    /// area's content, its fling included, for [`hand_pan`].
+    ///
+    /// Tells whether the pan of this pass is such a one. If the other area
+    /// turns out not to move, the pan is this area's again, and the finger's
+    /// way it missed is told too.
+    fn pass_on(&self, ui: &Ui, drag: Id, mem: &mut Memory) -> (bool, Vec2) {
         let ctx = ui.ctx();
         let dragged = ctx.is_being_dragged(drag);
-        let stopped = ctx.drag_stopped_id() == Some(drag);
-        let mut by = Vec2::ZERO;
-        if dragged && mem.pan.is_none() {
-            let slop = ctx.options(|o| o.input_options.max_click_dist);
-            let way = ctx.input(|i| {
-                let (from, to) = i.pointer.press_origin().zip(i.pointer.latest_pos())?;
-                Some((to - from, i.pointer.delta()))
-            });
-            if let Some((way, delta)) = way.filter(|(way, _)| way.length() > slop) {
-                let d = usize::from(way.y.abs() >= way.x.abs());
-                if !mem.too_large[d] && pan_target(ui, d).is_some() {
-                    mem.pan = Some(Pan::Around(d));
-                    // The content follows the finger from where it went down.
-                    by[d] = way[d] - delta[d];
-                } else {
-                    mem.pan = Some(Pan::Own);
-                }
-            }
-        }
-        let around = match mem.pan {
-            Some(Pan::Around(d)) if dragged || stopped => Some(d),
-            _ => None,
-        };
-        let (pressed, delta, velocity, dt) = ctx.input(|i| {
+        let held = dragged || ctx.drag_stopped_id() == Some(drag);
+        let (pressed, delta, velocity, dt, way) = ctx.input(|i| {
             let p = &i.pointer;
-            (p.any_pressed(), p.delta(), p.velocity(), i.stable_dt)
+            let way = p.press_origin().zip(p.latest_pos());
+            let way = way.map_or(Vec2::ZERO, |(from, to)| to - from);
+            let dt = i.stable_dt.min(PAN_MAX_DT);
+            (p.any_pressed(), p.delta(), p.velocity(), dt, way)
         });
-        if pressed {
-            mem.passed_on = Vec2::ZERO;
-        }
-        match around {
-            Some(d) if dragged => by[d] += delta[d],
-            Some(d) => mem.passed_on[d] = velocity[d],
-            None => {}
-        }
-        if !dragged {
+        // A new touch ends the last pan and its fling.
+        if (pressed && (!dragged || ctx.drag_started_id() == Some(drag)))
+            || (!held && matches!(mem.pan, Some(Pan::Own)))
+        {
             mem.pan = None;
-            let kinetic = ui.spacing().scroll.kinetic;
-            for d in 0..2 {
-                if coast(
-                    &mut mem.passed_on[d],
-                    &mut by[d],
-                    dt.min(PAN_MAX_DT),
-                    kinetic,
-                ) {
-                    ctx.request_repaint();
-                }
-            }
         }
-        for d in 0..2 {
-            if by[d] == 0.0 {
-                continue;
-            }
-            if let Some(area) = pan_target(ui, d) {
-                let waits = (ctx.cumulative_pass_nr(), by[d]);
-                ctx.data_mut(|data| data.insert_temp(pan_key(area, d), waits));
-            } else {
-                mem.passed_on[d] = 0.0;
-            }
+        if pressed && ui.is_enabled() {
+            mem.pan_vel = Vec2::ZERO;
         }
-        around.is_some()
+        let slop = ctx.options(|o| o.input_options.max_click_dist);
+        if dragged && mem.pan.is_none() && way.length() > slop {
+            let d = usize::from(way.y.abs() >= way.x.abs());
+            let area = (!mem.too_large[d]).then(|| pan_target(ui, d, way[d]));
+            mem.pan = Some(area.flatten().map_or(Pan::Own, |(area, ours)| {
+                Pan::Around(Passed {
+                    area: area.unique_id,
+                    d,
+                    ours,
+                    sure: false,
+                    was: area.max_rect.min[d],
+                    asked: false,
+                    still: 0,
+                    // The content follows the finger from where it went down.
+                    owed: way[d] - delta[d],
+                    missed: Vec2::ZERO,
+                    vel: Vec2::ZERO,
+                })
+            }));
+        }
+        let Some(Pan::Around(mut p)) = mem.pan else {
+            return (false, Vec2::ZERO);
+        };
+        let d = p.d;
+        let own = dragged.then_some(Pan::Own);
+        let same = ui.stack().iter().find(|s| s.unique_id == p.area);
+        let same = same.filter(|s| overflowing(ui, s, d).is_some());
+        let toward = if held { way[d] } else { p.vel[d] };
+        let area = same.map(|s| (s, p.ours));
+        let Some((area, ours)) = area.or_else(|| pan_target(ui, d, toward)) else {
+            mem.pan = own;
+            return (false, if held { p.missed } else { Vec2::ZERO });
+        };
+        let (pixel, at) = (ctx.pixels_per_point().recip(), area.max_rect.min[d]);
+        if area.unique_id != p.area {
+            (p.area, p.ours, p.was) = (area.unique_id, ours, at);
+            (p.sure, p.asked) = (false, false);
+        }
+        let moved = (at - p.was).abs() > pixel / 2.0;
+        p.was = at;
+        p.sure |= moved;
+        p.still = p.still.saturating_add(1) * u8::from(p.asked && !moved);
+        if p.still > 1 && !(p.sure && held) {
+            // One that did move is at its end: only its fling ends.
+            if p.sure {
+                (p.vel, p.missed) = (Vec2::ZERO, Vec2::ZERO);
+            }
+            mem.pan = own;
+            mem.pan_vel = -(self.direction.to_vec2() * p.vel);
+            return (false, p.missed);
+        }
+        if dragged {
+            p.owed += delta[d];
+            p.missed += delta;
+        } else if held {
+            p.vel = velocity;
+        }
+        let mut by = std::mem::take(&mut p.owed);
+        let kinetic = ui.spacing().scroll.kinetic;
+        let coasts = coast(&mut p.vel[d], &mut by, dt, kinetic);
+        if !p.sure && !p.ours {
+            // A pixel asks: if the area does not scroll this way, egui gives
+            // it to one that comes later in the pass.
+            let ask = if p.asked { 0.0 } else { pixel.copysign(by) };
+            (p.owed, by) = (by - ask, ask);
+        }
+        p.asked = !p.sure || by.abs() >= pixel;
+        let (pass, area, key) = (ctx.cumulative_pass_nr(), p.area, pan_key(ctx));
+        ctx.data_mut(|data| data.insert_temp(key, Handed { pass, area, d, by }));
+        if coasts || !p.sure {
+            ctx.request_repaint();
+        }
+        mem.pan = (dragged || coasts || !p.sure).then_some(Pan::Around(p));
+        (held, Vec2::ZERO)
     }
 
     fn run<R>(
@@ -836,7 +918,25 @@ impl ScrollArea {
         let mut panned = false;
         // The widget that takes the pan: egui's, or this area's own.
         let drag = id.with(if ui.is_enabled() { "area" } else { PAN });
-        let passes_on = self.pass_on(ui, drag, &mut mem);
+        let (passes_on, missed) = self.pass_on(ui, drag, &mut mem);
+        for d in 0..2 {
+            let before = start[d];
+            if mem.too_large[d] {
+                start[d] -= missed[d];
+            }
+            // The fling that came back; egui takes none for its area.
+            if ui.is_enabled() {
+                let dt = ctx.input(|i| i.stable_dt).min(PAN_MAX_DT);
+                let kinetic = ui.spacing().scroll.kinetic;
+                if coast(&mut mem.pan_vel[d], &mut start[d], dt, kinetic) {
+                    ctx.request_repaint();
+                }
+            }
+            if start[d] != before {
+                panned = true;
+                mem.list.user_moved |= d == 1;
+            }
+        }
         if let Some(rect) = mem.pan_rect.filter(|_| passes_on) {
             // It takes nothing in this pass, but a finger that goes down in the
             // next one has to find it.
@@ -849,7 +949,7 @@ impl ScrollArea {
         }
         if !ui.is_enabled() && state.is_some() && !passes_on {
             let before = start.y;
-            panned = self.touch_pan(
+            panned |= self.touch_pan(
                 ui,
                 id,
                 touch,
