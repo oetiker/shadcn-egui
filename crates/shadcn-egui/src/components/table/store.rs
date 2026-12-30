@@ -438,7 +438,9 @@ impl<T, K: Clone + Eq + Hash> RemoteRows<T, K> {
         self.go(Goal::Index(0));
     }
 
-    /// Goes to the last row, once the count is known.
+    /// Goes to the last row, once the count is known: the last one that the
+    /// store knows of at this call. Rows that the server adds after that come
+    /// below it, also where their news is on the way.
     pub fn scroll_to_last(&mut self) {
         self.go(Goal::Last);
     }

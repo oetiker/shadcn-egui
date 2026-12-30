@@ -75,10 +75,9 @@ impl Invoices {
             }
         }
 
-        // The table does not say why rows are missing.
-        if let Some(why) = self.rows.error() {
-            ui.label(why);
-        }
+        // The table does not say why rows are missing. The line stays while
+        // there is no error, so that the table does not move.
+        ui.label(self.rows.error().unwrap_or_default());
         Table::new().columns([Column::auto(), Column::remainder()]).show(ui, |t| {
             t.header(|r| {
                 r.head("Invoice");

@@ -212,9 +212,10 @@ impl<'a> Table<'a> {
         self
     }
 
-    /// The most height a table with [`TableUi::rows`] takes, its header,
-    /// footer and caption included; without this call, what its `Ui` has
-    /// left. The rows get what the other parts leave, and a table whose rows
+    /// The most height a table with [`TableUi::rows`],
+    /// [`TableUi::rows_by_key`] or [`TableUi::remote_rows`] takes, its
+    /// header, footer and caption included; without this call, what its `Ui`
+    /// has left. The rows get what the other parts leave, and a table whose rows
     /// fit is lower.
     ///
     /// Give a table in a vertical scroll area its height: egui gives the
@@ -229,8 +230,9 @@ impl<'a> Table<'a> {
         self
     }
 
-    /// The height of every row of [`TableUi::rows`], its padding and its
-    /// line included, rounded up to whole device pixels; without this call,
+    /// The height of every row of [`TableUi::rows`],
+    /// [`TableUi::rows_by_key`] and [`TableUi::remote_rows`], its padding and
+    /// its line included, rounded up to whole device pixels; without this call,
     /// that of a row with a line of text. Rows with widgets need it: in a
     /// style with small text even a badge is higher than a line, and content
     /// that is higher than the row is clipped, and fails a
@@ -242,8 +244,8 @@ impl<'a> Table<'a> {
         self
     }
 
-    /// Scrolls [`TableUi::rows`] to the row `index`, at once: to the top
-    /// (`Align::Min`), the centre or the bottom of the view, or with `None`
+    /// Scrolls [`TableUi::rows`] or [`TableUi::rows_by_key`] to the row
+    /// `index`, at once: to the top (`Align::Min`), the centre or the bottom of the view, or with `None`
     /// only as far as it takes to show the whole row. An index past the end
     /// means the last row. A table with [`TableUi::remote_rows`] fails a
     /// `debug_assert!`: there [`RemoteRows::scroll_to_row`] does this.
