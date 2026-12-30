@@ -432,9 +432,9 @@ fn focus_survives_scrolling_away() {
         assert_eq!(seen.rows[0].0, 4, "drawn first");
         assert!(seen.row(4).bottom() <= seen.header.bottom());
         assert_eq!(seen.rows[2].0, to, "the view stays");
-        // Tab goes to the next row that is drawn.
+        // Tab goes to the first row in view, not to the one laid out above.
         app.buttons(common::key(Key::Tab));
-        assert_eq!(app.buttons(vec![]).focused, Some(to - 1));
+        assert_eq!(app.buttons(vec![]).focused, Some(to));
         app.buttons(vec![]);
         assert!(!app.buttons(vec![]).indices().contains(&4), "not kept");
     }
@@ -652,6 +652,115 @@ fn tab_into_a_scrolled_body_keeps_the_view() {
         let seen = app.buttons(vec![]);
         assert_eq!(seen.focused, Some(whole - 1), "{name}");
         assert!(seen.row(whole - 1).top() >= seen.header.bottom() - 0.1);
+    }
+}
+
+/// Tab and Shift+Tab from a row that was scrolled out of view go to the nearest
+/// row that is wholly in view, and the view stays.
+#[test]
+fn tab_from_a_row_that_is_scrolled_away() {
+    let up = |points: f32| wheel(MID, vec2(0.0, points));
+    // By one row, which is still laid out beside the view; by a part of one
+    // more; by pages; and out of the stretch.
+    let ways = [
+        ("a row down", up(-205.0), true),
+        ("a part of a row down", up(-225.0), true),
+        ("PageDown", common::key(Key::PageDown), true),
+        ("End", common::key(Key::End), true),
+        ("a part of a row up", up(300.0), false),
+        ("PageUp", common::key(Key::PageUp), false),
+        ("Home", common::key(Key::Home), false),
+    ];
+    for (name, events, down) in ways {
+        for shift in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut app = App::high(M);
+            app.buttons(vec![]);
+            app.go = Some((5000, Some(Align::Min)));
+            app.buttons(vec![]);
+            let row = if down { 5004 } else { 5006 };
+            app.focus = Some(row);
+            for _ in 0..30 {
+                app.buttons(vec![]);
+            }
+            app.buttons(events.clone());
+            for _ in 0..60 {
+                app.buttons(vec![]);
+            }
+            let before = app.buttons(vec![]);
+            assert_eq!(before.focused, Some(row), "{name}");
+            let view = before.header.bottom() - 0.1..=before.footer.top() + 0.1;
+            let whole =
+                |r: &&(usize, Rect)| view.contains(&r.1.top()) && view.contains(&r.1.bottom());
+            assert!(
+                !before.rows.iter().filter(whole).any(|r| r.0 == row),
+                "{name}"
+            );
+            let mut rows = before.rows.iter().filter(whole);
+            let nearest = if down { rows.next() } else { rows.next_back() };
+            app.buttons(common::key_with(shift, Key::Tab));
+            for _ in 0..40 {
+                app.buttons(vec![]);
+            }
+            let seen = app.buttons(vec![]);
+            assert_eq!(seen.focused, nearest.map(|r| r.0), "{name} {shift:?}");
+            assert_eq!(seen.first(), before.first(), "{name} {shift:?}");
+        }
+    }
+}
+
+/// Tab in every frame: the focus is ahead of the view, which scrolls after it,
+/// and goes on row by row.
+#[test]
+fn fast_tabs_do_not_turn_back() {
+    let mut app = App::high(M);
+    app.buttons(vec![]);
+    app.go = Some((500, Some(Align::Min)));
+    app.focus = Some(505);
+    app.buttons(vec![]);
+    app.buttons(vec![]);
+    let mut at = 505;
+    for (shift, steps, by) in [(Modifiers::NONE, 40, 1), (Modifiers::SHIFT, 60, -1)] {
+        for _ in 0..steps {
+            app.buttons(common::key_with(shift, Key::Tab));
+            app.buttons(vec![]);
+            at += by;
+            assert_eq!(app.buttons(vec![]).focused, Some(at as usize), "{shift:?}");
+        }
+    }
+}
+
+/// What is laid out beside the view has its place for assistive technology at
+/// the view's edge, not over the header or outside the table.
+#[test]
+fn rows_out_of_view_have_no_place_outside_it() {
+    for to in [6, 300, M / 2] {
+        let mut app = App::high(M);
+        app.buttons(vec![]);
+        app.focus = Some(4);
+        app.buttons(vec![]);
+        app.buttons(vec![]);
+        app.go = Some((to, Some(Align::Min)));
+        app.buttons(vec![]);
+        let seen = app.buttons(vec![]);
+        assert_eq!(seen.focused, Some(4));
+        let update = &app.out.as_ref().expect("a frame").platform_output;
+        let nodes = &update.accesskit_update.as_ref().expect("nodes").nodes;
+        let view = f64::from(seen.header.bottom()) - 0.1..=f64::from(seen.footer.top()) + 0.1;
+        let mut checked = 0;
+        for (_, node) in nodes {
+            let row = node.role() == egui::accesskit::Role::Row && node.row_index() > Some(0);
+            let button = node.role() == egui::accesskit::Role::Button;
+            let Some(b) = node.bounds().filter(|_| row || button) else {
+                continue;
+            };
+            // The footer, and a row that is cut off by the lower edge.
+            if b.y0 >= f64::from(seen.footer.top()) - 40.0 && b.y1 > b.y0 {
+                continue;
+            }
+            assert!(view.contains(&b.y0) && view.contains(&b.y1), "{to}: {b:?}");
+            checked += 1;
+        }
+        assert!(checked > 20, "{checked}");
     }
 }
 
@@ -1873,7 +1982,15 @@ fn focus_stays_with_its_entry() {
         // In view, beside it in the stretch, and far away.
         log.app.go = Some((row, Some(Align::Min)));
         log.frame(vec![]);
-        assert_eq!(log.frame(vec![]).focused, Some(4));
+        let seen = log.frame(vec![]);
+        assert_eq!(seen.focused, Some(4));
+        // The rows and one more; the focus adds one, or three out of view.
+        let kept = usize::from(row > 0);
+        assert_eq!(
+            log.calls,
+            seen.rows.len() - kept + 1 + 1 + 2 * kept,
+            "{row}"
+        );
         log.discard = discard;
         for (at, count) in [(0, 1), (2, 40), (0, 700)] {
             log.insert(at, count);

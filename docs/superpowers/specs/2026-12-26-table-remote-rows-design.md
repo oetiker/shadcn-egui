@@ -205,7 +205,10 @@ t.rows_by_key(self.log.len(), |i| self.log[i].id, |row, i| {
   columns do not shift back and forth. A change of the columns, a store reset
   or a new theme measures again.
 - The row that holds the focus stays laid out when it is scrolled away, so the
-  focus is not lost. It is one row beside the drawn ones.
+  focus is not lost. It is one row beside the drawn ones. Tab and Shift+Tab from
+  it go to the nearest row that is wholly in view, so the view stays; Tab to a
+  further widget in that row goes there, and the view follows.
+  Accessibility nodes of rows outside the view have their bounds at its edge.
 - `Table::scroll_to_row(index, Option<Align>)`, as `egui_extras`, for `rows` and `rows_by_key`;
   with `remote_rows` the store owns the position (`debug_assert!`).
 

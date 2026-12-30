@@ -8,7 +8,7 @@ use crate::components::shared::RecipeBox;
 use crate::style::State;
 use crate::theme::theme_generation;
 use egui::emath::GuiRounding as _;
-use egui::{Align, FocusDirection, Id, IdMap, Layout, Rect, Sense, Ui, UiBuilder, Vec2};
+use egui::{Align, FocusDirection, Id, IdMap, Layout, Rangef, Rect, Sense, Ui, UiBuilder, Vec2};
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -115,6 +115,9 @@ pub(super) struct BodyMemory {
     place: Option<(u64, f32, f32)>,
     /// The key and the index of the row that has the focus.
     pub(super) focus_row: Option<(Id, u64)>,
+    /// Its key, once it was in view with the focus. Until then the view is on
+    /// its way to it.
+    viewed: Option<Id>,
     /// The widget that has the focus, in a row outside the stretch.
     far_focus: Option<Id>,
     /// The focus moved in such a row: scroll to it.
@@ -417,33 +420,57 @@ pub(crate) fn show_body(
                 let top = Vec2::new(0.0, (at * f64::from(height)) as f32);
                 Rect::from_min_size(origin + top, size).round_ui()
             };
-            // Tab from the body's own stop goes to the first row that is wholly
-            // in view: a row above it would move the view back. The `probe`
-            // takes the focus from the rows before and hands it on there.
             let clip = ui.clip_rect().y_range();
+            let outside = |rect: Rect| rect.bottom() <= clip.min || rect.top() >= clip.max;
             let whole = |&index: &u64| {
                 let row = slot(row_at(index)).y_range();
                 clip.contains(row.min) && clip.contains(row.max)
             };
+            // Tab from the body's own stop goes to the first row that is wholly
+            // in view: a row above it would move the view back. Tab and
+            // Shift+Tab from a row that was scrolled away go to the nearest such
+            // row. The first of the two `probes` stands for the rows above
+            // `entry`, the last for those below `exit`: it takes the focus there
+            // and hands it on at that row.
             let entry = drawn.clone().find(whole).unwrap_or(first);
-            let probe = table.id.with("tab from the stop");
-            let mut waits = false;
+            let exit = drawn.clone().rfind(whole).unwrap_or(first);
+            let probes = ["first", "last"].map(|name| table.id.with(("tab to a row", name)));
+            let viewed = table.prev.body.viewed;
+            // A row at `count` is gone from the list: Tab goes on from it.
+            let away = (body.focus_row)
+                .filter(|&(id, index)| {
+                    viewed == Some(id) && index < count && outside(slot(row_at(index)))
+                })
+                .map(|(_, index)| index);
+            // egui's Shift+Tab goes to the last one that was interested, so to
+            // the probe from the row after it.
+            let offer = |probe: Id, index: u64| {
+                ctx.memory_mut(|m| {
+                    if away == Some(index) || m.focused().is_none() {
+                        m.interested_in_focus(probe, layer);
+                    }
+                });
+            };
             // Each row, and how many widgets there were behind it.
             let mut ends = Vec::new();
             // How many rows a key has had: a second one gets ids of its own.
             let mut same = IdMap::<u32>::default();
             let start = widgets();
             for index in rows {
-                // Tab from a row kept above goes to the next one drawn.
-                if index == drawn.start && index < entry && above.is_none() {
-                    waits = ctx.memory_mut(|m| {
-                        if m.focused().is_none() {
-                            m.interested_in_focus(probe, layer);
-                        }
-                        m.has_focus(probe)
-                    });
+                // Tab from a row above that the view is still on its way to goes
+                // to the next one drawn.
+                let from_stop = index == drawn.start && above.is_none();
+                if index < entry && (from_stop || away.is_some_and(|away| away <= index)) {
+                    offer(probes[0], index);
                 }
-                if index == entry && waits {
+                if index > exit && away == Some(index) {
+                    offer(probes[1], index);
+                }
+                for (probe, _) in probes
+                    .into_iter()
+                    .zip([entry, exit])
+                    .filter(|p| p.1 == index)
+                {
                     ctx.memory_mut(|m| {
                         if m.has_focus(probe) {
                             m.move_focus(FocusDirection::Next);
@@ -451,6 +478,7 @@ pub(crate) fn show_body(
                         }
                     });
                 }
+                let before = widgets();
                 let at = match far {
                     // Out of the `Ui`'s reach: next to the drawn rows.
                     Some(far) if far == index && index < drawn.start => row_at(drawn.start) - 1.0, // behaviour-ok: one row above
@@ -462,6 +490,17 @@ pub(crate) fn show_body(
                 let copies = same.entry(id).or_default();
                 let row_id = if *copies == 0 { id } else { id.with(*copies) };
                 *copies += 1;
+                if away == Some(index) {
+                    // Shift+Tab from a widget in a row that is a Tab stop itself
+                    // comes to the row, and goes on.
+                    ctx.memory_mut(|m| {
+                        let came = m.focused_via() == Some(FocusDirection::Previous)
+                            && !m.had_focus_last_frame(row_id);
+                        if m.has_focus(row_id) && came {
+                            m.request_focus(probes[usize::from(index > exit)]);
+                        }
+                    });
+                }
                 let row = TableRow {
                     ui,
                     table,
@@ -479,6 +518,21 @@ pub(crate) fn show_body(
                 };
                 draw(row, index);
                 ends.push((id, index, widgets()));
+                if outside(rect) {
+                    let cells = (0..table.columns.len()).map(|column| row_id.with(column));
+                    clamp_nodes(&ctx, layer, before, cells, clip);
+                }
+                if index > exit && away == Some(index) {
+                    ctx.memory_mut(|m| {
+                        if m.focused().is_none() {
+                            m.interested_in_focus(probes[1], layer);
+                        }
+                    });
+                }
+            }
+            if ctx.memory(|m| m.has_focus(probes[1])) {
+                // The next pass hands it on.
+                ctx.request_repaint();
             }
             let focused = ctx.memory(|m| m.focused()).and_then(|id| {
                 let place = ctx.viewport(|v| {
@@ -489,6 +543,9 @@ pub(crate) fn show_body(
                 (place >= start).then_some((id, row.0, row.1))
             });
             table.next.body.focus_row = focused.map(|(_, key, index)| (key, index));
+            table.next.body.viewed = focused
+                .filter(|&(_, key, index)| viewed == Some(key) || !outside(slot(row_at(index))))
+                .map(|(_, key, _)| key);
             if let Some((id, ..)) = focused.filter(|f| far == Some(f.2)) {
                 // The area scrolls to a widget that takes the focus, but
                 // this one's row is not where it is drawn.
@@ -524,6 +581,37 @@ pub(crate) fn show_body(
     ui.advance_cursor_after_rect(Rect::from_min_size(min, size));
     table.window.bottom = ui.cursor().top();
     out.inner.0
+}
+
+/// Puts the accessibility nodes of a row outside the view at the edge of
+/// `view`: those of the widgets of `layer` from the `first` on and of the
+/// `cells`. The row has the focus or is about to come into view, but where it is
+/// laid out there is something else.
+fn clamp_nodes(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    first: usize,
+    cells: impl Iterator<Item = Id>,
+    view: Rangef,
+) {
+    let widgets: Vec<Id> = ctx.viewport(|v| {
+        let widgets = v.this_pass.widgets.get_layer(layer);
+        widgets.skip(first).map(|widget| widget.id).collect()
+    });
+    for id in widgets.into_iter().chain(cells) {
+        if !ctx.has_accesskit_node(id) {
+            continue;
+        }
+        ctx.accesskit_node_builder(id, |node| {
+            if let Some(mut bounds) = node.bounds() {
+                // A view of no height can end above its top.
+                let [min, max] = [view.min, view.max.max(view.min)].map(f64::from);
+                bounds.y0 = bounds.y0.clamp(min, max);
+                bounds.y1 = bounds.y1.clamp(min, max);
+                node.set_bounds(bounds);
+            }
+        });
+    }
 }
 
 impl TableUi<'_> {
@@ -585,7 +673,9 @@ impl TableUi<'_> {
     /// Down, Home and End; from there, Tab goes to the first row in view.
     /// Page Up, Page Down, Home and End also scroll the rows while one of
     /// them, or a widget in it that does not use these keys itself, has the
-    /// focus. The row that has the focus keeps it when it is scrolled away.
+    /// focus. The row that has the focus keeps it when it is scrolled away. Tab
+    /// and Shift+Tab then go to the nearest row that is wholly in view, and the
+    /// view stays.
     pub fn rows<R>(&mut self, count: usize, mut add: impl FnMut(TableRow<'_>, usize) -> R) {
         let id = self.table.id.with("row");
         let key = |index: u64| id.with(index);

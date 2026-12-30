@@ -1280,6 +1280,61 @@ fn remote_rows_rest_beside_a_pass_discarded_in_each_frame() {
     }
 }
 
+/// Tab and Shift+Tab from a row that was scrolled away go to the nearest row
+/// that is wholly in view, which stays, also in moved columns.
+#[test]
+fn tab_from_a_remote_row_that_is_scrolled_away() {
+    let wheel = |by: f32| {
+        vec![
+            Event::PointerMoved(MID),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, by),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    let ways = [
+        (press(Press::PageDown), true),
+        (wheel(-300.0), true),
+        (press(Press::PageUp), false),
+        (wheel(300.0), false),
+    ];
+    for view in [None, Some(moved(["c", "b", "a"]))] {
+        for (events, down) in &ways {
+            for back in [false, true] {
+                let mut app = App::at(5000, 300);
+                app.view = view.clone();
+                app.focus = Some(304);
+                app.frame(vec![]);
+                app.rest();
+                app.frame(events.clone());
+                for _ in 0..60 {
+                    app.frame(vec![]);
+                }
+                let before = app.rest();
+                assert_eq!(before.focused, Some(304));
+                let whole = |row: &&(u64, Key, Rect)| {
+                    row.2.top() >= HEADER - 0.1 && row.2.bottom() <= HEADER + VIEW + 0.1
+                };
+                let mut rows = before.rows.iter().filter(whole);
+                let nearest = if *down { rows.next() } else { rows.next_back() };
+                let nearest = *nearest.expect("a row");
+                tab(&mut app, back);
+                let seen = app.rest();
+                let what = format!("{events:?} {back} {}", view.is_some());
+                let at = seen.rows.iter().find(|row| row.1 == nearest.1);
+                assert_eq!(at.map(|row| row.2), Some(nearest.2), "{what}");
+                let id = app.ctx.memory(|m| m.focused()).expect("a focus");
+                let rect = app.ctx.read_response(id).expect("a widget").rect;
+                assert!(nearest.2.contains(rect.center()), "{what}: {rect:?}");
+            }
+        }
+    }
+}
+
 /// A row that is gone from the list is drawn after the last one while it has
 /// the focus. Tab goes on from it, and it goes.
 #[test]
