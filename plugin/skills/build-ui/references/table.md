@@ -37,6 +37,7 @@ a table in a vertical scroll area needs.
 ## Sort, filter and columns
 
 ```rust
+use shadcn_egui::components::field::Field;
 use shadcn_egui::components::input::Input;
 use shadcn_egui::components::table::{
     Column, SortState, Table, TableColumnsMenu, TableHead, TableView,
@@ -69,8 +70,12 @@ impl Invoices {
         Table::new().columns(columns).view(&mut self.view).show(ui, |t| {
             t.header(|r| {
                 let active = !self.number.is_empty();
-                TableHead::new("Invoice")
-                    .show_filter(r, active, |ui| ui.add(Input::new(&mut self.number)));
+                TableHead::new("Invoice").show_filter(r, active, |ui| {
+                    // The label is also the input's accessible name.
+                    Field::new()
+                        .label("Number contains")
+                        .show(ui, |ui| ui.add(Input::new(&mut self.number)));
+                });
                 if TableHead::new("Amount").sort(self.sort).show(r).sort_clicked() {
                     self.sort = match self.sort {
                         SortState::Unsorted => SortState::Ascending,
@@ -135,10 +140,11 @@ fn log(ui: &mut egui::Ui, log: &VecDeque<Entry>) {
 ## Limits
 
 - **Equal row heights.** With `rows`, `rows_by_key` and `remote_rows` every row has
-  the height of a line of text, or `Table::row_height`. A `Button`
-  of any size is higher than that, and so is a `Badge` in lyra and mira: set the
-  height there. What is
-  higher is cut off, and fails an assertion in a debug build.
+  the height of a line of text, or `Table::row_height`. A control
+  higher than that needs `Table::row_height`: it is cut off without it, and fails
+  an assertion in a debug build. That is a `Button`, `Input`, `Select` or `Avatar`
+  in every style, a `Badge` in lyra and mira, a `Kbd` in lyra, mira and luma, and a
+  `Switch` in lyra. A `Checkbox`, `Slider`, `Progress`, `Spinner` or icon fits.
 - **No column resizing** by the user.
 - **No `Select` in a filter**, nor another widget with a popup: opening it closes the
   filter. Use checkboxes, inputs and sliders.

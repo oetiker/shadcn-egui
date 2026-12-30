@@ -312,8 +312,8 @@ store reads rows again every 250 ms at most.
 - The table takes the height that its `Ui` has left. In a vertical scroll area
   that is what the view leaves below the content above the table, and one row
   at least: give the table its height there, with `Table::height`.
-- The limits of `table.md` hold too, with rows of equal height among them: rows
-  with a `Button`, and in some styles with a `Badge`, need `Table::row_height`.
+- The limits of `table.md` hold too. All rows have one height: a control higher
+  than the row's text, such as a `Button`, needs `Table::row_height`.
 - Tab leaves the table at a row that is not loaded yet.
 - Without `anchor_by_key` the view keeps its row while about 100 rows at most come
   or go above it between two answers, and fewer when the server sends fewer

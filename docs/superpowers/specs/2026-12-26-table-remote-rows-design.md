@@ -495,7 +495,7 @@ cell margin from the style's cell padding. The code that keeps hairlines sharp
 per window scale (`set_hairline`) covers these lines too. A test renders one `TableBuilder` table.
 Limit, for the docs: `egui_extras` paints the text of a selected row in the
 selection's stroke colour, which the theme shares with other widgets, and it
-shows the hover fill only in a table with `TableBuilder::sense`.
+shows the hover fill only in a table with an interactive `TableBuilder::sense`, such as `Sense::click()`.
 
 ## 6. Work
 

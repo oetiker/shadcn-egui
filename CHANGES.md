@@ -29,7 +29,7 @@ are recorded here. The format is based on
 - The lines of a `layout::wrap_row` were too close together, at any gap, where cards or `layout::vstack`s start them: 12 points apart instead of 24, for example. They are now the full gap apart, also in egui's `horizontal_wrapped`, so such a layout can get a little higher.
 - In a ScrollArea, Tab to a control that already filled the visible part from edge to edge moved the view to the middle of that control, so its beginning could go out of sight. The view now stays where it is in a direction the control already fills.
 - A Popover near the left or right side of the window covered its own button where it had no room below. It now opens above the button there, as it did in the middle of the window. Where it fits neither below nor above, it takes the side with more room.
-- The memory of an app grew with every new widget it showed, for example while scrolling through a long list, and was never given back. What the crate keeps for a widget now goes about ten seconds after the widget is gone.
+- An app that showed new rows for hours, such as a log, kept growing in memory: by about 2 kB for each new Button, Badge, Checkbox, Switch, Slider, Select, Progress, Kbd or Item, about 4 kB for Tabs, and less for an Alert, Avatar, Card or Separator. These now leave almost nothing behind once they are gone. An Input, Textarea or Field with one still leaves the small state that egui keeps for every text field.
 
 ## 0.12.0 - 2026-12-25
 

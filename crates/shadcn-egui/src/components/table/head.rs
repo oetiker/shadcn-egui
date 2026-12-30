@@ -45,6 +45,7 @@ pub enum SortState {
 ///
 /// ```
 /// # egui::__run_test_ui(|ui| {
+/// use shadcn_egui::components::field::Field;
 /// use shadcn_egui::components::input::Input;
 /// use shadcn_egui::components::table::{Column, SortState, Table, TableHead};
 ///
@@ -54,8 +55,12 @@ pub enum SortState {
 ///     .columns([Column::auto(), Column::auto().align(egui::Align::Max)])
 ///     .show(ui, |t| {
 ///         t.header(|r| {
-///             TableHead::new("Method")
-///                 .show_filter(r, !method.is_empty(), |ui| ui.add(Input::new(&mut method)));
+///             TableHead::new("Method").show_filter(r, !method.is_empty(), |ui| {
+///                 // The label is also the input's accessible name.
+///                 Field::new()
+///                     .label("Method contains")
+///                     .show(ui, |ui| ui.add(Input::new(&mut method)));
+///             });
 ///             if TableHead::new("Amount").sort(sort).show(r).sort_clicked() {
 ///                 sort = match sort {
 ///                     SortState::Ascending => SortState::Descending,

@@ -602,11 +602,12 @@ impl TableUi<'_> {
     /// (`style.animation_time == 0`) the new entries show at once.
     ///
     /// `key` is called for the rows in view, one on each side of them, and once
-    /// more. A row that has the focus adds one call, or three out of view. After a change it is called up to 10'000 times in all,
-    /// from the old place of the first row in view outwards. When none of the
-    /// rows in view is found, the table stays at its index. Two entries should
-    /// not have the same key: both show, but the focus in one of them can go
-    /// to the other or be lost, also when the table only scrolls.
+    /// more. A row that has the focus adds one call, or three out of view.
+    /// After a change it is called up to 10'000 times in all, from the old
+    /// place of the first row in view outwards. When none of the rows in view
+    /// is found, the table stays at its index. Two entries should not have the
+    /// same key: both show, but the focus in one of them can go to the other
+    /// or be lost, also when the table only scrolls.
     pub fn rows_by_key<K, R>(
         &mut self,
         count: usize,
