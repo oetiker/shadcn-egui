@@ -3576,6 +3576,78 @@ fn the_wheel_ends_the_way_back_to_a_button() {
     }
 }
 
+/// Page keys on the way back scroll nothing: the button is in no list.
+#[test]
+fn a_page_key_lets_a_button_come_back() {
+    for button in ["Columns", "Filter C"] {
+        for press in [Key::PageDown, Key::End] {
+            let mut app = Movable::new(|app| app.page = true);
+            app.click(button);
+            app.run(key(Key::Escape));
+            app.idle(5);
+            for _ in 0..3 {
+                app.run(wheel(egui::pos2(400.0, 700.0), vec2(0.0, -500.0)));
+                app.idle(30);
+            }
+            app.run(key(Key::Enter));
+            app.idle(3);
+            assert!(app.place(button).bottom() < 0.0, "{button}: on the way");
+            app.run(key(press));
+            app.idle(60);
+            assert!(app.place(button).top() >= 0.0, "{button} {press:?}");
+            assert!(app.is_open(), "{button} {press:?}");
+        }
+    }
+}
+
+/// The view of a wide table that scrolls sideways is a Tab stop with the name of
+/// the table.
+#[test]
+fn the_sideways_view_has_a_name() {
+    for (caption, rows) in [(true, 0), (false, 0), (true, 100), (false, 100)] {
+        let ctx = context();
+        let mut nodes = vec![];
+        for i in 0..5 {
+            let out = frame(&ctx, f64::from(i), vec![], |ui| {
+                let mut table = Table::new().columns([Column::exact(3000.0)]);
+                if caption {
+                    table = table.caption("Invoices");
+                }
+                if rows > 0 {
+                    table = table.height(200.0);
+                }
+                table.show(ui, |t| {
+                    if rows > 0 {
+                        t.rows(rows, |row, _| {
+                            row.show(|r| {
+                                r.text("a");
+                            });
+                        });
+                    } else {
+                        t.row().show(|r| {
+                            r.text("a");
+                        });
+                    }
+                });
+            });
+            let update = out.0.platform_output.accesskit_update;
+            nodes = update.expect("nodes").nodes;
+        }
+        let views = nodes.iter().filter(|n| n.1.role() == Role::ScrollView);
+        let names: Vec<_> = views.map(|n| n.1.labelled_by().first().copied()).collect();
+        assert!(!names.is_empty(), "{caption} {rows}");
+        for name in names {
+            let name = name.unwrap_or_else(|| panic!("a name: {caption} {rows}"));
+            let label = &nodes.iter().find(|n| n.0 == name).expect("its node").1;
+            if caption {
+                assert_eq!(label.value().or(label.label()), Some("Invoices"));
+            } else {
+                assert_eq!(label.role(), Role::Table);
+            }
+        }
+    }
+}
+
 /// The view of the rows is a Tab stop. It has the name of the table: its caption.
 #[test]
 fn the_view_of_the_rows_has_a_name() {

@@ -39,7 +39,7 @@ pub use store::{
 pub use store::{RowsFrame, RowsShown};
 pub use view::TableView;
 
-use crate::components::scroll_area::{scrolls_down, ScrollArea};
+use crate::components::scroll_area::{scrolls_down, stop_id, ScrollArea};
 use crate::components::shared::{node_bounds, on_pixels, part_painter, part_ui, RecipeBox};
 use crate::components::text::TextLook;
 use crate::kept;
@@ -47,7 +47,7 @@ use crate::layout;
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len, Prop, Recipe, State, Style};
 use crate::Theme;
-use egui::accesskit::Role;
+use egui::accesskit::{self, Role};
 use egui::layers::ShapeIdx;
 use egui::{
     Align, CornerRadius, Id, IdSalt, InnerResponse, Layout, Painter, Rect, Sense, Shape, Stroke,
@@ -483,13 +483,8 @@ impl<'a> Table<'a> {
                 ui.ctx()
                     .accesskit_node_builder(ui.unique_id(), |node| node.push_labelled_by(name));
             }
-            if let Some(stop) = state
-                .window
-                .stop
-                .filter(|id| ui.ctx().has_accesskit_node(*id))
-            {
-                ui.ctx()
-                    .accesskit_node_builder(stop, |node| node.push_labelled_by(name));
+            if let Some(stop) = state.window.stop {
+                name_view(ui.ctx(), stop, name);
             }
             if clear_bar && scrolls(natural) {
                 ui.add_space(looks.scroll_bar(ui));
@@ -506,14 +501,14 @@ impl<'a> Table<'a> {
                 node.set_column_count(state.order.len());
                 node.set_bounds(node_bounds(Rect::from_min_max(min, max)));
             });
-            (inner, ui.cursor().top() - min.y)
+            (inner, ui.cursor().top() - min.y, name)
         };
-        let (inner, height) = if !measuring && scrolls(natural) {
+        let (inner, height, _) = if !measuring && scrolls(natural) {
             // The table's height is its own, whatever its `Ui` has left.
             frame.set_max_height(f32::INFINITY);
-            ScrollArea::horizontal()
-                .show(&mut frame, |ui| run(ui, &mut state))
-                .inner
+            let view = ScrollArea::horizontal().show(&mut frame, |ui| run(ui, &mut state));
+            name_view(ui.ctx(), stop_id(view.id), view.inner.2);
+            view.inner
         } else {
             run(&mut frame, &mut state)
         };
@@ -548,6 +543,14 @@ impl<'a> Table<'a> {
             }
         }
         InnerResponse::new(inner, response)
+    }
+}
+
+/// Gives the Tab stop `stop` of a view of a table the name that the node `name`
+/// has. The view is no Tab stop where it holds something that is.
+fn name_view(ctx: &egui::Context, stop: Id, name: accesskit::NodeId) {
+    if ctx.has_accesskit_node(stop) {
+        ctx.accesskit_node_builder(stop, |node| node.push_labelled_by(name));
     }
 }
 

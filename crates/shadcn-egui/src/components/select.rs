@@ -40,6 +40,7 @@ use crate::color::Tone;
 use crate::components::field::ControlSlot;
 use crate::components::icon::paint_icon;
 use crate::components::motion::{side_and_origin, Enter};
+use crate::components::popover::tell_trigger;
 use crate::components::scroll_area::{focus_without_scroll, ScrollArea};
 use crate::components::shared::{
     content_ui, disabled_cursor, interaction_state, line_width, opacity, overlay_node,
@@ -674,7 +675,9 @@ impl Widget for Select<'_> {
                 enter.transform(&ctx, layer, slot, origin, &l, gs | side);
             }
         }
-        if !Popup::is_id_open(&ctx, popup_id) {
+        let is_open = Popup::is_id_open(&ctx, popup_id);
+        tell_trigger(&resp, egui::accesskit::HasPopup::Listbox, open && is_open);
+        if !is_open {
             ctx.data_mut(|d| d.remove_temp::<usize>(hl_id));
         }
         resp

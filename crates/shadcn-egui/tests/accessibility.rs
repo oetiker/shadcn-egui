@@ -741,22 +741,28 @@ fn an_open_overlay_has_bounds() {
     assert!(without.is_empty(), "{without:?}");
 }
 
-/// The button of a popover tells that it opens something, and whether it is open.
+/// The button of a popover and a Select tell what they open, and whether it is open.
 #[test]
-fn a_popover_trigger_tells_that_it_opens_something() {
-    for what in [Open::Popover, Open::Filter, Open::Columns] {
+fn a_trigger_tells_that_it_opens_something() {
+    use egui::accesskit::HasPopup;
+    for (what, role, opens) in [
+        (Open::Popover, Role::Button, HasPopup::Dialog),
+        (Open::Filter, Role::Button, HasPopup::Dialog),
+        (Open::Columns, Role::Button, HasPopup::Dialog),
+        (Open::Select, Role::ComboBox, HasPopup::Listbox),
+    ] {
         let nodes = overlay_nodes(what);
-        let button = nodes[0].iter().find(|(_, n)| n.role() == Role::Button);
+        let button = nodes[0].iter().find(|(_, n)| n.role() == role);
         let button = button.expect("a trigger").0;
         let told = nodes.map(|nodes| {
             let trigger = nodes.iter().find(|(id, _)| *id == button);
             let trigger = &trigger.expect("a trigger").1;
             (trigger.has_popup(), trigger.is_expanded())
         });
-        let dialog = Some(egui::accesskit::HasPopup::Dialog);
+        let opens = Some(opens);
         assert_eq!(
             told,
-            [(dialog, Some(false)), (dialog, Some(true))],
+            [(opens, Some(false)), (opens, Some(true))],
             "{what:?}"
         );
     }

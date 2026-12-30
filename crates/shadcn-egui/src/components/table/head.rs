@@ -13,7 +13,7 @@ use crate::components::text::TextLook;
 use crate::kept;
 use crate::style::{pick, Prop, Recipe, Rule, State, TextSize, When};
 use crate::Theme;
-use egui::accesskit::SortDirection;
+use egui::accesskit::{HasPopup, SortDirection};
 use egui::emath::GuiRounding as _;
 use egui::{Id, Key, Popup, Rect, Response, TextWrapMode, Ui, UiBuilder, Vec2};
 
@@ -469,7 +469,7 @@ pub(super) fn popover_button<R>(
     let leaves = tab_leaves(&ctx, popup, was_open) || leaves;
     if leaves {
         Popup::close_id(&ctx, popup);
-        tell_trigger(&trigger, false);
+        tell_trigger(&trigger, HasPopup::Dialog, false);
     }
     let inner = (!leaves)
         .then(|| Popover::new(&trigger).show(|ui| add(ui, trigger.rect)))

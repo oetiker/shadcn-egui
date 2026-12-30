@@ -165,7 +165,8 @@ impl<'a> Popover<'a> {
                 });
                 (inner.inner, slot, overlay_node(ui))
             });
-        tell_trigger(self.trigger, Popup::is_id_open(&self.trigger.ctx, id));
+        let is_open = Popup::is_id_open(&self.trigger.ctx, id);
+        tell_trigger(self.trigger, HasPopup::Dialog, is_open);
         let shown = shown?;
         let (inner, slot, node) = shown.inner;
         let (ctx, layer, rect) = (
@@ -183,14 +184,14 @@ impl<'a> Popover<'a> {
     }
 }
 
-/// Tells assistive technology that the `trigger` opens a popover (bits-ui's
-/// `aria-haspopup="dialog"`) and whether that is `open` (`aria-expanded`).
-pub(crate) fn tell_trigger(trigger: &Response, open: bool) {
+/// Tells assistive technology what the `trigger` opens (bits-ui's
+/// `aria-haspopup`) and whether that is `open` (`aria-expanded`).
+pub(crate) fn tell_trigger(trigger: &Response, opens: HasPopup, open: bool) {
     let ctx = &trigger.ctx;
     // Not a widget without a node: it would get an empty one.
     if ctx.has_accesskit_node(trigger.id) {
         ctx.accesskit_node_builder(trigger.id, |node| {
-            node.set_has_popup(HasPopup::Dialog);
+            node.set_has_popup(opens);
             node.set_expanded(open);
         });
     }
