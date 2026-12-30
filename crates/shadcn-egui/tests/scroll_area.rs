@@ -1429,6 +1429,42 @@ fn a_page_at_its_end_takes_no_pan() {
     assert!(frames < 20, "{frames} frames for nothing");
 }
 
+/// A finger that starts towards the end the page is at and turns back without
+/// leaving the glass scrolls the page, as in the browser.
+#[test]
+fn a_pan_that_turns_back_scrolls_the_page() {
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled) in [(false, false), (true, false), (false, true)] {
+            for by in [common::Backend::Winit, common::Backend::Web] {
+                for turn in [3.0, 9.0, 30.0] {
+                    let mut app = Nested {
+                        egui_page,
+                        disabled,
+                        ..Nested::new(page)
+                    };
+                    app.frame(by.touch_down(OUTSIDE));
+                    app.frame(by.touch_up(OUTSIDE));
+                    app.frame(vec![]);
+                    let ways = [turn / 2.0, turn, 0.0, -20.0, -40.0, -60.0, -80.0, -100.0];
+                    let ways = ways.map(|way| {
+                        let mut to = Vec2::ZERO;
+                        to[page] = way;
+                        to
+                    });
+                    app.drag(by, from, &ways, false);
+                    let (outer, inner, _) = app.rest();
+                    let what = format!(
+                        "page {page}, egui {egui_page}, disabled {disabled}, {turn}, {by:?}"
+                    );
+                    assert!((outer - 100.0).abs() < 0.6, "{what}: {outer}");
+                    assert_eq!(inner, 0.0, "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// One gesture and its fling move one area, also when another one nearer gets
 /// something to scroll meanwhile.
 #[test]

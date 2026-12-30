@@ -180,6 +180,9 @@ struct Memory {
 #[derive(Clone, Copy, Debug)]
 enum Pan {
     Own,
+    /// This one so far, as the areas around are at their end the way the finger
+    /// went: they are asked again, for the finger may turn back.
+    End,
     Around(Passed),
 }
 
@@ -798,7 +801,7 @@ impl ScrollArea {
         });
         // A new touch ends the last pan and its fling.
         if (pressed && (!dragged || ctx.drag_started_id() == Some(drag)))
-            || (!held && matches!(mem.pan, Some(Pan::Own)))
+            || (!held && matches!(mem.pan, Some(Pan::Own | Pan::End)))
         {
             mem.pan = None;
         }
@@ -806,10 +809,11 @@ impl ScrollArea {
             mem.pan_vel = Vec2::ZERO;
         }
         let slop = ctx.options(|o| o.input_options.max_click_dist);
-        if dragged && mem.pan.is_none() && way.length() > slop {
+        if dragged && matches!(mem.pan, None | Some(Pan::End)) && way.length() > slop {
             let d = usize::from(way.y.abs() >= way.x.abs());
             let area = (!mem.too_large[d]).then(|| pan_target(ui, d, way[d]));
-            mem.pan = Some(area.flatten().map_or(Pan::Own, |(area, ours)| {
+            let none = if mem.too_large[d] { Pan::Own } else { Pan::End };
+            mem.pan = Some(area.flatten().map_or(none, |(area, ours)| {
                 Pan::Around(Passed {
                     area: area.unique_id,
                     d,
