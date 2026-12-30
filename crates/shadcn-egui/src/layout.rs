@@ -592,7 +592,7 @@ fn wrap_item(ui: &mut Ui, width: f32) {
 /// Where an item `width` wide does not fit the rest of the line of the
 /// wrapping `ui`, starts the next line for it (see [`start_line`]): the
 /// one line break of [`wrap_item`], [`as_flex_item`] and [`begin_block`].
-fn wrap_line(ui: &mut Ui, width: f32) {
+pub(crate) fn wrap_line(ui: &mut Ui, width: f32) {
     if !at_line_start(ui) && width > ui.available_size_before_wrap().x {
         start_line(ui);
     }

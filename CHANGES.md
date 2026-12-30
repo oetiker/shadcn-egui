@@ -30,6 +30,7 @@ are recorded here. The format is based on
 - In a ScrollArea, Tab to a control that already filled the visible part from edge to edge moved the view to the middle of that control, so its beginning could go out of sight. The view now stays where it is in a direction the control already fills.
 - A Popover near the left or right side of the window covered its own button where it had no room below. It now opens above the button there, as it did in the middle of the window. Where it fits neither below nor above, it takes the side with more room.
 - An app that showed new rows for hours, such as a log, kept growing in memory: by about 2 kB for each new Button, Badge, Checkbox, Switch, Slider, Select, Progress, Kbd or Item, about 4 kB for Tabs, and less for an Alert, Avatar, Card or Separator. These now leave almost nothing behind once they are gone. An Input, Textarea or Field with one still leaves the small state that egui keeps for every text field.
+- In a narrow window the demos of Progress, Avatar and Scroll Area in the component gallery were cut at the edge of their card; they now fit. A control in a card keeps the focus when a resize changes the number of card columns.
 
 ## 0.12.0 - 2026-12-25
 

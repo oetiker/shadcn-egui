@@ -1064,19 +1064,23 @@ const BADGE_VARIANTS: [(BadgeVariant, &str); 6] = [
 /// Tells where it begins if it is the chosen one, to which the page scrolls.
 fn section_card(
     ui: &mut egui::Ui,
+    page: egui::Id,
     state: &mut GalleryState,
     title: &str,
     about: &str,
     add: impl FnOnce(&mut egui::Ui, &mut GalleryState),
 ) -> Option<f32> {
     let start = ui.cursor().min;
-    Card::new().show(ui, |ui| {
-        layout::vstack(ui, 16.0, |ui| {
-            layout::vstack(ui, 6.0, |ui| {
-                card_title(ui, title);
-                card_description(ui, about);
+    // Its controls keep their ids, and so the focus, in the other column.
+    own_ids(ui, page.with(title), |ui| {
+        Card::new().show(ui, |ui| {
+            layout::vstack(ui, 16.0, |ui| {
+                layout::vstack(ui, 6.0, |ui| {
+                    card_title(ui, title);
+                    card_description(ui, about);
+                });
+                add(ui, state);
             });
-            add(ui, state);
         });
     });
     let chosen = state.chosen.as_ref()?;
@@ -1244,6 +1248,7 @@ fn gallery_components(
     extra: Vec<GallerySection<'_>>,
 ) -> Option<f32> {
     let mut chosen = None;
+    let page = ui.scope_id();
     layout::vstack(ui, 24.0, |ui| {
         layout::vstack(ui, 6.0, |ui| {
             card_title(ui, "Component gallery");
@@ -1258,7 +1263,7 @@ fn gallery_components(
             layout::vstack(ui, 24.0, |ui| {
                 let groups = GROUPS.iter().filter(|g| sides.contains(&g.side));
                 for s in groups.flat_map(|g| g.sections) {
-                    let top = section_card(ui, state, s.title, s.about, s.content);
+                    let top = section_card(ui, page, state, s.title, s.about, s.content);
                     chosen = chosen.or(top);
                 }
             });
@@ -1275,7 +1280,7 @@ fn gallery_components(
             ui.scope(|ui| {
                 ui.set_max_width(width);
                 let content = |ui: &mut egui::Ui, _: &mut GalleryState| (s.content)(ui);
-                let top = section_card(ui, state, s.title, s.about, content);
+                let top = section_card(ui, page, state, s.title, s.about, content);
                 chosen = chosen.or(top);
             });
         }
@@ -1383,7 +1388,8 @@ fn kbd_gallery(ui: &mut egui::Ui, _: &mut GalleryState) {
     });
 }
 
-/// The caller's `rounded-md border` around a scroll area demo.
+/// The caller's `rounded-md border` around a scroll area demo, at most as wide
+/// as the card.
 fn scroll_root(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     // The theme writes the hairline in the border colour here.
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -1391,7 +1397,7 @@ fn scroll_root(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
         .stroke(border)
         .corner_radius(Theme::current(ui.ctx()).radius_md())
         .show(ui, |ui| {
-            ui.set_width(width);
+            ui.set_width(width.min(ui.available_width()));
             add(ui);
         });
 }
@@ -1712,6 +1718,9 @@ fn avatar_gallery(ui: &mut egui::Ui, _: &mut GalleryState) {
             }
         });
         let _ = ui.add(Avatar::new("PP").badge(AvatarBadge::new().icon(icons)));
+        // Four avatars of 32 points that overlap by 8: a group does not go to
+        // the next line by itself.
+        layout::wrap_line(ui, 104.0);
         AvatarGroup::new().show(ui, |ui| {
             for name in ["CN", "LR", "ER"] {
                 let _ = ui.add(Avatar::new(name));
@@ -1826,7 +1835,7 @@ fn progress_group(ui: &mut egui::Ui, state: &mut GalleryState) {
     ui.add(Progress::from_value(value, 100.0).desired_width(width));
     // progress-controlled: `flex w-full max-w-sm flex-col gap-4`.
     ui.scope(|ui| {
-        ui.set_max_width(384.0);
+        ui.set_max_width(ui.available_width().min(384.0));
         layout::vstack(ui, 16.0, |ui| {
             ui.add(Progress::from_value(state.progress, 100.0));
             ui.add(

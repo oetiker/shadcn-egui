@@ -962,3 +962,71 @@ fn an_added_section_is_the_last_one() {
         }
     }
 }
+
+/// What a card holds stays off its edge in a narrow window. A scroll area cuts
+/// its own content.
+#[test]
+fn no_demo_is_cut_in_a_narrow_window() {
+    for width in [360.0, 390.0, 430.0] {
+        let h = harness(GalleryState::default(), egui::vec2(width, 9000.0));
+        // The margins of the harness and the page. The card's padding is 16
+        // points, of which a focus ring takes some.
+        let edge = width - 8.0 - 32.0;
+        for shape in &h.output().shapes {
+            let rect = shape.shape.visual_bounding_rect();
+            let in_a_card = shape.clip_rect.left() == 40.0 && shape.clip_rect.right() == edge;
+            if in_a_card && rect.is_positive() {
+                assert!(rect.right() <= edge - 12.0, "{width}: {rect:?}");
+            }
+        }
+        // The one that scrolls sideways fits, too.
+        let works = h.get_by_label_contains("Ornella Binni").rect();
+        assert!(works.left() < edge, "{width}: {works:?}");
+    }
+}
+
+/// The cards stand in two columns, then in one: a control in one of them keeps
+/// the focus.
+#[test]
+fn the_focus_stays_when_the_cards_change_their_column() {
+    let mut h = harness(GalleryState::default(), WINDOW);
+    for (role, name) in [
+        (Role::Button, "Secondary"),
+        (Role::Slider, "Progress"),
+        (Role::Button, "Open dialog"),
+    ] {
+        let named = h
+            .query_all_by_role(role)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(name));
+        named.expect("a control").focus();
+        h.run();
+        for size in [egui::vec2(1000.0, 900.0), WINDOW] {
+            h.set_size(size);
+            h.run();
+            let focused = common::focused_label(&h);
+            assert_eq!(focused.as_deref(), Some(name), "{size:?}");
+        }
+    }
+}
+
+/// egui paints a warning over two widgets with one id in a debug build. The
+/// cards stand in two columns or in one.
+#[test]
+fn a_new_style_gives_no_id_twice() {
+    use shadcn_egui::StyleName;
+    for size in [WINDOW, egui::vec2(800.0, 900.0)] {
+        let mut h = harness(GalleryState::default(), size);
+        for style in [StyleName::Vega, StyleName::Lyra, StyleName::Nova] {
+            h.state_mut().preset.style = style;
+            for step in 0..3 {
+                h.step();
+                for shape in &h.output().shapes {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        let text = text.galley.text();
+                        assert!(!text.contains("use of widget ID"), "{style:?} {step}");
+                    }
+                }
+            }
+        }
+    }
+}
