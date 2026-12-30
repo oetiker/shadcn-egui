@@ -113,6 +113,46 @@ fn the_dialog_closes_on_its_own_buttons() {
     }
 }
 
+/// The Table's card sorts and filters its rows, and its total follows.
+#[test]
+fn the_tables_rows_sort_and_filter() {
+    let mut h = stateful(GalleryState::default());
+    let rows = |h: &Harness<'_, GalleryState>| {
+        let mut rows: Vec<_> = (1..=4)
+            .filter_map(|n| Some((h.query_by_label(&format!("INV00{n}"))?.rect().top(), n)))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.iter().map(|row| row.1.to_string()).collect::<String>()
+    };
+    assert_eq!(rows(&h), "1234");
+    for order in ["2134", "4312", "1234"] {
+        h.get_by_role_and_label(Role::Button, "Amount").click();
+        h.run();
+        assert_eq!(rows(&h), order);
+    }
+    h.get_by_role_and_label(Role::Button, "Filter Status")
+        .click();
+    h.run();
+    for (status, order, total) in [
+        ("Paid", "14", "$700.00"),
+        ("Unpaid", "134", "$1,050.00"),
+        ("Paid", "3", "$350.00"),
+        ("Unpaid", "1234", "$1,200.00"),
+    ] {
+        h.get_by_role_and_label(Role::CheckBox, status).click();
+        h.run();
+        assert_eq!(rows(&h), order);
+        assert!(h.query_all_by_label(total).next().is_some(), "{total}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Columns").click();
+    h.run();
+    h.get_by_role_and_label(Role::CheckBox, "Method").click();
+    h.run();
+    assert!(h.query_by_label("PayPal").is_none());
+}
+
 /// The README's preset code, applied through the code field, restyles the
 /// whole gallery: style, colours, fonts and the icon library.
 #[cfg(all(feature = "fonts-all", feature = "icons-all"))]

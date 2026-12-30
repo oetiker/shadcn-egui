@@ -1,17 +1,20 @@
 //! The gallery's section "Remote table": a table over 1'000'000 records of a
 //! server, which this file simulates. It has no thread and no clock of its own,
 //! as it also runs in the browser: the time comes from egui.
+//! The server sorts and filters; the columns are the table's own matter.
 //! No payments come while the section is out of view. Within one height of the
 //! window it is still laid out, so Tab gets into the rows and answers arrive;
 //! farther away, unless it has the focus, all of it stands still.
 
+use egui::Popup;
 use shadcn_egui::components::badge::{Badge, BadgeVariant};
-use shadcn_egui::components::button::{Button, ButtonSize, ButtonVariant};
-use shadcn_egui::components::field::Field;
+use shadcn_egui::components::button::{Button, ButtonVariant};
+use shadcn_egui::components::checkbox::Checkbox;
+use shadcn_egui::components::field::{Field, FieldLabel};
 use shadcn_egui::components::slider::Slider;
 use shadcn_egui::components::table::{
     Column, ListId, RemoteRows, RequestId, RowAnchor, RowChange, RowFailure, RowRequest, RowWindow,
-    Table,
+    SortState, Table, TableColumnsMenu, TableHead, TableView,
 };
 use shadcn_egui::icons::lucide;
 use shadcn_egui::layout;
@@ -27,10 +30,18 @@ const GAP: f32 = 16.0;
 const BADGE_GAP: f32 = 8.0;
 /// The space between the controls (`gap-8`).
 const CONTROL_GAP: f32 = 32.0;
+/// The space between the filter's checkboxes (`gap-3`).
+const FILTER_GAP: f32 = 12.0;
 /// The width of a control (`w-56`).
 const CONTROL_WIDTH: f32 = 224.0;
 /// The height of the table (`h-96`).
 const TABLE_HEIGHT: f32 = 384.0;
+
+const STATUSES: [&str; 3] = ["Paid", "Pending", "Unpaid"];
+/// The statuses of the payments, as places in [`STATUSES`], over and over: the
+/// place of a payment in a filtered list then follows from its number too.
+const PATTERN: [usize; 10] = [0, 0, 1, 0, 2, 0, 1, 0, 0, 2];
+const ROUND: u64 = PATTERN.len() as u64;
 
 /// A record's contents.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,9 +56,44 @@ fn payment(number: u64) -> Payment {
     let mixed = number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
     let cents = mixed % 100_000;
     Payment {
-        status: ["Paid", "Pending", "Unpaid"][(mixed % 3) as usize],
-        method: ["Credit Card", "PayPal", "Bank Transfer"][(mixed / 3 % 3) as usize],
+        status: STATUSES[PATTERN[(number % ROUND) as usize]],
+        method: ["Credit Card", "PayPal", "Bank Transfer"][(mixed % 3) as usize],
         amount: format!("${}.{:02}", cents / 100, cents % 100),
+    }
+}
+
+/// Which payments a list has, and in which order.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Query {
+    /// By the number, the greatest first unless this is set.
+    oldest_first: bool,
+    /// The chosen ones of [`STATUSES`]. Without any the list has all payments.
+    statuses: [bool; 3],
+}
+
+impl Query {
+    fn is_filtered(&self) -> bool {
+        self.statuses.contains(&true)
+    }
+
+    /// The payments of the first round that the list has.
+    fn round(&self) -> Vec<u64> {
+        let has = |key: &u64| !self.is_filtered() || self.statuses[PATTERN[*key as usize]];
+        (0..ROUND).filter(has).collect()
+    }
+
+    /// How many of the payments before this `number` the list has.
+    fn before(&self, number: u64) -> u64 {
+        let round = self.round();
+        let rest = round.iter().filter(|key| **key < number % ROUND).count();
+        number / ROUND * round.len() as u64 + rest as u64
+    }
+
+    /// The number of the payment that has `before` others of the list before it.
+    fn number(&self, before: u64) -> u64 {
+        let round = self.round();
+        let len = round.len() as u64;
+        before / len * ROUND + round[(before % len) as usize]
     }
 }
 
@@ -58,10 +104,11 @@ enum Message {
     Changed(ListId, RowChange<Payment, u64>),
 }
 
-/// A server with a list of payments, the newest first, and the slow network
-/// to it. A payment's key is its number, from 0 for the oldest. So a new one
-/// moves all others down by one, and yet the place of each follows from its key.
+/// A server with payments and the slow network to it. A payment's key is its
+/// number, from 0 for the oldest. A new one is the first of a list or the last,
+/// so the place of each follows from its key.
 struct Server {
+    /// Of all payments, whatever the open list shows.
     count: u64,
     /// The seconds a message takes, there and back.
     latency: f64,
@@ -72,7 +119,8 @@ struct Server {
     /// The time of the last insert, or since when there are none. `None` until
     /// the section is first in view.
     inserted: Option<f64>,
-    list: Option<ListId>,
+    /// The open list, and what it shows.
+    list: Option<(ListId, Query)>,
     requests: u64,
     /// The messages on their way, with the time they arrive.
     messages: Vec<(f64, Message)>,
@@ -114,13 +162,18 @@ impl Server {
         }
     }
 
-    /// Puts new payments at the top of the list.
+    /// Adds new payments. The open list hears of them.
     fn insert(&mut self, now: f64, new: u64) {
+        let old = self.count;
         self.count += new;
-        if let Some(list) = self.list {
+        let Some((list, query)) = self.list else {
+            return;
+        };
+        let (old, count) = (query.before(old), query.before(self.count));
+        if count > old {
             let change = RowChange {
-                count: self.count,
-                stale_from: Some(0),
+                count,
+                stale_from: Some(if query.oldest_first { old } else { 0 }),
                 rows: Vec::new(),
             };
             self.send(now, Message::Changed(list, change));
@@ -131,35 +184,46 @@ impl Server {
         self.messages.push((now + self.latency, message));
     }
 
-    /// Takes a request. Its answer arrives later.
-    fn ask(&mut self, now: f64, request: &RowRequest<u64>) {
+    /// Takes a request for the rows of a query. Its answer arrives later.
+    fn ask(&mut self, now: f64, request: &RowRequest<u64>, query: Query) {
         self.requests += 1;
-        self.list = Some(request.list);
+        self.list = Some((request.list, query));
         let message = if self.random() < self.failures {
             let why = "503 Service Unavailable".to_owned();
             Message::Failed(request.id, RowFailure::Retry(why))
         } else {
-            Message::Answer(request.id, self.window(request))
+            Message::Answer(request.id, self.window(request, query))
         };
         self.send(now, message);
     }
 
     /// The rows a request asks for, as far as the list has them.
-    fn window(&self, request: &RowRequest<u64>) -> RowWindow<Payment, u64> {
+    fn window(&self, request: &RowRequest<u64>, query: Query) -> RowWindow<Payment, u64> {
+        let count = query.before(self.count);
+        // Between a place in the list and the one from the oldest on: the same
+        // way there and back.
+        let place = |at: u64| {
+            if query.oldest_first {
+                at
+            } else {
+                count - 1 - at
+            }
+        };
         let (at, anchor) = match request.anchor {
             RowAnchor::Index(index) => (index, None),
             RowAnchor::Key { key, .. } => {
-                // No payment is ever deleted. A server that finds no place for
+                // No payment is ever deleted, and another query starts without
+                // a key. A server that finds no place for
                 // the key answers with `anchor: None` and no rows.
-                let at = self.count - 1 - key;
+                let at = place(query.before(key));
                 (at, Some(at))
             }
         };
-        let first = at.saturating_sub(request.before as u64).min(self.count);
-        let end = at.saturating_add(request.after as u64 + 1).min(self.count);
-        let keys = (first..end).map(|index| self.count - 1 - index);
+        let first = at.saturating_sub(request.before as u64).min(count);
+        let end = at.saturating_add(request.after as u64 + 1).min(count);
+        let keys = (first..end).map(|at| query.number(place(at)));
         RowWindow {
-            count: self.count,
+            count,
             first,
             anchor,
             rows: keys.map(|key| (key, payment(key))).collect(),
@@ -196,6 +260,10 @@ impl Server {
 /// The section: the store of the table, the server and the controls for it.
 pub struct RemoteTable {
     rows: RemoteRows<Payment, u64>,
+    /// How the user sorts and filters the rows.
+    query: Query,
+    /// The hidden and moved columns.
+    view: TableView,
     server: Server,
     /// The time of the last pass, and whether the section was in view in it.
     last: (f64, bool),
@@ -214,6 +282,8 @@ impl RemoteTable {
         let server = Server::new();
         Self {
             rows: RemoteRows::new().anchor_by_key(true),
+            query: Query::default(),
+            view: TableView::new(),
             latency: (server.latency * 1000.0) as f32,
             failures: (server.failures * 100.0) as f32,
             inserts: server.inserts as f32,
@@ -262,7 +332,7 @@ impl RemoteTable {
             return;
         }
         for request in self.rows.take_requests() {
-            self.server.ask(now, &request);
+            self.server.ask(now, &request, self.query);
         }
         // An app with a network has its thread wake it in place of this.
         if let Some(at) = self.server.next(in_view) {
@@ -313,9 +383,14 @@ impl RemoteTable {
             // rows come.
             let button = Button::new("Show new rows")
                 .icon(lucide::ARROW_UP)
-                .variant(ButtonVariant::Outline)
-                .size(ButtonSize::Sm);
+                .variant(ButtonVariant::Outline);
             to_top = ui.add_enabled(above > 0, button).clicked();
+            let menu = ui.add(TableColumnsMenu::new("Columns", &columns(), &mut self.view));
+            // A popover stays open while the page scrolls. Without its button it
+            // would hang at the edge of the window.
+            if is_out_of_view(ui, menu.rect) {
+                Popup::close_id(ui.ctx(), Popup::default_response_id(&menu));
+            }
             let count = self.rows.count().map_or("…".to_owned(), |n| n.to_string());
             for text in [
                 format!("Rows: {count}"),
@@ -335,22 +410,39 @@ impl RemoteTable {
     }
 
     fn table(&mut self, ui: &mut egui::Ui) {
+        let Self {
+            rows, query, view, ..
+        } = self;
+        let old = *query;
         Table::new()
             .id_salt("remote")
             .height(TABLE_HEIGHT)
-            .columns([
-                Column::auto(),
-                Column::auto(),
-                Column::remainder(),
-                Column::auto().align(egui::Align::Max),
-            ])
+            .columns(columns())
+            .view(view)
             .show(ui, |t| {
                 t.header(|r| {
-                    for head in ["Payment", "Status", "Method", "Amount"] {
-                        r.head(head);
+                    let sort = if query.oldest_first {
+                        SortState::Ascending
+                    } else {
+                        SortState::Descending
+                    };
+                    let number = TableHead::new("Payment").sort(sort).show(r);
+                    query.oldest_first ^= number.sort_clicked();
+                    let status = TableHead::new("Status");
+                    let is_filtered = query.is_filtered();
+                    let status = status.show_filter(r, is_filtered, |ui| statuses(ui, query));
+                    // As with the menu: `inner` is there while the filter is open.
+                    let head = status.response.filter(|_| status.inner.is_some());
+                    if head.is_some_and(|head| is_out_of_view(r, head.rect)) {
+                        Popup::close_all(r.ctx());
                     }
+                    r.head("Method");
+                    r.head("Amount");
                 });
-                t.remote_rows(&mut self.rows, |row, payment| {
+                if *query != old {
+                    rows.reset();
+                }
+                t.remote_rows(rows, |row, payment| {
                     row.show(|r| {
                         r.text(name(*payment.key));
                         r.text(payment.status);
@@ -360,6 +452,37 @@ impl RemoteTable {
                 });
             });
     }
+}
+
+fn columns() -> [Column; 4] {
+    [
+        Column::auto().id("payment").name("Payment").hideable(false),
+        Column::auto().id("status").name("Status"),
+        Column::remainder().id("method").name("Method"),
+        Column::auto()
+            .id("amount")
+            .name("Amount")
+            .align(egui::Align::Max),
+    ]
+}
+
+/// The status filter: a checkbox for each.
+fn statuses(ui: &mut egui::Ui, query: &mut Query) {
+    layout::vstack(ui, FILTER_GAP, |ui| {
+        for (name, on) in STATUSES.iter().zip(&mut query.statuses) {
+            Field::new().horizontal().id_salt(name).show(ui, |ui| {
+                ui.add(Checkbox::new(on));
+                ui.add(FieldLabel::new(*name));
+            });
+        }
+    });
+}
+
+/// Whether the page or the table has scrolled this out of view.
+/// `Ui::is_rect_visible` would not do: it sees nothing in a pass that egui
+/// discards, such as the one that opens a popover.
+fn is_out_of_view(ui: &egui::Ui, place: egui::Rect) -> bool {
+    !ui.clip_rect().intersects(place)
 }
 
 /// Whether this is in the window, or within one height of the window from it.
@@ -476,8 +599,8 @@ mod tests {
         h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
     }
 
-    /// The keys a server sends for an index, one row before and one after.
-    fn keys(server: &mut Server, anchor: RowAnchor<u64>) -> (u64, Vec<u64>) {
+    /// A request for the row at `anchor`, one row before and one after.
+    fn request(anchor: RowAnchor<u64>) -> RowRequest<u64> {
         let mut store: RemoteRows<Payment, u64> = RemoteRows::new();
         store.begin_frame(0.0);
         store.end_frame(
@@ -494,9 +617,281 @@ mod tests {
         let mut request = store.take_requests().remove(0);
         assert_eq!(request.kind, RequestKind::Open);
         (request.anchor, request.before, request.after) = (anchor, 1, 1);
-        let window = server.window(&request);
+        request
+    }
+
+    /// The keys a server sends for `anchor`, the newest payment first.
+    fn keys(server: &mut Server, anchor: RowAnchor<u64>) -> (u64, Vec<u64>) {
+        let window = server.window(&request(anchor), Query::default());
         assert_eq!(window.count, server.count);
         (window.first, window.rows.iter().map(|row| row.0).collect())
+    }
+
+    /// Every query, against a list that is really sorted and filtered.
+    #[test]
+    fn the_server_sorts_and_filters() {
+        for bits in 0..16 {
+            let bit = |at: usize| bits >> at & 1 == 1;
+            let query = Query {
+                oldest_first: bit(3),
+                statuses: [bit(0), bit(1), bit(2)],
+            };
+            let list = |count: u64| {
+                let chosen = |key: &u64| {
+                    let status = payment(*key).status;
+                    let at = STATUSES.iter().position(|s| *s == status);
+                    bits % 8 == 0 || bit(at.expect("a known status"))
+                };
+                let mut keys: Vec<u64> = (0..count).filter(chosen).collect();
+                if !query.oldest_first {
+                    keys.reverse();
+                }
+                keys
+            };
+            let mut server = Server::new();
+            server.count = 23;
+            for new in [0, 1, 2, 3, 1, 1, 9, 1, 1, 1] {
+                let old = list(server.count);
+                server.ask(0.0, &request(RowAnchor::Index(0)), query);
+                server.receive(f64::MAX);
+                server.insert(0.0, new);
+                let now = list(server.count);
+                let told = server.receive(f64::MAX).pop().map(|message| match message {
+                    Message::Changed(_, change) => (change.count, change.stale_from),
+                    _ => panic!("no answer is due"),
+                });
+                let same = old.iter().zip(&now).take_while(|(a, b)| a == b).count();
+                let moved = (old != now).then_some((now.len() as u64, Some(same as u64)));
+                assert_eq!(told, moved, "{query:?} {new}");
+
+                for (at, &key) in now.iter().enumerate() {
+                    let rows = &now[at.saturating_sub(1)..(at + 2).min(now.len())];
+                    let index = Some(at as u64);
+                    for (anchor, place) in [
+                        (RowAnchor::Index(at as u64), None),
+                        (RowAnchor::Key { key, index: None }, index),
+                    ] {
+                        let window = server.window(&request(anchor), query);
+                        assert_eq!(window.count, now.len() as u64);
+                        assert_eq!(window.first, at.saturating_sub(1) as u64);
+                        assert_eq!(window.anchor, place);
+                        let keys: Vec<u64> = window.rows.iter().map(|row| row.0).collect();
+                        assert_eq!(keys, rows, "{query:?} {at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The lowest control with this name: the page's cards above the section
+    /// have some of the same names.
+    fn control_named<'t, S>(
+        h: &'t Harness<'_, S>,
+        role: Role,
+        name: &'t str,
+    ) -> egui_kittest::Node<'t> {
+        let nodes = h.query_all_by_role_and_label(role, name);
+        let lowest = nodes.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        lowest.unwrap_or_else(|| panic!("no {role:?} {name:?}"))
+    }
+
+    fn click(h: &mut Section, role: Role, name: &str) {
+        control_named(h, role, name).click();
+        frames(h, 1.0);
+    }
+
+    /// The statuses of the rows in view, from the top.
+    fn statuses(h: &Section) -> Vec<String> {
+        let mut rows: Vec<_> = (STATUSES.iter())
+            .flat_map(|status| h.query_all_by_label(status))
+            .filter(|n| n.accesskit_node().role() != Role::CheckBox)
+            .map(|n| (n.rect().top(), n.accesskit_node().label()))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().filter_map(|row| row.1).collect()
+    }
+
+    #[test]
+    fn a_click_on_the_head_sorts() {
+        let mut h = section();
+        frames(&mut h, 1.0);
+        h.state_mut().rows.scroll_to_index(500);
+        frames(&mut h, 1.0);
+        click(&mut h, Role::Button, "Payment");
+        let first = text_top(&h, "PAY-0000001").expect("the oldest is at the top");
+        assert!(text_top(&h, "PAY-0000002") > Some(first));
+        h.get_by_label("Rows: 1000000");
+        // New ones come at the end, which the badge does not count.
+        h.state_mut().inserts = 10.0;
+        frames(&mut h, 2.0);
+        h.state_mut().inserts = 0.0;
+        frames(&mut h, 1.0);
+        assert_eq!(text_top(&h, "PAY-0000001"), Some(first));
+        h.get_by_label("New above: 0");
+        let count = h.state().server.count;
+        assert!(count > RECORDS + 10);
+        h.get_by_label(&format!("Rows: {count}"));
+        h.state_mut().rows.scroll_to_last();
+        frames(&mut h, 1.0);
+        assert!(text_top(&h, &name(count - 1)).is_some());
+
+        click(&mut h, Role::Button, "Payment");
+        assert_eq!(text_top(&h, &name(count - 1)), Some(first));
+        assert!(!h.state().rows.is_loading());
+    }
+
+    #[test]
+    fn the_filter_shows_the_chosen_statuses() {
+        let mut h = section();
+        frames(&mut h, 1.0);
+        h.state_mut().rows.scroll_to_index(500);
+        click(&mut h, Role::Button, "Filter Status");
+        // It stays open over a choice.
+        click(&mut h, Role::CheckBox, "Pending");
+        assert!(statuses(&h).iter().all(|status| status == "Pending"));
+        h.get_by_label("Rows: 200000");
+        click(&mut h, Role::CheckBox, "Unpaid");
+        let shown = statuses(&h);
+        assert!(shown.len() > 5);
+        for status in STATUSES {
+            let shows = shown.iter().any(|other| other == status);
+            assert_eq!(shows, status != "Paid", "{shown:?}");
+        }
+        h.get_by_label("Rows: 400000");
+
+        // The others come at their rate, but only the chosen ones count.
+        h.key_press(egui::Key::Escape);
+        h.state_mut().inserts = 10.0;
+        frames(&mut h, 3.0);
+        h.state_mut().inserts = 0.0;
+        frames(&mut h, 1.0);
+        let new = h.state().server.count - RECORDS;
+        assert!((28..=31).contains(&new), "{new}");
+        let is_paid = |key: &u64| payment(*key).status == "Paid";
+        let paid = (RECORDS..RECORDS + new).filter(is_paid).count() as u64;
+        h.get_by_label(&format!("Rows: {}", 400_000 + new - paid));
+        assert!(paid > 0 && !statuses(&h).iter().any(|status| status == "Paid"));
+
+        // Without a choice all are there again.
+        click(&mut h, Role::Button, "Filter Status");
+        click(&mut h, Role::CheckBox, "Pending");
+        click(&mut h, Role::CheckBox, "Unpaid");
+        h.get_by_label(&format!("Rows: {}", RECORDS + new));
+    }
+
+    /// Far down in a sorted and filtered list the rows keep their places.
+    #[test]
+    fn rows_that_come_do_not_move_a_filtered_view() {
+        for oldest_first in [false, true] {
+            let mut h = section();
+            h.state_mut().query = Query {
+                oldest_first,
+                statuses: [false, true, false],
+            };
+            frames(&mut h, 1.0);
+            h.state_mut().rows.scroll_to_index(100_000);
+            frames(&mut h, 1.0);
+            let (key, _) = h.state().rows.get(100_003).expect("a row in view");
+            let text = name(*key);
+            let top = text_top(&h, &text).expect("a row in view");
+            h.state_mut().inserts = 10.0;
+            for _ in 0..180 {
+                h.step();
+                assert_eq!(text_top(&h, &text), Some(top));
+            }
+            h.state_mut().inserts = 0.0;
+            frames(&mut h, 1.0);
+            let new = h.state().rows.count().expect("an answer") - 200_000;
+            assert!((5..=7).contains(&new), "{new}");
+            let above = if oldest_first { 0 } else { new };
+            assert_eq!(h.state().rows.new_above(), above);
+        }
+    }
+
+    #[test]
+    fn the_menu_and_a_drag_change_the_columns() {
+        let mut h = section();
+        frames(&mut h, 1.0);
+        click(&mut h, Role::Button, "Columns");
+        click(&mut h, Role::CheckBox, "Method");
+        assert_eq!(text_top(&h, "PayPal"), None);
+        click(&mut h, Role::CheckBox, "Method");
+        assert!(text_top(&h, "PayPal").is_some());
+        let left = |h: &Section, head| control_named(h, Role::Button, head).rect().left();
+        assert!(left(&h, "Payment") < left(&h, "Filter Status"));
+        click(&mut h, Role::Button, "Move Status up");
+        assert!(left(&h, "Payment") > left(&h, "Filter Status"));
+        h.key_press(egui::Key::Escape);
+        frames(&mut h, 0.5);
+
+        // From the text before the filter's button to the right end.
+        let filter = control_named(&h, Role::Button, "Filter Status").rect();
+        let from = filter.left_center() - egui::vec2(20.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(from));
+        h.event(button(from, true));
+        h.step();
+        let to = egui::pos2(990.0, from.y);
+        for at in [from + egui::vec2(30.0, 0.0), to] {
+            h.event(egui::Event::PointerMoved(at));
+            frames(&mut h, 0.1);
+        }
+        h.event(button(to, false));
+        frames(&mut h, 0.5);
+        assert!(left(&h, "Filter Status") > 800.0);
+        let requests = h.state().server.requests;
+        assert_eq!(requests, 1, "columns need no other rows");
+    }
+
+    /// A popover whose button leaves the view closes, and the section is at
+    /// rest as without it.
+    #[test]
+    fn a_popover_closes_out_of_view() {
+        for (button, inside) in [("Columns", "Method"), ("Filter Status", "Unpaid")] {
+            // Out of view altogether, and by so much that the rows still show.
+            for down in [-5000.0, 1.0] {
+                let mut h = gallery(0.1, egui::vec2(1280.0, 300.0));
+                h.state_mut().remote.inserts = 10.0;
+                h.state_mut().open("#remote-table");
+                h.run_steps(20);
+                let place = control_named(&h, Role::Button, button).rect();
+                control_named(&h, Role::Button, button).click();
+                h.run_steps(5);
+                assert!(h.query_by_role_and_label(Role::CheckBox, inside).is_some());
+                control_named(&h, Role::CheckBox, inside).focus();
+                h.run_steps(5);
+                assert!(h.query_by_role_and_label(Role::CheckBox, inside).is_some());
+
+                let down = if down > 0.0 {
+                    place.bottom() + 20.0
+                } else {
+                    down
+                };
+                wheel(&mut h, egui::pos2(1270.0, 290.0), down);
+                let open = h.query_by_role_and_label(Role::CheckBox, inside);
+                assert!(open.is_none(), "{button} {down}");
+                if down > 0.0 {
+                    let rows = h.query_all_by_label_contains("PAY-");
+                    let window = h.ctx.content_rect();
+                    let shown = rows.filter(|row| window.contains_rect(row.rect()));
+                    assert!(shown.count() > 0, "{button}");
+                    continue;
+                }
+                let state = |h: &Harness<'_, Gallery>| {
+                    let server = &h.state().remote.server;
+                    (server.count, server.requests)
+                };
+                let left = state(&h);
+                h.run_steps(50);
+                assert_eq!(state(&h), left, "{button}");
+                assert_eq!(delay(&h), Duration::MAX, "{button}");
+            }
+        }
     }
 
     #[test]
@@ -551,9 +946,37 @@ mod tests {
             for text in ["Show new rows", "Rows: …", "Requests: 1", "New above: 0"] {
                 parts.push(h.get_by_label(text).rect());
             }
-            let window = h.ctx.content_rect().shrink2(egui::vec2(32.0, 0.0));
+            for text in ["Columns", "Payment", "Filter Status"] {
+                parts.push(control_named(&h, Role::Button, text).rect());
+            }
+            let window = h.ctx.content_rect();
+            let section = window.shrink2(egui::vec2(32.0, 0.0));
             for rect in parts {
+                assert!(section.contains_rect(rect), "{width}: {rect:?}");
+            }
+
+            let open = |h: &mut Harness<'_, Gallery>, button| {
+                control_named(h, Role::Button, button).click();
+                h.run_steps(20);
+            };
+            open(&mut h, "Filter Status");
+            for status in STATUSES {
+                let rect = control_named(&h, Role::CheckBox, status).rect();
                 assert!(window.contains_rect(rect), "{width}: {rect:?}");
+            }
+            h.key_press(egui::Key::Escape);
+            h.run_steps(20);
+            open(&mut h, "Columns");
+            for name in ["Payment", "Status", "Method", "Amount"] {
+                if name != "Payment" {
+                    let rect = control_named(&h, Role::CheckBox, name).rect();
+                    assert!(window.contains_rect(rect), "{width}: {rect:?}");
+                }
+                for way in ["up", "down"] {
+                    let button = format!("Move {name} {way}");
+                    let rect = control_named(&h, Role::Button, &button).rect();
+                    assert!(window.contains_rect(rect), "{width}: {rect:?}");
+                }
             }
         }
     }
@@ -655,8 +1078,8 @@ mod tests {
         assert_eq!(delay(&h), Duration::MAX);
     }
 
-    /// Tab goes from the controls into the rows, and the focus there outlasts
-    /// a way through the page.
+    /// Tab goes from the controls over the heads into the rows and back, and
+    /// the focus on the rows outlasts a way through the page.
     #[test]
     fn the_rows_take_the_focus_and_keep_it() {
         for (width, height) in [(1280.0, 600.0), (800.0, 900.0), (360.0, 700.0)] {
@@ -665,8 +1088,28 @@ mod tests {
             h.get_by_role_and_label(Role::Slider, "New rows per second")
                 .focus();
             h.run_steps(8);
+            let heads = ["Columns", "Payment", "Filter Status"];
+            for head in heads {
+                h.key_press(egui::Key::Tab);
+                h.run_steps(8);
+                let button = control_named(&h, Role::Button, head);
+                assert!(button.accesskit_node().is_focused(), "{width}: {head}");
+                let window = h.ctx.content_rect();
+                assert!(window.contains_rect(button.rect()), "{width}: {head}");
+            }
             h.key_press(egui::Key::Tab);
             h.run_steps(8);
+            assert!(rows_focused(&h), "{width}x{height}");
+            for head in heads.iter().rev() {
+                h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+                h.run_steps(8);
+                let button = control_named(&h, Role::Button, head);
+                assert!(button.accesskit_node().is_focused(), "{width}: {head}");
+            }
+            for _ in 0..=heads.len() - 1 {
+                h.key_press(egui::Key::Tab);
+                h.run_steps(8);
+            }
             assert!(rows_focused(&h), "{width}x{height}");
             wheel(&mut h, egui::pos2(width - 12.0, height - 20.0), -5000.0);
             let top = h.get_by_label("Show new rows").rect().top();

@@ -9,7 +9,7 @@ use crate::components::avatar::{avatar_group_count, Avatar, AvatarBadge, AvatarG
 use crate::components::badge::{badge, Badge, BadgeVariant};
 use crate::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::card::{card_description, card_title, Card};
-use crate::components::checkbox::checkbox;
+use crate::components::checkbox::{checkbox, Checkbox};
 use crate::components::dialog::{self, Dialog};
 use crate::components::field::{field_label, Field, FieldGroup, FieldLabel};
 use crate::components::icon::{Glyph, IconView};
@@ -25,7 +25,7 @@ use crate::components::separator::{separator, Separator};
 use crate::components::slider::Slider;
 use crate::components::spinner::Spinner;
 use crate::components::switch::toggle;
-use crate::components::table::{Column, Table};
+use crate::components::table::{Column, SortState, Table, TableColumnsMenu, TableHead, TableView};
 use crate::components::tabs::Tabs;
 use crate::components::text::TextLook;
 use crate::components::textarea::Textarea;
@@ -1235,7 +1235,7 @@ const GROUPS: &[Group] = &[
         side: Side::Right,
         sections: &[Section {
             title: "Table",
-            about: "A click selects a row.",
+            about: "Rows to select, sort and filter; columns to hide and move.",
             content: table_group,
         }],
     },
@@ -1537,57 +1537,138 @@ fn item_group(ui: &mut egui::Ui, _: &mut GalleryState) {
     });
 }
 
+/// The invoices of shadcn-svelte's table demo: number, status, method and
+/// amount in dollars.
+const INVOICES: [(&str, &str, &str, u32); 4] = [
+    ("INV001", "Paid", "Credit Card", 250),
+    ("INV002", "Pending", "PayPal", 150),
+    ("INV003", "Unpaid", "Bank Transfer", 350),
+    ("INV004", "Paid", "Credit Card", 450),
+];
+
+/// What the user chose in the table.
+#[derive(Clone, Default)]
+struct TableChoice {
+    /// The number of the selected invoice.
+    selected: Option<&'static str>,
+    /// By the amount.
+    sort: SortState,
+    /// The statuses to show; all when it is empty.
+    statuses: Vec<&'static str>,
+    /// The hidden and moved columns.
+    view: TableView,
+}
+
 /// shadcn-svelte's table demo with its first four invoices, the status in a
-/// badge, and rows to select by a click.
+/// badge, and rows to select by a click. The app sorts and filters its rows
+/// itself, before it shows them.
 fn table_group(ui: &mut egui::Ui, _: &mut GalleryState) {
-    // The selection lives in egui's memory: the gallery keeps no app
+    // The user's choice lives in egui's memory: the gallery keeps no app
     // state for it.
-    let key = egui::Id::unique("shadcn_egui::reference::table_selected");
-    let mut selected = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(1);
-    Table::new()
-        .columns([
-            Column::exact(100.0),
-            Column::auto(),
-            Column::auto(),
-            Column::auto().align(egui::Align::Max),
-        ])
-        .caption("A list of your recent invoices.")
-        .show(ui, |t| {
-            t.header(|r| {
-                for name in ["Invoice", "Status", "Method", "Amount"] {
-                    r.head(name);
-                }
-            });
-            for (i, [invoice, status, method, amount]) in [
-                ["INV001", "Paid", "Credit Card", "$250.00"],
-                ["INV002", "Pending", "PayPal", "$150.00"],
-                ["INV003", "Unpaid", "Bank Transfer", "$350.00"],
-                ["INV004", "Paid", "Credit Card", "$450.00"],
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let row = t.row().selected(i == selected).sense(egui::Sense::click());
-                let row = row.show(|r| {
-                    r.text(invoice);
-                    r.cell(|ui| ui.add(Badge::new(status).variant(BadgeVariant::Outline)));
-                    r.text(method);
-                    r.text(amount);
+    let key = egui::Id::unique("shadcn_egui::reference::table_choice");
+    let stored = ui.data(|d| d.get_temp::<TableChoice>(key));
+    let mut choice = stored.unwrap_or_else(|| TableChoice {
+        selected: Some("INV002"),
+        ..Default::default()
+    });
+    let TableChoice {
+        selected,
+        sort,
+        statuses,
+        view,
+    } = &mut choice;
+
+    let mut invoices = INVOICES.to_vec();
+    invoices.retain(|invoice| statuses.is_empty() || statuses.contains(&invoice.1));
+    match sort {
+        SortState::Unsorted => {}
+        SortState::Ascending => invoices.sort_by_key(|invoice| invoice.3),
+        SortState::Descending => invoices.sort_by_key(|invoice| std::cmp::Reverse(invoice.3)),
+    }
+
+    let columns = [
+        Column::exact(100.0)
+            .id("invoice")
+            .name("Invoice")
+            .hideable(false),
+        Column::auto().id("status").name("Status"),
+        Column::auto().id("method").name("Method"),
+        Column::auto()
+            .id("amount")
+            .name("Amount")
+            .align(egui::Align::Max),
+    ];
+    layout::vstack(ui, 16.0, |ui| {
+        ui.add(TableColumnsMenu::new("Columns", &columns, view));
+        Table::new()
+            .columns(columns)
+            .view(view)
+            .caption("A list of your recent invoices.")
+            .show(ui, |t| {
+                t.header(|r| {
+                    r.head("Invoice");
+                    let is_filtered = !statuses.is_empty();
+                    TableHead::new("Status")
+                        .show_filter(r, is_filtered, |ui| status_filter(ui, statuses));
+                    r.head("Method");
+                    let amount = TableHead::new("Amount").sort(*sort).show(r);
+                    if amount.sort_clicked() {
+                        *sort = match sort {
+                            SortState::Unsorted => SortState::Ascending,
+                            SortState::Ascending => SortState::Descending,
+                            SortState::Descending => SortState::Unsorted,
+                        };
+                    }
                 });
-                if row.response.clicked() {
-                    selected = i;
+                for &(number, status, method, amount) in &invoices {
+                    let row = t.row().selected(*selected == Some(number));
+                    let row = row.sense(egui::Sense::click()).show(|r| {
+                        r.text(number);
+                        r.cell(|ui| ui.add(Badge::new(status).variant(BadgeVariant::Outline)));
+                        r.text(method);
+                        r.text(dollars(amount));
+                    });
+                    if row.response.clicked() {
+                        *selected = Some(number);
+                    }
                 }
-            }
-            t.footer(|r| {
-                r.cell_span(3, |ui| {
-                    // `ui.label` would not take the footer's weight.
-                    let look = TextLook::resolve(ui, &[], State::NONE);
-                    look.label(ui, "Total", egui::TextWrapMode::Extend)
+                t.footer(|r| {
+                    r.cell_span(3, |ui| {
+                        // `ui.label` would not take the footer's weight.
+                        let look = TextLook::resolve(ui, &[], State::NONE);
+                        look.label(ui, "Total", egui::TextWrapMode::Extend)
+                    });
+                    r.text(dollars(invoices.iter().map(|invoice| invoice.3).sum()));
                 });
-                r.text("$1,200.00");
             });
-        });
-    ui.data_mut(|d| d.insert_temp(key, selected));
+    });
+    ui.data_mut(|d| d.insert_temp(key, choice));
+}
+
+/// The table's filter: a checkbox for each status.
+fn status_filter(ui: &mut egui::Ui, chosen: &mut Vec<&'static str>) {
+    layout::vstack(ui, 12.0, |ui| {
+        for status in ["Paid", "Pending", "Unpaid"] {
+            let mut on = chosen.contains(&status);
+            Field::new().horizontal().id_salt(status).show(ui, |ui| {
+                if ui.add(Checkbox::new(&mut on)).changed() {
+                    chosen.retain(|other| *other != status);
+                    if on {
+                        chosen.push(status);
+                    }
+                }
+                ui.add(FieldLabel::new(status));
+            });
+        }
+    });
+}
+
+/// An amount as the demo writes it.
+fn dollars(amount: u32) -> String {
+    match (amount / 1000, amount % 1000) {
+        (0, rest) => format!("${rest}.00"),
+        (thousands, rest) => format!("${thousands},{rest:03}.00"),
+    }
 }
 
 /// shadcn-svelte's avatar demos without images (the gallery installs no
