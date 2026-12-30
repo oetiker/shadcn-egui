@@ -1676,18 +1676,21 @@ fn focus_back_to_a_filter_does_not_scroll() {
             )
         };
         run(vec![]);
-        let button = run(vec![]).0.expect("a button").center();
-        run(common::click(button));
+        let button = run(vec![]).0.expect("a button");
+        run(common::click(button.center()));
         let mut seen = run(vec![]);
         let focus = seen.3;
         assert!(seen.2 && focus.is_some());
-        run(wheel(egui::pos2(600.0, 200.0), vec2(0.0, -200.0)));
+        // Wholly out of view it would close.
+        let by = button.center().y;
+        run(wheel(egui::pos2(600.0, 200.0), vec2(0.0, -by)));
         for _ in 0..30 {
             seen = run(vec![]);
         }
         assert!(seen.2, "still open");
         let scrolled = seen.1;
-        assert!(scrolled > 150.0, "out of view: {scrolled}");
+        let place = seen.0.expect("a button");
+        assert!(place.top() < 0.0 && place.bottom() > 0.0, "partly: {place}");
         run(if by_click {
             common::click(egui::pos2(700.0, 700.0))
         } else {
@@ -2922,6 +2925,103 @@ fn a_finger_beside_a_resting_mouse_pans() {
             }
         }
     }
+}
+
+impl Movable {
+    /// Whether nothing asks for another frame.
+    fn rests(&self) -> bool {
+        let root = &self.out.viewport_output[&egui::ViewportId::ROOT];
+        root.repaint_delay > std::time::Duration::from_secs(1)
+    }
+}
+
+/// The popover of a button closes when the button is wholly out of view, no
+/// earlier, and the button gets the focus where it is.
+#[test]
+fn a_popover_goes_with_its_button() {
+    for (button, sideways) in [("Columns", false), ("Filter C", false), ("Filter C", true)] {
+        for inside in [false, true] {
+            let what = format!("{button} {sideways} {inside}");
+            // Sideways the column has been moved to the first place.
+            let mut app = Movable::new(|app| {
+                app.page = !sideways;
+                if sideways {
+                    app.width = 150.0;
+                    app.view.set_order(["c", "a", "b", "d"]);
+                }
+            });
+            app.click(button);
+            app.idle(20);
+            if inside && button == "Columns" {
+                app.run(tab_key(false));
+                app.idle(1);
+                assert_eq!(app.focus(), "A");
+            }
+            let left = app.cell('C').left();
+            let (at, by) = if sideways {
+                // Not on the row: the popover covers it.
+                (app.head('C'), vec2(-4.0, 0.0))
+            } else {
+                (egui::pos2(400.0, 700.0), vec2(0.0, -4.0))
+            };
+            // How much of the button shows.
+            let shows = |app: &Movable| {
+                let place = app.place(button);
+                if sideways {
+                    place.right() - left
+                } else {
+                    place.bottom()
+                }
+            };
+            let (mut partly, mut frames) = (0, 0);
+            while shows(&app) > -30.0 {
+                app.run(wheel(at, by));
+                let shows = shows(&app);
+                if shows > 4.0 {
+                    assert!(app.is_open(), "{what}: {shows}");
+                    partly += usize::from(shows < 20.0);
+                } else if shows < -4.0 {
+                    assert!(!app.is_open(), "{what}: {shows}");
+                }
+                frames += 1;
+                assert!(frames < 200, "{what}: it does not scroll");
+            }
+            assert!(partly > 0, "{what}");
+            app.idle(60);
+            assert_eq!(app.focus(), button, "{what}");
+            let place = app.place(button);
+            app.idle(10);
+            assert_eq!(app.place(button), place, "{what}");
+            assert!(shows(&app) < -30.0, "{what}: the focus scrolled");
+            assert!(app.rests() && !app.is_open(), "{what}");
+            // The key brings the button back with its popover.
+            app.run(key(Key::Enter));
+            app.idle(60);
+            assert!(app.is_open() && shows(&app) > 20.0, "{what}");
+        }
+    }
+}
+
+/// The text of a head is out of view, its filter button partly in view.
+#[test]
+fn a_filter_button_that_is_partly_visible_opens() {
+    let mut app = Movable::new(|app| {
+        app.width = 150.0;
+        app.view.set_order(["c", "a", "b", "d"]);
+    });
+    let left = app.cell('C').left();
+    let at = app.cell('C').center();
+    while app.place("Filter C").left() > left - 10.0 {
+        app.run(wheel(at, vec2(-4.0, 0.0)));
+        app.idle(10);
+    }
+    let place = app.place("Filter C");
+    assert!(place.right() > left + 5.0, "{place}");
+    let at = egui::pos2((left + place.right()) / 2.0, place.center().y);
+    app.run(common::pointer_down(at));
+    app.run(common::pointer_up(at));
+    app.idle(20);
+    assert!(app.is_open());
 }
 
 fn many() -> Vec<String> {

@@ -8,8 +8,9 @@ use super::TableRowUi;
 use crate::components::button::{Button, ButtonBox, ButtonSize, ButtonVariant};
 use crate::components::popover::Popover;
 use crate::components::scroll_area::focus_without_scroll;
-use crate::components::shared::{content_ui, part_ui};
+use crate::components::shared::{content_ui, part_ui, scroll_animation};
 use crate::components::text::TextLook;
+use crate::kept;
 use crate::style::{pick, Prop, Recipe, Rule, State, TextSize, When};
 use crate::Theme;
 use egui::accesskit::SortDirection;
@@ -135,7 +136,9 @@ impl TableHead {
     ///
     /// It opens a [`Popover`] with what `add` draws; `add` runs only while that
     /// is open. A click outside or Escape closes it and gives the focus back to
-    /// the button, unless the click gave it to another control. Hiding the column
+    /// the button, unless the click gave it to another control. It also closes
+    /// when the button is scrolled wholly out of view, by the table or the page,
+    /// and the focus goes to the button without scrolling back. Hiding the column
     /// closes it too.
     ///
     /// egui keeps one popup open per window, so the filter cannot hold a widget
@@ -443,7 +446,8 @@ fn show_filter_at<R>(
 }
 
 /// A `button` and the popover it opens, with `add` while that is open, which
-/// gets the button's box. The focus comes back to the button when it closes.
+/// gets the button's box. The focus comes back to the button when it closes, as it
+/// also does when the button leaves the view.
 pub(super) fn popover_button<R>(
     ui: &mut Ui,
     button: Button,
@@ -455,10 +459,33 @@ pub(super) fn popover_button<R>(
     let was_open = Popup::is_id_open(&ctx, popup);
     let trigger = ui.add(button.expanded(was_open));
     debug_assert_eq!(popup, Popup::default_response_id(&trigger));
-    let inner = Popover::new(&trigger).show(|ui| add(ui, trigger.rect));
+    let leaves = !ui.is_sizing_pass() && leaves_view(ui, &trigger, popup, was_open);
+    if leaves {
+        Popup::close_id(&ctx, popup);
+    }
+    let inner = (!leaves)
+        .then(|| Popover::new(&trigger).show(|ui| add(ui, trigger.rect)))
+        .flatten();
     let closed = was_open && !Popup::is_id_open(&ctx, popup);
     return_focus(&trigger, popup, closed);
     (trigger, inner)
+}
+
+/// Whether the `trigger` of the `popup`, which `is_open` since an earlier pass, has
+/// just left the view. A key can open the popup of a button that has the focus out
+/// of view: that brings the button back.
+fn leaves_view(ui: &Ui, trigger: &Response, popup: Id, is_open: bool) -> bool {
+    // Not `Ui::is_rect_visible`, which is false in each pass that egui discards.
+    let is_in_view = ui.clip_rect().intersect(trigger.rect).is_positive();
+    let was_in_view = kept::with(
+        ui.ctx(),
+        popup.with("shadcn_egui::table::in_view"),
+        |slot: &mut Option<bool>, _, _| slot.replace(is_in_view),
+    );
+    if !is_in_view && !is_open && trigger.clicked() {
+        trigger.scroll_to_me_animation(None, scroll_animation(ui));
+    }
+    is_open && !is_in_view && was_in_view == Some(true)
 }
 
 /// Gives the focus back to the `trigger` one pass after its `popup` `closed`,

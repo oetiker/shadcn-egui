@@ -6,7 +6,6 @@
 //! window it is still laid out, so Tab gets into the rows and answers arrive;
 //! farther away, unless it has the focus, all of it stands still.
 
-use egui::Popup;
 use shadcn_egui::components::badge::{Badge, BadgeVariant};
 use shadcn_egui::components::button::{Button, ButtonVariant};
 use shadcn_egui::components::checkbox::Checkbox;
@@ -36,6 +35,9 @@ const FILTER_GAP: f32 = 12.0;
 const CONTROL_WIDTH: f32 = 224.0;
 /// The height of the table (`h-96`).
 const TABLE_HEIGHT: f32 = 384.0;
+
+/// Why a request fails.
+const UNAVAILABLE: &str = "503 Service Unavailable";
 
 const STATUSES: [&str; 3] = ["Paid", "Pending", "Unpaid"];
 /// The statuses of the payments, as places in [`STATUSES`], over and over: the
@@ -189,7 +191,7 @@ impl Server {
         self.requests += 1;
         self.list = Some((request.list, query));
         let message = if self.random() < self.failures {
-            let why = "503 Service Unavailable".to_owned();
+            let why = UNAVAILABLE.to_owned();
             Message::Failed(request.id, RowFailure::Retry(why))
         } else {
             Message::Answer(request.id, self.window(request, query))
@@ -378,31 +380,42 @@ impl RemoteTable {
     fn state(&mut self, ui: &mut egui::Ui) {
         let above = self.rows.new_above();
         let mut to_top = false;
-        layout::wrap_row(ui, BADGE_GAP, |ui| {
-            // Always there and first, so neither it nor the table moves when
-            // rows come.
-            let button = Button::new("Show new rows")
-                .icon(lucide::ARROW_UP)
-                .variant(ButtonVariant::Outline);
-            to_top = ui.add_enabled(above > 0, button).clicked();
-            let menu = ui.add(TableColumnsMenu::new("Columns", &columns(), &mut self.view));
-            // A popover stays open while the page scrolls. Without its button it
-            // would hang at the edge of the window.
-            if is_out_of_view(ui, menu.rect) {
-                Popup::close_id(ui.ctx(), Popup::default_response_id(&menu));
-            }
-            let count = self.rows.count().map_or("…".to_owned(), |n| n.to_string());
-            for text in [
-                format!("Rows: {count}"),
-                format!("Requests: {}", self.server.requests),
-                format!("New above: {above}"),
-            ] {
-                ui.add(Badge::new(text).variant(BadgeVariant::Outline));
-            }
-            // The table does not say why rows are missing.
-            if let Some(why) = self.rows.error() {
-                ui.add(Badge::new(why).variant(BadgeVariant::Destructive));
-            }
+        let count = self.rows.count().map_or("…".to_owned(), |n| n.to_string());
+        let outline = |text: String| Some(Badge::new(text).variant(BadgeVariant::Outline));
+        let error = |why: &str| Badge::new(why).variant(BadgeVariant::Destructive);
+        let badges = [
+            outline(format!("Rows: {count}")),
+            outline(format!("Requests: {}", self.server.requests)),
+            outline(format!("New above: {above}")),
+            self.rows.error().map(error),
+        ];
+        let longest = [
+            outline("Rows: 00000000".to_owned()),
+            outline("Requests: 00000".to_owned()),
+            outline("New above: 000000".to_owned()),
+            Some(error(UNAVAILABLE)),
+        ];
+        let sizes = longest.into_iter().flatten().map(|b| size_of(ui, b));
+        let room = wrapped_height(&sizes.collect::<Vec<_>>(), ui.available_width());
+        layout::vstack(ui, BADGE_GAP, |ui| {
+            layout::wrap_row(ui, BADGE_GAP, |ui| {
+                let button = Button::new("Show new rows")
+                    .icon(lucide::ARROW_UP)
+                    .variant(ButtonVariant::Outline);
+                to_top = ui.add_enabled(above > 0, button).clicked();
+                ui.add(TableColumnsMenu::new("Columns", &columns(), &mut self.view));
+            });
+            // Room for the lines of the longest texts: the table stands still
+            // while the count is loading, and with an error.
+            layout::vstack(ui, 0.0, |ui| {
+                ui.set_min_height(room);
+                layout::wrap_row(ui, BADGE_GAP, |ui| {
+                    // The last one: the table does not say why rows are missing.
+                    for badge in badges.into_iter().flatten() {
+                        ui.add(badge);
+                    }
+                });
+            });
         });
         if to_top {
             self.rows.scroll_to_first();
@@ -430,12 +443,7 @@ impl RemoteTable {
                     query.oldest_first ^= number.sort_clicked();
                     let status = TableHead::new("Status");
                     let is_filtered = query.is_filtered();
-                    let status = status.show_filter(r, is_filtered, |ui| statuses(ui, query));
-                    // As with the menu: `inner` is there while the filter is open.
-                    let head = status.response.filter(|_| status.inner.is_some());
-                    if head.is_some_and(|head| is_out_of_view(r, head.rect)) {
-                        Popup::close_all(r.ctx());
-                    }
+                    status.show_filter(r, is_filtered, |ui| statuses(ui, query));
                     r.head("Method");
                     r.head("Amount");
                 });
@@ -478,11 +486,24 @@ fn statuses(ui: &mut egui::Ui, query: &mut Query) {
     });
 }
 
-/// Whether the page or the table has scrolled this out of view.
-/// `Ui::is_rect_visible` would not do: it sees nothing in a pass that egui
-/// discards, such as the one that opens a popover.
-fn is_out_of_view(ui: &egui::Ui, place: egui::Rect) -> bool {
-    !ui.clip_rect().intersects(place)
+/// The size of a badge, which does not show.
+fn size_of(ui: &mut egui::Ui, badge: Badge) -> egui::Vec2 {
+    let builder = egui::UiBuilder::new().id_salt("size").invisible();
+    ui.new_child(builder.sizing_pass()).add(badge).rect.size()
+}
+
+/// The height of badges of these sizes in a `wrap_row` of this width.
+fn wrapped_height(badges: &[egui::Vec2], width: f32) -> f32 {
+    let line = badges.iter().map(|size| size.y).fold(0.0, f32::max);
+    let (mut height, mut x) = (line, 0.0);
+    for size in badges {
+        if x > 0.0 && x + size.x > width {
+            height += BADGE_GAP + line;
+            x = 0.0;
+        }
+        x += size.x + BADGE_GAP;
+    }
+    height
 }
 
 /// Whether this is in the window, or within one height of the window from it.
@@ -748,7 +769,8 @@ mod tests {
         click(&mut h, Role::Button, "Filter Status");
         // It stays open over a choice.
         click(&mut h, Role::CheckBox, "Pending");
-        assert!(statuses(&h).iter().all(|status| status == "Pending"));
+        let shown = statuses(&h);
+        assert!(shown.len() > 5 && shown.iter().all(|status| status == "Pending"));
         h.get_by_label("Rows: 200000");
         click(&mut h, Role::CheckBox, "Unpaid");
         let shown = statuses(&h);
@@ -770,7 +792,9 @@ mod tests {
         let is_paid = |key: &u64| payment(*key).status == "Paid";
         let paid = (RECORDS..RECORDS + new).filter(is_paid).count() as u64;
         h.get_by_label(&format!("Rows: {}", 400_000 + new - paid));
-        assert!(paid > 0 && !statuses(&h).iter().any(|status| status == "Paid"));
+        let shown = statuses(&h);
+        assert!(paid > 0 && shown.len() > 5);
+        assert!(!shown.iter().any(|status| status == "Paid"));
 
         // Without a choice all are there again.
         click(&mut h, Role::Button, "Filter Status");
@@ -891,6 +915,81 @@ mod tests {
                 assert_eq!(state(&h), left, "{button}");
                 assert_eq!(delay(&h), Duration::MAX, "{button}");
             }
+        }
+    }
+
+    /// From the button above the badges to the head of the table.
+    fn state_height<S>(h: &Harness<'_, S>) -> f32 {
+        let head = control_named(h, Role::Button, "Payment").rect();
+        head.top() - h.get_by_label("Show new rows").rect().top()
+    }
+
+    /// The table stands where it was. A table that does not scroll sideways, as
+    /// an empty one in a narrow window, draws its head a part of a pixel off.
+    #[track_caller]
+    fn assert_stands<S>(h: &Harness<'_, S>, before: f32, what: &str) {
+        let now = state_height(h);
+        assert!((now - before).abs() < 0.5, "{what}: {before} to {now}");
+    }
+
+    /// Whatever the badges tell, the table stands still below them.
+    #[test]
+    fn the_table_does_not_move() {
+        for width in (280..=620).step_by(10).chain([900, 1200]) {
+            let size = egui::vec2(width as f32, 700.0);
+            let mut section = RemoteTable::new();
+            section.inserts = 0.0;
+            let mut h = harness(0.1, size, section, |ui, s| s.show(ui));
+            h.run_steps(10);
+            let before = state_height(&h);
+            let watch = |h: &mut Section, what: &str| {
+                for _ in 0..8 {
+                    h.step();
+                    assert_stands(h, before, &format!("{width}: {what}"));
+                }
+            };
+            control_named(&h, Role::Button, "Payment").click();
+            watch(&mut h, "sort");
+            control_named(&h, Role::Button, "Filter Status").click();
+            watch(&mut h, "open");
+            for status in STATUSES {
+                control_named(&h, Role::CheckBox, status).click();
+                watch(&mut h, status);
+            }
+            h.key_press(egui::Key::Escape);
+            h.state_mut().failures = 100.0;
+            control_named(&h, Role::Button, "Payment").click();
+            watch(&mut h, "failure");
+            assert!(h.query_by_label("503 Service Unavailable").is_some());
+            h.state_mut().failures = 0.0;
+            for count in [0, 7, 99_999_999] {
+                h.state_mut().server.count = count;
+                h.state_mut().server.requests = count / 10_000;
+                h.state_mut().rows.reset();
+                watch(&mut h, &count.to_string());
+            }
+        }
+    }
+
+    /// Nor in the whole gallery, in windows where the badges once lost a line
+    /// while the count was loading.
+    #[test]
+    fn the_table_does_not_move_in_the_gallery() {
+        for width in [390.0, 402.0, 412.0, 940.0] {
+            let mut h = gallery(0.1, egui::vec2(width, 900.0));
+            h.state_mut().open("#remote-table");
+            h.run_steps(20);
+            let loads = |h: &Harness<'_, Gallery>| h.query_by_label("Rows: 1000000").is_none();
+            assert!(!loads(&h), "{width}");
+            let before = state_height(&h);
+            control_named(&h, Role::Button, "Payment").click();
+            let mut loading = 0;
+            for _ in 0..12 {
+                h.step();
+                loading += usize::from(loads(&h));
+                assert_stands(&h, before, &width.to_string());
+            }
+            assert!(loading > 0 && !loads(&h), "{width}: {loading}");
         }
     }
 
