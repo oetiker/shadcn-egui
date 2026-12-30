@@ -655,6 +655,34 @@ fn tab_into_a_scrolled_body_keeps_the_view() {
     }
 }
 
+/// A table that did not show for a minute, as in a tab, opens at its place,
+/// also at the end of the list, and at its entries in a list that changed.
+#[test]
+fn a_table_hidden_for_a_minute_keeps_its_place() {
+    fn hide(app: &mut App) {
+        for _ in 0..3 {
+            app.time += 20.0;
+            let raw = egui::RawInput {
+                time: Some(app.time),
+                ..Default::default()
+            };
+            drop(common::no_textures(app.ctx.run_ui(raw, |_| ())));
+        }
+    }
+    for row in [500, M - 1] {
+        let mut app = App::at(M, row);
+        let before = app.rest();
+        hide(&mut app);
+        assert_eq!(app.text(vec![]).first(), before.first());
+        assert_eq!(app.rest().first(), before.first());
+    }
+    let mut log = Log::at(1000, 500);
+    let before = log.rest().first();
+    hide(&mut log.app);
+    log.insert(0, 30);
+    assert_eq!(log.frame(vec![]).first(), before);
+}
+
 /// An app that has a pass discarded in every frame sleeps with a table in it, as
 /// with a button alone. egui paints nothing in a pass that it will discard.
 #[test]

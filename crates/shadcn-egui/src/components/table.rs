@@ -42,6 +42,7 @@ pub use view::TableView;
 use crate::components::scroll_area::{scrolls_down, ScrollArea};
 use crate::components::shared::{on_pixels, part_painter, part_ui, RecipeBox};
 use crate::components::text::TextLook;
+use crate::kept;
 use crate::layout;
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len, Prop, Recipe, State, Style};
@@ -326,7 +327,12 @@ impl<'a> Table<'a> {
             variant: theme.resolve(variant),
             theme,
         });
-        let old = ui.data(|d| d.get_temp::<Memory>(id));
+        // An outer sizing pass may leave it as it is.
+        let old = if ui.is_sizing_pass() {
+            kept::get::<Memory>(ui.ctx(), id)
+        } else {
+            kept::take::<Memory>(ui.ctx(), id)
+        };
         let body = old.as_ref().map(|old| old.body.clone());
         let held = row::pointer_held(ui.ctx());
         let declared = old
@@ -521,7 +527,7 @@ impl<'a> Table<'a> {
         }
         if keeps {
             state.keep_basis(ui.ctx());
-            ui.data_mut(|d| d.insert_temp(id, state.next));
+            kept::set(ui.ctx(), id, state.next);
             if state.redo {
                 another_pass(ui.ctx(), "a table's columns or rows changed");
             }

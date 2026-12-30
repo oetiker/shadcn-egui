@@ -82,6 +82,8 @@ pub(super) struct Window {
     pub(super) shown: bool,
     pub(super) count: u64,
     pub(super) bottom: f32,
+    /// The height of what stands below the body.
+    pub(super) below: f32,
     /// The rows stand in another place than in the last pass.
     pub(super) moving: bool,
     /// The number of rows is not known yet, and `count` those in view.
@@ -108,8 +110,6 @@ struct Basis {
 pub(super) struct BodyMemory {
     /// `None` without rows.
     basis: Option<Basis>,
-    /// The height of what stands below the body: the footer, the caption.
-    below: f32,
     /// The first row in view, how far it is scrolled out, and the screen x
     /// of the rows.
     place: Option<(u64, f32, f32)>,
@@ -123,7 +123,8 @@ pub(super) struct BodyMemory {
 
 /// Where the view of a windowed body stands. It is kept in every pass, as
 /// the scroll area keeps its place, also where the rest of the table's
-/// memory is not (an outer sizing pass): a shift counts for both or none.
+/// memory is not (an outer sizing pass): a shift counts for both or none. And
+/// it is kept for a table that did not show for a while, as in a tab.
 #[derive(Clone, Copy, Debug, Default)]
 struct Stand {
     /// The first row in view and the points of it that are scrolled out.
@@ -133,6 +134,10 @@ struct Stand {
     /// The widths are those of the rows before a reset. They hold until rows
     /// of the new list are measured.
     old_widths: bool,
+    /// The height of what stands below the body: the footer, the caption.
+    /// Without it a table that comes back would have another view, and at the
+    /// list's end another place.
+    below: f32,
 }
 
 /// The way of the view to the list's top.
@@ -248,20 +253,23 @@ impl TableState {
     pub(super) fn end_window(&mut self, ui: &Ui) {
         if self.window.shown {
             let below = ui.cursor().top() - self.window.bottom;
-            self.redo |= (below - self.prev.body.below).abs() > TOLERANCE;
-            self.next.body.below = below;
+            let old = Stand::load(ui.ctx(), self.id).below;
+            self.redo |= (below - old).abs() > TOLERANCE;
+            self.window.below = below;
         }
     }
 
-    /// Notes what the widths were measured with.
+    /// Notes what the widths were measured with, and the height below the body.
     pub(super) fn keep_basis(&mut self, ctx: &egui::Context) {
-        if self.window.count == 0 {
+        if !self.window.shown {
             return;
         }
-        if self.renews_widths() {
-            let mut stand = Stand::load(ctx, self.id);
-            stand.old_widths = false;
-            ctx.data_mut(|d| d.insert_temp(self.id, stand));
+        let mut stand = Stand::load(ctx, self.id);
+        stand.below = self.window.below;
+        stand.old_widths &= !self.renews_widths();
+        ctx.data_mut(|d| d.insert_temp(self.id, stand));
+        if self.window.count == 0 {
+            return;
         }
         let basis = Basis {
             theme: theme_generation(ctx),
@@ -322,7 +330,8 @@ pub(crate) fn show_body(
     let above = min.y - table.window.top;
     let height = table.looks.windowed_row(ui, table.window.row_height);
     let least = if table.window.least_row { height } else { 0.0 };
-    let room = (room - above - table.prev.body.below).max(least);
+    let mut stand = Stand::load(ui.ctx(), table.id);
+    let room = (room - above - stand.below).max(least);
     let fill = (room / height).ceil().max(1.0) as u64; // behaviour-ok: at least a row
     let count = body.count.unwrap_or(fill);
     let endless = body.count.is_none();
@@ -344,7 +353,6 @@ pub(crate) fn show_body(
     let reveal = body
         .focus_row
         .filter(|row| table.prev.body.reveal && row.1 < count);
-    let mut stand = Stand::load(area.ctx(), table.id);
     stand.old_widths |= body.reset;
     table.window.old_widths = stand.old_widths;
     let now = area.input(|i| i.time);

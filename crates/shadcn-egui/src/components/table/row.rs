@@ -164,7 +164,7 @@ impl TableRow<'_> {
         // The row is as high as its cells were in the previous pass, so
         // its rectangle is known before they run; a new row starts with
         // the height of a line of text.
-        let prev = table.prev.rows.get(&key).cloned();
+        let prev = table.prev.rows.remove(&key);
         let pass = ui.ctx().cumulative_pass_nr();
         let born = prev.as_ref().map_or(pass, |row| row.born);
         // A row that was scrolled away and comes back is a new one: it does

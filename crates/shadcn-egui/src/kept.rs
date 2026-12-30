@@ -106,6 +106,12 @@ pub(crate) fn get<T: Clone + Send + Sync + 'static>(ctx: &Context, id: Id) -> Op
     with(ctx, id, |slot, _, _| slot.clone())
 }
 
+/// Takes the value under `id` out, for one that is put back with [`set`] in the
+/// same pass: large ones need no copy.
+pub(crate) fn take<T: Clone + Send + Sync + 'static>(ctx: &Context, id: Id) -> Option<T> {
+    with(ctx, id, |slot, _, _| slot.take())
+}
+
 /// Keeps `value` under `id`.
 pub(crate) fn set<T: Clone + Send + Sync + 'static>(ctx: &Context, id: Id, value: T) {
     with(ctx, id, |slot, _, _| *slot = Some(value));
@@ -119,21 +125,22 @@ where
     with(ctx, id, |slot, _, _| f(slot.get_or_insert_default()))
 }
 
+/// The entries of type `T` in the root viewport and the room for them.
+#[cfg(test)]
+pub(crate) fn size<T: Clone + Send + Sync + 'static>(ctx: &Context) -> (usize, usize) {
+    ctx.data_mut(|d| {
+        let all = d.get_temp_mut_or_default::<PerViewport<Kept<T>>>(kept_id());
+        all.get(egui::ViewportId::ROOT)
+            .map_or((0, 0), |kept| (kept.of.len(), kept.of.capacity()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::components::table::{Column, Table};
     use crate::layout;
     use egui::{Align, RawInput, Ui, ViewportId};
-
-    /// The entries of type `T` in the root viewport and the room for them.
-    fn size<T: Clone + Send + Sync + 'static>(ctx: &Context) -> (usize, usize) {
-        ctx.data_mut(|d| {
-            let all = d.get_temp_mut_or_default::<PerViewport<Kept<T>>>(kept_id());
-            all.get(ViewportId::ROOT)
-                .map_or((0, 0), |kept| (kept.of.len(), kept.of.capacity()))
-        })
-    }
 
     fn frame(ctx: &Context, viewport: ViewportId, time: f64, mut add: impl FnMut(&mut Ui)) {
         let mut input = RawInput {

@@ -99,3 +99,38 @@ impl Memory {
         order.iter().all(measured)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Memory;
+    use crate::components::table::{Column, Table};
+    use crate::kept;
+    use egui::RawInput;
+
+    /// What tables that are gone measured, a row at a time, goes with them. One
+    /// in view stays.
+    #[test]
+    fn tables_that_are_gone_leave_nothing() {
+        let ctx = egui::Context::default();
+        crate::Theme::vega().apply(&ctx);
+        let frame = |time: f64, tables: std::ops::Range<usize>| {
+            let input = RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                for table in tables.clone() {
+                    let table = Table::new().columns([Column::auto()]).id_salt(table);
+                    table.show(ui, |t| t.row().show(|r| r.text("A")));
+                }
+            })
+            .drop_without_applying_deltas();
+            kept::size::<Memory>(&ctx).0
+        };
+        assert_eq!(frame(1.0, 0..50), 50);
+        frame(2.0, 0..1);
+        frame(20.0, 0..1);
+        frame(40.0, 0..1);
+        assert_eq!(frame(60.0, 0..1), 1);
+    }
+}
