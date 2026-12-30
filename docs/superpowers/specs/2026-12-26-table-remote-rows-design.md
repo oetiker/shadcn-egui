@@ -500,10 +500,11 @@ and the visible rows and gets back when to wake. So it is tested without a `Ui`.
 `Theme` sets `Visuals::table`: `striped: false`; header and row lines from the border
 role at the style's width; hover `muted/50`; selected `muted`; no column lines; the
 cell margin from the style's cell padding. The code that keeps hairlines sharp
-per window scale (`set_hairline`) covers these lines too. A test renders one `TableBuilder` table.
-Limit, for the docs: `egui_extras` paints the text of a selected row in the
-selection's stroke colour, which the theme shares with other widgets, and it
-shows the hover fill only in a table with an interactive `TableBuilder::sense`, such as `Sense::click()`.
+per window scale (`set_line_widths`) covers these lines too. A test renders one
+`TableBuilder` table. Limit, for the docs: `egui_extras` paints the text of a
+selected row in the selection's stroke colour, which the theme shares with other
+widgets, and it shows the hover fill only in a table with an interactive
+`TableBuilder::sense`, such as `Sense::click()`.
 
 ## 6. Work
 

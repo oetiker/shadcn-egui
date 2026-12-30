@@ -76,8 +76,9 @@ impl Invoices {
         }
 
         // The table does not say why rows are missing. The line stays while
-        // there is no error, so that the table does not move.
-        ui.label(self.rows.error().unwrap_or_default());
+        // there is no error and never wraps, so that the table does not move.
+        // Under the pointer it shows a cut text in full.
+        ui.add(egui::Label::new(self.rows.error().unwrap_or_default()).truncate());
         Table::new().columns([Column::auto(), Column::remainder()]).show(ui, |t| {
             t.header(|r| {
                 r.head("Invoice");
