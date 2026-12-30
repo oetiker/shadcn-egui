@@ -495,17 +495,20 @@ fn extras_table_hairline_follows_scale() {
         }
     }
 
-    // The row line has the recipe's width, also where the theme's hairline
-    // (`Metrics::border`) is another one.
+    // The table's lines have the recipe's width, also where the theme's
+    // hairline (`Metrics::border`) is another one.
     let mut t = Theme::vega();
     t.metrics.border = 3.0;
     let ctx = egui::Context::default();
     t.apply(&ctx);
     for ppp in [1.0, 1.5, 2.0, 1.0] {
         hairlines(&ctx, ppp);
-        let table = table_of(&ctx, egui::Theme::Dark);
         let device = (ppp * 1.0_f32).floor();
-        assert_eq!(table.row_stroke.width * ppp, device, "{ppp}");
+        for mode in [egui::Theme::Dark, egui::Theme::Light] {
+            let table = table_of(&ctx, mode);
+            assert_eq!(table.row_stroke.width * ppp, device, "{mode:?} {ppp}");
+            assert_eq!(table.header_stroke.width * ppp, device, "{mode:?} {ppp}");
+        }
     }
 }
 

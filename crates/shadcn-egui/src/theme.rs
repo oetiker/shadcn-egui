@@ -1302,8 +1302,8 @@ impl Theme {
             }
             d.insert_temp(generation_id(), generation);
             d.insert_temp(theme_id(), self.clone());
-            d.insert_temp(hairline_id(), lines);
-            d.insert_temp(hairline_id().with(viewport), lines);
+            d.insert_temp(line_widths_id(), lines);
+            d.insert_temp(line_widths_id().with(viewport), lines);
             (changed, repeat)
         });
         // The styles are the context's: other viewports drew in the old
@@ -1506,8 +1506,8 @@ struct LineWidths {
     table_row: f32,
 }
 
-fn hairline_id() -> egui::Id {
-    egui::Id::unique("shadcn_egui::hairline")
+fn line_widths_id() -> egui::Id {
+    egui::Id::unique("shadcn_egui::line_widths")
 }
 
 /// The ink of Chrome's grayscale anti-aliasing: light text on dark takes
@@ -1788,7 +1788,7 @@ fn forget_closed_viewports(ctx: &egui::Context, current: egui::ViewportId, pass:
             d.get_temp_mut_or_default::<AppliedThemes>(id).remove(&v);
             d.remove::<PassStart>(pass_mode_id(v));
             d.remove::<u64>(heading_checked_id(v));
-            d.remove::<LineWidths>(hairline_id().with(v));
+            d.remove::<LineWidths>(line_widths_id().with(v));
             d.remove::<egui::Id>(crate::components::shared::space_id(v));
         }
     });
@@ -1869,7 +1869,7 @@ pub(crate) fn icon_snap(ctx: &egui::Context) -> bool {
 
 /// Every stroke [`Theme::apply`] gives the theme's hairline (`border`), and
 /// the row lines of its tables.
-fn set_hairline(v: &mut egui::Visuals, lines: LineWidths) {
+fn set_line_widths(v: &mut egui::Visuals, lines: LineWidths) {
     v.table.header_stroke.width = lines.table_row;
     v.table.row_stroke.width = lines.table_row;
     let width = lines.hairline;
@@ -1927,9 +1927,9 @@ impl egui::plugin::Plugin for ThemeHooks {
         crate::components::text::keep_probe(ui.ctx());
         #[cfg(test)]
         hook_tests::count();
-        if let Some(lines) = snap_hairline(ui.ctx()) {
+        if let Some(lines) = snap_line_widths(ui.ctx()) {
             // The root ui was built before this hook ran.
-            set_hairline(&mut ui.style_mut().visuals, lines);
+            set_line_widths(&mut ui.style_mut().visuals, lines);
         }
         #[cfg(test)]
         hook_tests::count();
@@ -1956,15 +1956,15 @@ impl egui::plugin::Plugin for ThemeHooks {
 /// they hold the width of the window whose scale changed last, rather
 /// than one rewritten in every pass, which would undo the app's own
 /// stroke widths.
-fn snap_hairline(ctx: &egui::Context) -> Option<LineWidths> {
+fn snap_line_widths(ctx: &egui::Context) -> Option<LineWidths> {
     let theme = ctx.data(|d| d.get_temp::<Theme>(theme_id()))?;
     let lines = theme.line_widths(ctx.pixels_per_point());
     // Outside the closures: `viewport_id` locks the context.
-    let mine = hairline_id().with(ctx.viewport_id());
+    let mine = line_widths_id().with(ctx.viewport_id());
     let (own, last) = ctx.data(|d| {
         (
             d.get_temp::<LineWidths>(mine),
-            d.get_temp::<LineWidths>(hairline_id()),
+            d.get_temp::<LineWidths>(line_widths_id()),
         )
     });
     if own.or(last) == Some(lines) {
@@ -1975,9 +1975,9 @@ fn snap_hairline(ctx: &egui::Context) -> Option<LineWidths> {
     }
     ctx.data_mut(|d| {
         d.insert_temp(mine, lines);
-        d.insert_temp(hairline_id(), lines);
+        d.insert_temp(line_widths_id(), lines);
     });
-    ctx.all_styles_mut(|s| set_hairline(&mut s.visuals, lines));
+    ctx.all_styles_mut(|s| set_line_widths(&mut s.visuals, lines));
     Some(lines)
 }
 
@@ -2033,7 +2033,7 @@ mod hook_tests {
 mod viewport_tests {
     use super::Theme;
     use super::{
-        applied_themes_id, hairline_id, heading_checked_id, pass_mode_id, AppliedThemes,
+        applied_themes_id, heading_checked_id, line_widths_id, pass_mode_id, AppliedThemes,
         LineWidths, PassStart,
     };
     use std::cell::{Cell, RefCell};
@@ -2113,7 +2113,7 @@ mod viewport_tests {
             ctx.data(|d| {
                 d.get_temp::<PassStart>(pass_mode_id(window(n))).is_some()
                     || d.get_temp::<u64>(heading_checked_id(window(n))).is_some()
-                    || d.get_temp::<LineWidths>(hairline_id().with(window(n)))
+                    || d.get_temp::<LineWidths>(line_widths_id().with(window(n)))
                         .is_some()
             })
         });
