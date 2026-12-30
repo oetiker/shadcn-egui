@@ -16,6 +16,7 @@ use crate::style::{pick, pick_len, Recipe, State, TextAlign};
 use egui::accesskit::{self, Role};
 use egui::emath::GuiRounding as _;
 use egui::layers::ShapeIdx;
+use egui::text_edit::TextEditState;
 use egui::{
     Align, Id, InnerResponse, Layout, Rect, Response, Sense, TextWrapMode, Ui, UiBuilder, Vec2,
     WidgetInfo, WidgetText,
@@ -335,6 +336,29 @@ fn read_as_shown(row: &Ui, mut nodes: Vec<(usize, accesskit::NodeId)>) {
     });
 }
 
+/// The text field in `rect` that has the focus, with its state.
+fn focused_field(ctx: &egui::Context, rect: Rect) -> Option<(Id, TextEditState)> {
+    let id = ctx.memory(|m| m.focused())?;
+    let field = ctx.read_response(id)?.rect;
+    if !rect.intersects(field) {
+        return None;
+    }
+    Some((id, TextEditState::load(ctx, id)?))
+}
+
+/// What the widgets of `layer` from the `first` on react to: it tells a
+/// slider from a progress bar, which paint no text and both fill their room.
+fn senses(ctx: &egui::Context, layer: egui::LayerId, first: usize) -> Vec<u8> {
+    ctx.viewport(|v| {
+        let widgets = v.this_pass.widgets.get_layer(layer).skip(first);
+        let senses = widgets.map(|widget| widget.sense);
+        senses
+            .filter(|s| s.interactive())
+            .map(|s| s.bits())
+            .collect()
+    })
+}
+
 /// Whether the pointer is held, or was released in this frame: a widget that
 /// is measured then would take the pointer's place for a value. egui tells of
 /// a release in the frame's first pass only.
@@ -445,7 +469,8 @@ impl TableRowUi<'_> {
     ///
     /// The column takes the width the widgets ask for; a widget that changes
     /// gets its width one frame later, under a held pointer after its
-    /// release. An egui widget that caps itself
+    /// release, and with a text field in the cell that has the focus in the
+    /// next frame without input. An egui widget that caps itself
     /// without a sign, as `TextEdit`, is not noticed where it replaces
     /// content of the same width: use an
     /// [`Input`](crate::components::input::Input) there. `Ui::columns` wants
@@ -485,10 +510,20 @@ impl TableRowUi<'_> {
         // later in that frame, where egui no longer tells the release.
         let down = ctx.input(|i| i.pointer.any_down());
         let held = pointer_held(&ctx);
+        let stale = prev.is_some_and(|content| content.is_stale(frame));
+        // A text field scrolls its text to its cursor, within the width it has:
+        // that of the measuring pass would leave the text elsewhere. The field
+        // the user types in gets its state back after it, so it is measured in
+        // a frame without events, which would change that state.
+        let field = if stale || prev.is_none() {
+            focused_field(&ctx, slot.rect)
+        } else {
+            None
+        };
+        let typed = field.is_some() && ctx.input(|i| !i.events.is_empty());
         // Rows that move bring new content into view in each frame: it is
         // measured when they stand still, in one pass for all of them.
-        let waits = held || self.table.window.moving;
-        let stale = prev.is_some_and(|content| content.is_stale(frame));
+        let waits = held || self.table.window.moving || typed;
         self.table.repaint |= stale && waits && !down;
         // A row that comes into a windowed body is measured beside the
         // view, where nobody misses it. One that is in view at once is
@@ -510,6 +545,7 @@ impl TableRowUi<'_> {
         let chain: Vec<_> = chain.iter().map(std::slice::from_ref).collect();
         let layer = cell.layer_id();
         let first = ctx.graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
+        let widgets = ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).count());
         let start = self.tab.as_ref().map(|tab| tab.start(&ctx));
         let ((inner, mut size), notes) = layout::cell_notes(&ctx, || {
             content_ui(&mut cell, slot.id, &chain, self.state, |ui| {
@@ -520,6 +556,9 @@ impl TableRowUi<'_> {
                 .inner
             })
         });
+        if let Some((id, state)) = field.filter(|_| laid_out.is_none() && !typed) {
+            state.store(&ctx, id);
+        }
         if let Some((tab, start)) = self.tab.as_mut().zip(start) {
             tab.note(&ctx, slot.declared.clone(), &start);
         }
@@ -533,7 +572,10 @@ impl TableRowUi<'_> {
         // in every frame would change each cell there and back.
         let in_view = in_view && !ctx.will_discard();
         let painted = in_view.then(|| Painted {
-            hash: layout::content_hash(&ctx, layer, first),
+            hash: egui::util::hash((
+                layout::content_hash(&ctx, layer, first),
+                senses(&ctx, layer, widgets),
+            )),
             cut: [
                 (view.left() - slot.rect.left()).max(0.0),
                 (slot.rect.right() - view.right()).max(0.0),

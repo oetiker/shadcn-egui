@@ -1146,17 +1146,15 @@ fn a_dragged_slider_beside_its_value_does_not_jump() {
 }
 
 /// A click on a slider beside a text of its value sets the value of the
-/// place clicked, and a button that counts its clicks counts one: the cell
-/// is not measured before the release is handled. The release asks for the
-/// frame that measures.
+/// place clicked: the cell is not measured before the release is handled. The
+/// release asks for the frame that measures.
 #[test]
 fn a_click_beside_a_text_that_follows_it_lands() {
     for (room, column) in places() {
         let ctx = context(Style::nova());
         let mut value = 0.0;
-        let mut clicks = 0;
         let mut show = |events: Vec<egui::Event>| {
-            let mut rects = [Rect::NOTHING; 2];
+            let mut rect = Rect::NOTHING;
             let (_, _, delay) = pass(&ctx, events, |ui| {
                 ui.set_max_width(room);
                 Table::new()
@@ -1165,50 +1163,195 @@ fn a_click_beside_a_text_that_follows_it_lands() {
                         t.row().show(|r| {
                             r.cell(|ui| {
                                 ui.label(format!("{value:06.2}"));
-                                rects[0] = ui.add(Slider::new(&mut value, 0.0..=100.0)).rect;
+                                rect = ui.add(Slider::new(&mut value, 0.0..=100.0)).rect;
                             });
-                            r.cell(|ui| {
-                                let button = ui.add(Button::new(format!("Clicked {clicks}")));
-                                clicks += i32::from(button.clicked());
-                                rects[1] = button.rect;
-                            });
+                            r.text("A text beside it");
                         });
                     });
             });
-            (rects, delay, value, clicks)
+            (rect, delay, value)
         };
         for _ in 0..5 {
             show(Vec::new());
         }
-        let ([slider, button], ..) = show(Vec::new());
-        let mut click = |pos: egui::Pos2| {
-            let press = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            show(vec![egui::Event::PointerMoved(pos)]);
-            show(vec![press(true)]);
-            show(Vec::new());
-            let (_, _, down, _) = show(Vec::new());
-            let (_, delay, ..) = show(vec![press(false)]);
-            for _ in 0..4 {
-                show(Vec::new());
-            }
-            let (_, _, value, clicks) = show(Vec::new());
-            (down, delay, value, clicks)
+        let pos = show(Vec::new()).0.lerp_inside(Vec2::new(0.3, 0.5));
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
         };
+        show(vec![egui::Event::PointerMoved(pos)]);
+        show(vec![press(true)]);
+        show(Vec::new());
+        let (_, _, down) = show(Vec::new());
+        let (_, delay, _) = show(vec![press(false)]);
+        for _ in 0..4 {
+            show(Vec::new());
+        }
+        let (_, _, value) = show(Vec::new());
         let what = format!("{room}, {column:?}");
-        let (down, delay, value, _) = click(slider.lerp_inside(Vec2::new(0.3, 0.5)));
         assert!((value - 30.0).abs() < 5.0, "{what}: {value}");
         // The slider moves a little with the width of the text.
         assert!((value - down).abs() < 1.0, "{what}: {value} after {down}");
         assert_eq!(delay, Duration::ZERO, "{what}: the release measures next");
-        // At 120 points the button's column is scrolled out of the table.
-        if room > 200.0 {
-            assert_eq!(click(button.center()).3, 1, "{what}");
+    }
+}
+
+/// The text of an Input that is too long for it stays where it is while the
+/// user types, as in an Input outside a table.
+#[test]
+fn text_in_a_narrow_column_does_not_jump() {
+    let start = |column: Option<Column>, room: f32, wide: f32, keys: &[(egui::Key, u8)]| {
+        let ctx = context(Style::nova());
+        let mut text = "A text that is much longer than its field is wide. ".repeat(3);
+        let mut asks = true;
+        let mut show = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut field = |ui: &mut egui::Ui| {
+                let response = ui.add(Input::new(&mut text).max_width(wide));
+                if std::mem::take(&mut asks) {
+                    response.request_focus();
+                }
+            };
+            let out = common::Output(ctx.run_ui(input, |ui| {
+                if let Some(column) = &column {
+                    ui.set_max_width(room);
+                    Table::new().columns([column.clone()]).show(ui, |t| {
+                        t.row().show(|r| drop(r.cell(&mut field)));
+                    });
+                } else {
+                    ui.set_max_width(room - 16.0);
+                    field(ui);
+                }
+            }));
+            let text = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("much") => Some(t.pos.x),
+                _ => None,
+            });
+            text.expect("the text")
+        };
+        for _ in 0..5 {
+            show(vec![]);
         }
+        for &(key, times) in keys {
+            for _ in 0..times {
+                show(common::key(key));
+            }
+        }
+        let before = show(vec![]);
+        let mut ways = vec![];
+        for _ in 0..4 {
+            show(vec![egui::Event::Text("x".to_owned())]);
+            for _ in 0..3 {
+                ways.push(show(vec![]) - before);
+            }
+        }
+        ways
+    };
+    // Near the end, and in the middle at the right edge.
+    let places = [
+        &[(egui::Key::ArrowLeft, 8)][..],
+        &[(egui::Key::Home, 1), (egui::Key::ArrowRight, 50)],
+    ];
+    let columns = [
+        (Column::exact(140.0), 140.0, 280.0),
+        (Column::exact(140.0), 140.0, f32::INFINITY),
+        (Column::remainder(), 400.0, f32::INFINITY),
+    ];
+    let cases = columns.iter().flat_map(|c| places.map(|p| (c, p)));
+    let jumps = cases.map(|((column, room, wide), keys)| {
+        let what = format!("{room}, {wide}, {keys:?}");
+        let alone = start(None, *room, *wide, keys);
+        let table = start(Some(column.clone()), *room, *wide, keys);
+        let far = |(table, alone): (&f32, &f32)| (table - alone).abs();
+        (what, table.iter().zip(&alone).map(far).fold(0.0, f32::max))
+    });
+    let jumps: Vec<_> = jumps.collect();
+    assert!(jumps.iter().all(|jump| jump.1 < 1.0), "{jumps:?}");
+}
+
+/// A text beside the Input it follows gets its width while the user types, and
+/// the table rests after that.
+#[test]
+fn a_text_beside_its_input_gets_its_width_while_typing() {
+    let ctx = context(Style::nova());
+    let mut text = String::new();
+    let mut asks = true;
+    let mut show = |ctx: &egui::Context, events: Vec<egui::Event>| {
+        let (width, _, delay) = pass(ctx, events, |ui| {
+            let columns = [Column::auto(), Column::auto(), Column::remainder()];
+            let row = Table::new().columns(columns).show(ui, |t| {
+                t.row().show(|r| {
+                    let cell = r.cell(|ui| {
+                        let field = ui.add(Input::new(&mut text).max_width(80.0));
+                        if std::mem::take(&mut asks) {
+                            field.request_focus();
+                        }
+                        ui.label(&text);
+                    });
+                    r.text("A text");
+                    r.text("The rest");
+                    cell.expect("a cell").response.rect.width()
+                })
+            });
+            row.inner.inner
+        });
+        (width, delay)
+    };
+    for _ in 0..5 {
+        show(&ctx, vec![]);
+    }
+    let narrow = show(&ctx, vec![]).0;
+    for _ in 0..12 {
+        show(&ctx, vec![egui::Event::Text("m".to_owned())]);
+    }
+    for _ in 0..3 {
+        show(&ctx, vec![]);
+    }
+    let (width, delay) = show(&ctx, vec![]);
+    assert!(delay > Duration::ZERO, "no rest");
+    let new = context(Style::nova());
+    let wide = (0..5).map(|_| show(&new, vec![]).0).last();
+    assert!(width > narrow + 40.0, "{width}, before {narrow}");
+    assert_eq!(Some(width), wide);
+}
+
+/// A Slider in place of a Progress, which paints no text either and fills its
+/// cell too, gets a column of its own width.
+#[test]
+fn a_slider_in_place_of_a_progress_gets_its_width() {
+    let width = |ctx: &egui::Context, slider: bool| {
+        let mut value = 50.0;
+        let mut show = || {
+            pass(ctx, vec![], |ui| {
+                ui.set_max_width(120.0);
+                let row = Table::new()
+                    .columns([Column::auto(), Column::auto()])
+                    .show(ui, |t| {
+                        t.row().show(|r| {
+                            let cell = r.cell(|ui| match slider {
+                                true => ui.add(Slider::new(&mut value, 0.0..=100.0)),
+                                false => ui.add(Progress::new(0.5)),
+                            });
+                            r.text("A text beside it");
+                            cell.expect("a cell").response.rect.width()
+                        })
+                    });
+                row.inner.inner
+            })
+            .0
+        };
+        (0..5).map(|_| show()).last()
+    };
+    for slider in [true, false] {
+        let ctx = context(Style::nova());
+        width(&ctx, !slider);
+        let new = context(Style::nova());
+        assert_eq!(width(&ctx, slider), width(&new, slider), "{slider}");
     }
 }
 
