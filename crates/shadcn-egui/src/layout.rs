@@ -1044,6 +1044,8 @@ struct Intrinsic {
     /// hash means the content or its font changed, and `max` and `min`
     /// with it, also where the wrapped block kept its size.
     seen: Option<([f32; 4], u64)>,
+    /// The content was laid out after `seen` in a pass without a hash.
+    unsure: bool,
     /// The last unwrapped pass: the content's size and the scale. A stack that fits is laid out at its
     /// unwrapped width, where its content must have this size.
     unwrapped: Option<(egui::Vec2, f32)>,
@@ -1061,10 +1063,7 @@ impl Intrinsic {
     /// the memo turns stale and this returns `true`, so the caller
     /// discards the pass and the next one measures again, as text may
     /// wrap at the old width.
-    ///
-    /// Without a `hash` only the size tells.
     fn fitted_pass(&mut self, w: f32, ppp: f32, size: egui::Vec2, hash: Option<u64>) -> bool {
-        let seen = hash.map(|hash| ([w, ppp, size.x, size.y], hash));
         // Its text may report up to `TEXT_WIDTH_ROUNDING` narrower than
         // unwrapped, at the same height.
         let changed = self.unwrapped.is_some_and(|(old, p)| {
@@ -1072,11 +1071,36 @@ impl Intrinsic {
                 || size.x > old.x + ROW_HEIGHT_EPSILON
                 || size.x < old.x - TEXT_WIDTH_ROUNDING - ROW_HEIGHT_EPSILON
                 || (old.y - size.y).abs() > ROW_HEIGHT_EPSILON
-        }) || self
-            .seen
-            .zip(seen)
-            .is_some_and(|(old, new)| old.0[..2] == new.0[..2] && old != new);
-        self.seen = seen.or(self.seen);
+        });
+        self.planned_pass(w, ppp, size, hash) || {
+            self.stale |= changed;
+            changed
+        }
+    }
+
+    /// Records a pass laid out at the planned width `w`, whose content had
+    /// `size` and painted `hash` ([`content_hash`]) at the scale `ppp`, and
+    /// tells whether the content changed: the memo is stale then.
+    ///
+    /// Without a hash only the size tells. What such a pass showed is compared
+    /// in the next one with a hash; where that is at another width, the content
+    /// counts as changed.
+    fn planned_pass(&mut self, w: f32, ppp: f32, size: egui::Vec2, hash: Option<u64>) -> bool {
+        let now = [w, ppp, size.x, size.y];
+        let changed = self.seen.is_some_and(|(old, painted)| {
+            if old[..2] == now[..2] {
+                old != now || hash.is_some_and(|hash| hash != painted)
+            } else {
+                self.unsure && hash.is_some()
+            }
+        });
+        match hash {
+            Some(hash) => {
+                self.seen = Some((now, hash));
+                self.unsure = false;
+            }
+            None => self.unsure = true,
+        }
         self.stale |= changed;
         changed
     }
@@ -1375,18 +1399,11 @@ fn flex_item<R>(
                 }
             }
             Some(w) => {
-                let seen = hash.map(|hash| ([w, ppp, content.x, content.y], hash));
-                if known
-                    .seen
-                    .zip(seen)
-                    .is_some_and(|(old, new)| old.0[..2] == new.0[..2] && old != new)
-                {
+                if known.planned_pass(w, ppp, content, hash) {
                     // A shrunk stack wraps anyway: measured next frame, so
                     // this one keeps a valid layout.
-                    known.stale = true;
                     ui.ctx().request_repaint();
                 }
-                known.seen = seen.or(known.seen);
             }
         }
     }
@@ -1898,6 +1915,33 @@ pub(crate) fn reverse_column<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change of the content in a pass that egui discards is found: at once
+    /// where the size tells, else in the next painted pass.
+    #[test]
+    fn a_stack_finds_what_changed_in_a_discarded_pass() {
+        let (size, other) = (egui::vec2(90.0, 40.0), egui::vec2(80.0, 40.0));
+        let seen = || {
+            let mut known = Intrinsic::default();
+            assert!(!known.planned_pass(100.0, 1.0, size, Some(1)));
+            known
+        };
+        assert!(seen().planned_pass(100.0, 1.0, other, None), "the size");
+
+        let mut known = seen();
+        assert!(!known.planned_pass(100.0, 1.0, size, None));
+        assert!(!known.planned_pass(100.0, 1.0, size, Some(1)), "the same");
+        assert!(!known.planned_pass(70.0, 1.0, other, Some(2)), "told");
+
+        let mut known = seen();
+        assert!(!known.planned_pass(100.0, 1.0, size, None));
+        assert!(known.planned_pass(100.0, 1.0, size, Some(2)), "the hash");
+
+        let mut known = seen();
+        assert!(!known.planned_pass(100.0, 1.0, size, None));
+        assert!(known.planned_pass(70.0, 1.0, other, Some(2)), "unknown");
+        assert!(known.stale);
+    }
 
     #[test]
     fn width_caps_then_raises_to_the_content_minimum() {
