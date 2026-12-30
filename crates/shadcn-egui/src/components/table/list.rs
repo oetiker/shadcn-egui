@@ -678,7 +678,8 @@ impl TableUi<'_> {
     /// them, or a widget in it that does not use these keys itself, has the
     /// focus. The row that has the focus keeps it when it is scrolled away. Tab
     /// and Shift+Tab then go to the nearest row that is wholly in view, and the
-    /// view stays.
+    /// view stays. Where that row holds a widget, they go to it instead, and
+    /// the view goes back to the row.
     pub fn rows<R>(&mut self, count: usize, mut add: impl FnMut(TableRow<'_>, usize) -> R) {
         let id = self.table.id.with("row");
         let key = |index: u64| id.with(index);

@@ -66,7 +66,8 @@ use egui::{Margin, Rect, Response, Ui, UiBuilder, Vec2, Widget};
 /// it goes to the other one. With all columns hidden, the first one to show is the
 /// last one in view: nothing in its row can be used then, and the focus is lost.
 /// The list closes when its button is scrolled wholly out of view, and the focus
-/// goes to the button without scrolling back.
+/// goes to the button without scrolling back. Tab out of the list closes
+/// it too.
 ///
 /// The response is the button's, and tells of a [`changed`](Response::changed)
 /// view. For assistive technology the buttons are named "Move", the column and

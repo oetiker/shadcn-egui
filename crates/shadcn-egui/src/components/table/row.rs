@@ -470,7 +470,10 @@ impl TableRowUi<'_> {
     /// The column takes the width the widgets ask for; a widget that changes
     /// gets its width one frame later, under a held pointer after its
     /// release, and with a text field in the cell that has the focus in the
-    /// next frame without input. An egui widget that caps itself
+    /// next frame without input. In that frame the field's cursor and
+    /// selection are put back after `add` to what they were before it: one
+    /// that `add` sets itself (`TextEditState::store`) is lost there, so set
+    /// it again in the frame after. An egui widget that caps itself
     /// without a sign, as `TextEdit`, is not noticed where it replaces
     /// content of the same width: use an
     /// [`Input`](crate::components::input::Input) there. `Ui::columns` wants

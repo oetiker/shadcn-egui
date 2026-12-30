@@ -32,7 +32,9 @@
 
 The last three draw the rows in view only and scroll them between the header and
 the footer. They take the height that the `Ui` has left, or `Table::height`, which
-a table in a vertical scroll area needs.
+a table in a vertical scroll area needs. A row keeps the focus when it is scrolled
+away: Tab then goes to the nearest row in view, but with a widget in the focused row
+it goes to that widget, and the view goes back to it.
 
 ## Sort, filter and columns
 
