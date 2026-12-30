@@ -655,6 +655,46 @@ fn tab_into_a_scrolled_body_keeps_the_view() {
     }
 }
 
+/// An app that has a pass discarded in every frame sleeps with a table in it, as
+/// with a button alone. egui paints nothing in a pass that it will discard.
+#[test]
+fn a_table_rests_beside_a_pass_discarded_in_each_frame() {
+    for body in ["row", "rows", "rows_by_key"] {
+        for buttons in [false, true] {
+            let mut app = App::high(if body == "row" { 5 } else { 100 });
+            let ctx = app.ctx.clone();
+            let discard = || {
+                if ctx.current_pass_index() == 0 {
+                    ctx.request_discard("a test");
+                }
+            };
+            let cells = |row: TableRow<'_>, i: usize| {
+                row.show(|r| {
+                    r.text(format!("Row {i}"));
+                    let button = Button::new("Go").size(ButtonSize::Xs);
+                    if buttons {
+                        r.cell(|ui| ui.add(button));
+                    } else {
+                        r.text("Text");
+                    }
+                });
+            };
+            for _ in 0..60 {
+                app.frame(vec![], |t, count, _| {
+                    discard();
+                    match body {
+                        "row" => (0..count).for_each(|i| cells(t.row(), i)),
+                        "rows" => t.rows(count, cells),
+                        _ => t.rows_by_key(count, |i| i, cells),
+                    }
+                });
+            }
+            assert_eq!(app.passes, 2, "{body}, {buttons}");
+            assert_eq!(app.delay, Duration::MAX, "{body}, {buttons}");
+        }
+    }
+}
+
 /// The body is a Tab stop also when its rows hold widgets.
 #[test]
 fn body_with_widgets_is_a_tab_stop() {

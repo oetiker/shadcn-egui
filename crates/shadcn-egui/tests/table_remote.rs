@@ -54,6 +54,8 @@ struct App {
     view: Option<TableView>,
     /// egui discards the first pass of the next frame.
     discard: bool,
+    /// egui discards the first pass of every frame, and knows so before the table.
+    discards: bool,
     /// Rows hold a text field for this map, in place of a button.
     texts: Option<HashMap<Key, String>>,
     /// Rows hold a label in place of a button.
@@ -82,6 +84,7 @@ impl App {
             server: Server::new(rows),
             view: None,
             discard: false,
+            discards: false,
             texts: None,
             plain: false,
             button: "Go",
@@ -140,6 +143,7 @@ impl App {
         let ctx = self.ctx.clone();
         let mut seen = Seen::default();
         let mut discard = std::mem::take(&mut self.discard);
+        let discards = self.discards;
         let (room, name, plain) = (self.room, self.name, self.plain);
         let button = self.button;
         let view = &mut self.view;
@@ -150,6 +154,9 @@ impl App {
                 clicked: std::mem::take(&mut seen.clicked),
                 ..Seen::default()
             };
+            if discards && ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("a test");
+            }
             let place = Rect::from_min_size(Pos2::ZERO, room);
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
             let mut table = Table::new().columns([
@@ -1255,6 +1262,21 @@ fn page_keys_and_tab_in_remote_rows() {
         tab(&mut app, true);
         let seen = app.rest();
         assert!(seen.top_of(first(&before)) > before.top_of(first(&before)));
+    }
+}
+
+/// An app that has a pass discarded in every frame sleeps with remote rows.
+#[test]
+fn remote_rows_rest_beside_a_pass_discarded_in_each_frame() {
+    for plain in [false, true] {
+        let mut app = App::new(5000);
+        app.plain = plain;
+        app.discards = true;
+        app.rest();
+        for _ in 0..10 {
+            app.frame(vec![]);
+        }
+        assert_eq!(app.delay, Duration::MAX, "{plain}");
     }
 }
 

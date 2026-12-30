@@ -529,6 +529,9 @@ impl TableRowUi<'_> {
         let view = self.ui.clip_rect();
         let rows = view.y_range();
         let in_view = rows.contains(slot.rect.top()) && rows.contains(slot.rect.bottom());
+        // Nor anything in a pass that it will discard: an app that asks for one
+        // in every frame would change each cell there and back.
+        let in_view = in_view && !ctx.will_discard();
         let painted = in_view.then(|| Painted {
             hash: layout::content_hash(&ctx, layer, first),
             cut: [
