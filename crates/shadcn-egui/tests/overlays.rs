@@ -323,6 +323,11 @@ fn popover_box_is_w_72_and_content_gets_the_padding() {
 /// The popover's box and its trigger's rect, with the trigger at
 /// `(x, y)` in a 640 x 400 window.
 fn popover_place(x: f32, y: f32) -> (egui::Rect, egui::Rect) {
+    popover_place_with(x, y, 0.0)
+}
+
+/// [`popover_place`] with content that is this much higher.
+fn popover_place_with(x: f32, y: f32, more: f32) -> (egui::Rect, egui::Rect) {
     let seen = std::cell::Cell::new((egui::Rect::NOTHING, egui::Id::NULL));
     let mut h = Harness::builder()
         .with_size(vec2(640.0, 400.0))
@@ -333,6 +338,9 @@ fn popover_place(x: f32, y: f32) -> (egui::Rect, egui::Rect) {
             seen.set((trigger.rect, egui::Popup::default_response_id(&trigger)));
             Popover::new(&trigger).show(|ui| {
                 popover_header(ui, "Layer size", "Set the dimensions for the layer.");
+                if more > 0.0 {
+                    ui.allocate_space(vec2(10.0, more));
+                }
             });
         });
     h.run();
@@ -377,6 +385,81 @@ fn a_popover_is_centred_on_its_trigger() {
         (panel.top() - trigger.bottom() - 4.0).abs() < 0.5,
         "still below: {panel:?}"
     );
+}
+
+/// Also near the sides of the window, where the box is not centred on the
+/// trigger, it flips to the top instead of covering the trigger.
+#[test]
+fn a_popover_never_covers_its_trigger() {
+    for x in [0.0, 4.0, 265.0, 526.0, 530.0] {
+        for (y, below) in [(0.0, true), (40.0, true), (340.0, false), (364.0, false)] {
+            let (trigger, panel) = popover_place(x, y);
+            let gap = if below {
+                panel.top() - trigger.bottom()
+            } else {
+                trigger.top() - panel.bottom()
+            };
+            assert!((gap - 4.0).abs() < 0.5, "{x} {y}: {panel:?} {trigger:?}");
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 400.0));
+            assert!(window.contains_rect(panel), "{x} {y}: {panel:?}");
+        }
+    }
+}
+
+/// Where neither side has room, the box stands on the side with more of it.
+#[test]
+fn a_popover_too_high_for_both_sides_takes_the_roomier_one() {
+    for (y, below) in [(100.0, true), (264.0, false)] {
+        for x in [0.0, 265.0] {
+            let (trigger, panel) = popover_place_with(x, y, 180.0);
+            let edge = if below {
+                400.0 - panel.bottom()
+            } else {
+                panel.top()
+            };
+            assert!(edge.abs() < 0.5, "{x} {y}: {panel:?} {trigger:?}");
+        }
+    }
+}
+
+/// A Select's list stands free of the trigger at every edge too, also where it is
+/// wider than the trigger.
+#[test]
+fn a_select_list_never_covers_its_trigger() {
+    for (x, width) in [
+        (0.0, 60.0),
+        (4.0, 60.0),
+        (265.0, 60.0),
+        (576.0, 60.0),
+        (580.0, 60.0),
+    ] {
+        for (y, below) in [(0.0, true), (40.0, true), (340.0, false), (364.0, false)] {
+            let seen = std::cell::Cell::new((egui::Rect::NOTHING, egui::Id::NULL));
+            let mut chosen = 0;
+            let mut h = Harness::builder()
+                .with_size(vec2(640.0, 400.0))
+                .with_accessibility_check(false)
+                .build_ui(|ui| {
+                    Theme::vega().apply(ui.ctx());
+                    let r = egui::Rect::from_min_size(egui::pos2(x, y), vec2(width, 36.0));
+                    let select = Select::new("fruit", &mut chosen, &["Apple", "Banana", "Cherry"]);
+                    let trigger = ui.put(r, select.width(width));
+                    seen.set((trigger.rect, egui::Popup::default_response_id(&trigger)));
+                });
+            h.run();
+            h.get_by_role(egui::accesskit::Role::ComboBox).click();
+            h.run();
+            let (trigger, id) = seen.get();
+            let list = h.ctx.memory(|m| m.area_rect(id)).expect("the list is open");
+            assert!(list.width() > trigger.width() + 20.0, "{list:?}");
+            let free = if below {
+                list.top() >= trigger.bottom()
+            } else {
+                list.bottom() <= trigger.top()
+            };
+            assert!(free, "{x} {y}: {list:?} {trigger:?}");
+        }
+    }
 }
 
 #[test]
