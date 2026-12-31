@@ -21,7 +21,10 @@
 //! and holds no focusable widget is a Tab stop and shows the viewport's
 //! focus ring; focused, the arrow keys scroll it by 40 px, Page Up/Down
 //! and Space (Shift+Space up) by 87.5 % of its height, Home and End to
-//! the start and the end. A widget inside that takes focus is scrolled
+//! the start and the end. The rows of a table's windowed body are such an
+//! area, a Tab stop in any case, and there Page Up/Down, Home and End also
+//! work while a row or a widget in it has the focus, unless that widget uses
+//! them itself. A widget inside that takes focus is scrolled
 //! into view, centred if it was not fully visible, as the browser scrolls
 //! a focused element. Focus from a press on the widget itself does not
 //! scroll, nor does focus the program gives with [`focus_without_scroll`],
@@ -41,15 +44,29 @@
 //!   border around it (a 1 px frame) is outside, where the browser counts
 //!   the root's border in.
 //! - Key scrolling jumps where Chrome animates it.
+//! - A touch pan across the area scrolls the nearest area around it that has
+//!   something to scroll that way, the crate's or egui's. If that one does not
+//!   move, the pan comes back to this area: at its end, and where an egui area
+//!   that scrolls the same way, with nothing to scroll, lies directly inside an
+//!   egui area, as egui does not hand a pan on.
 //! - bits-ui's other visibility types (`scroll`, `auto`, `always`) and
 //!   `scrollHideDelay` are not offered yet.
 
+use crate::components::context;
 use crate::components::shared::{interaction_state, part_painter, RecipeBox};
 use crate::style::app::default_variant;
 use crate::style::{pick_len, Recipe, State};
 use crate::Theme;
 use egui::scroll_area::{DragScroll, ScrollAreaOutput, ScrollBarVisibility, ScrollSource};
-use egui::{Id, IdSalt, Key, Margin, Modifiers, Rect, Sense, Ui, UiBuilder, Vec2, Vec2b};
+use egui::style::ScrollAnimation;
+use egui::{Id, IdSalt, Key, Margin, Modifiers, Rect, Sense, Ui, UiBuilder, UiStack, Vec2, Vec2b};
+
+mod list;
+#[cfg(test)]
+mod list_tests;
+
+pub(crate) use list::List;
+use list::{ListMemory, Stretch};
 
 default_variant!(
     /// The scroll area's variant: upstream has none, so only app variants
@@ -78,8 +95,18 @@ const LINE_STEP: f32 = 40.0; // behaviour-ok: Chrome's arrow-key scroll step
 /// Chrome's page step as a share of the visible length
 /// (`ScrollableArea::PageStep`).
 const PAGE_SHARE: f32 = 0.875; // behaviour-ok: Chrome's page step, 87.5 % of the visible length
+/// The id salt of the touch pan of an area in a disabled `Ui`.
+const PAN: &str = "shadcn_egui::scroll_area::pan";
 /// The longest pass a fling step counts, in seconds.
 const PAN_MAX_DT: f32 = 0.1; // behaviour-ok: egui ScrollArea kinetic `dt.at_most(0.1)`
+/// How far, beside [`COVER_ROUNDING`], a widget may end from the view's edge
+/// and still cover it.
+const COVER_SLACK: f32 = 0.05; // behaviour-ok: float tolerance, not a design token
+/// The physical pixels by which egui's rounding can leave content short of
+/// the view's edge: it puts the content on whole pixels (half a pixel), and
+/// rounds both edges of the content's `Ui`, whose size [`Scan::view`] takes
+/// (half a pixel each).
+const COVER_ROUNDING: f32 = 1.5; // behaviour-ok: egui's pixel rounding, not a design token
 
 /// A scroll area with shadcn's bars: `ScrollArea::vertical().show(ui, |ui|
 /// ..)`, as egui's [`egui::ScrollArea`], whose name and setters it keeps.
@@ -117,6 +144,8 @@ pub struct ScrollArea {
     /// As given to egui's `auto_shrink`.
     shrink: Vec2b,
     variant: ScrollAreaVariant,
+    /// The long list the content is a stretch of ([`ScrollArea::show_list`]).
+    list: Option<List>,
 }
 
 /// What the area keeps between passes, in egui's memory.
@@ -142,6 +171,58 @@ struct Memory {
     /// The fling a touch pan in a disabled `Ui` left: the offset's speed
     /// in points per second, as egui's kinetic scrolling keeps it.
     pan_vel: Vec2,
+    /// The axes on which the content was too large in the last pass.
+    too_large: Vec2b,
+    /// Whose the touch pan on this area is, once its direction is known.
+    pan: Option<Pan>,
+    /// Of a list: its stretch.
+    list: ListMemory,
+}
+
+/// Which area a touch pan scrolls.
+#[derive(Clone, Copy, Debug)]
+enum Pan {
+    Own,
+    /// This one so far, as the areas around are at their end the way the finger
+    /// went: they are asked again, for the finger may turn back.
+    End,
+    Around(Passed),
+}
+
+/// A pan that scrolls an area around this one, and the fling it leaves.
+#[derive(Clone, Copy, Debug)]
+struct Passed {
+    /// The area's content `Ui`.
+    area: Id,
+    /// The axis.
+    d: usize,
+    /// Whether it is the crate's. egui does not tell whether an area of its own
+    /// scrolls this way.
+    ours: bool,
+    /// Whether the pan has moved it.
+    sure: bool,
+    /// Where its content was in the last pass.
+    was: f32,
+    /// Whether it was to move by a pixel or more, and for how many passes it
+    /// has not. egui moves the content two passes later.
+    asked: bool,
+    still: u8,
+    /// The way not yet handed on.
+    owed: f32,
+    /// The finger's way since, which this area makes up if the pan comes back.
+    missed: Vec2,
+    /// The fling: the finger's speed in points per second.
+    vel: Vec2,
+}
+
+/// The way the content of the area `area` is to move along the axis `d`, noted
+/// in the pass `pass` for [`hand_pan`].
+#[derive(Clone, Copy)]
+struct Handed {
+    pass: u64,
+    area: Id,
+    d: usize,
+    by: f32,
 }
 
 /// What the content held, read at its end inside the egui area.
@@ -159,6 +240,10 @@ struct Scan {
     kinetic: egui::style::KineticScrollStyle,
     /// The axes the area scrolls.
     direction: Vec2b,
+    /// The start corner of the area's view.
+    origin: egui::Pos2,
+    /// Of a list: its stretch, at the offset egui's area shows.
+    stretch: Stretch,
 }
 
 impl Scan {
@@ -172,11 +257,16 @@ impl Scan {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(ui.available_rect_before_wrap())
-                .layout(*ui.layout()),
+                .layout(*ui.layout())
+                .ui_stack_info(context::inherited_info(
+                    egui::UiStackInfo::default(),
+                    ScrollAxes(self.direction),
+                )),
         );
         let start = self.start(&mut child);
         let inner = add(&mut child);
         self.end(&child, start);
+        hand_pan(&child);
         let mut used = child.min_rect();
         for d in 0..2 {
             if !self.direction[d] {
@@ -238,8 +328,39 @@ impl Scan {
         let (Some(id), Some(rect)) = (self.focused, focused_rect) else {
             return;
         };
+        // A widget that covers the view along an axis, as a table's row that
+        // is wider than the table's view, is as much in view there as it can
+        // be: this area leaves the axis alone, and the areas around it look
+        // at its view in the widget's place. The view is the whole one, also
+        // where a page around the area cuts it.
+        let (ctx, clip, view) = (ui.ctx(), ui.clip_rect(), self.view(ui));
+        let handed = handed_target(ctx, id).unwrap_or(rect);
+        let mut target = handed;
+        let mut covered = [false; 2];
+        // At the far end the content can stop short of the view's edge.
+        let slack = COVER_SLACK + COVER_ROUNDING / ctx.pixels_per_point();
+        for d in 0..2 {
+            if self.direction[d] {
+                covered[d] =
+                    target.min[d] <= view.min[d] + slack && target.max[d] >= view.max[d] - slack;
+                if covered[d] {
+                    (target.min[d], target.max[d]) = (view.min[d], view.max[d]);
+                }
+            } else if target.size()[d] > view.size()[d] {
+                // No area can show what this one cuts off for good.
+                let cut = target.intersect(view);
+                if cut.min[d] < cut.max[d] {
+                    (target.min[d], target.max[d]) = (cut.min[d], cut.max[d]);
+                }
+            }
+        }
+        if target != handed {
+            hand_target(ctx, id, target);
+        }
+        let in_view =
+            |d: usize| covered[d] || (clip.min[d] <= target.min[d] && target.max[d] <= clip.max[d]);
         if self.focused == self.before
-            || ui.clip_rect().contains_rect(rect)
+            || (in_view(0) && in_view(1))
             || focused_without_scroll(ui.ctx(), id)
             || pressed_in_pass(ui.ctx(), id)
         {
@@ -262,12 +383,145 @@ impl Scan {
             return;
         }
         ui.ctx().data_mut(|d| d.insert_temp(key, pass));
+        for d in 0..2 {
+            if covered[d] {
+                // Where egui's centring moves nothing: it measures with the
+                // size of the clip, from the start of the view.
+                target.max[d] = view.min[d] + clip.size()[d];
+            }
+        }
         ui.scroll_to_rect_animation(
-            rect,
+            target,
             Some(egui::Align::Center),
             egui::style::ScrollAnimation::none(),
         );
     }
+
+    /// The area's view: its clip without what the areas around it cut off.
+    fn view(&self, ui: &Ui) -> Rect {
+        // egui makes its content `Ui` as large as the view.
+        let content = |s: &&egui::UiStack| s.kind() == Some(egui::UiKind::ScrollArea);
+        let size = ui.stack().iter().find(content).map(|s| s.max_rect.size());
+        Rect::from_min_size(self.origin, size.unwrap_or_default())
+    }
+}
+
+/// The context on the content `Ui` of a [`ScrollArea`]: the axes it scrolls.
+#[derive(Clone, Copy)]
+struct ScrollAxes(Vec2b);
+
+/// Whether `ui` is in an area that scrolls up and down, so that what goes
+/// past the view can be reached.
+pub(crate) fn scrolls_down(ui: &Ui) -> bool {
+    scrollers_around(ui, 1).next().is_some()
+}
+
+/// The areas around `ui` that scroll along the axis `d`, the nearest one first:
+/// the frame of each one's egui content, and whether it is the crate's.
+///
+/// egui does not tell which axes its own areas scroll. Such an area cuts its
+/// content to its view on an axis it scrolls and leaves the clip of what is
+/// around it on the other, so one with a larger clip on `d` scrolls only the
+/// other way. One that fills the clip around it along `d` counts as scrolling
+/// along it.
+fn scrollers_around(ui: &Ui, d: usize) -> impl Iterator<Item = (&UiStack, bool)> {
+    let rounding = 1.0; // behaviour-ok: egui rounds the content's place to pixels
+    let clip = ui.clip_rect().size()[d] - rounding;
+    // What the crate's area told of the next one out, egui's, of which it is
+    // made.
+    let mut told = None;
+    ui.stack().iter().filter_map(move |s| {
+        if let Some(axes) = context::on_frame::<ScrollAxes>(s) {
+            told = Some(axes.0[d]);
+        }
+        if s.kind() != Some(egui::UiKind::ScrollArea) {
+            return None;
+        }
+        let told = told.take();
+        let scrolls = told.unwrap_or_else(|| clip <= s.max_rect.size()[d]);
+        scrolls.then_some((s, told.is_some()))
+    })
+}
+
+/// The content of `area`, if it was larger than the view along `d` in the last
+/// pass.
+fn overflowing(ui: &Ui, area: &UiStack, d: usize) -> Option<egui::WidgetRect> {
+    let content = |v: &egui::ViewportState| v.prev_pass.widgets.get(area.unique_id).copied();
+    // Whole pixels, as for the bars.
+    let larger = |rect: Rect| rect.size()[d].round() > area.max_rect.size()[d].round();
+    ui.ctx().viewport(content).filter(|w| larger(w.rect))
+}
+
+/// The area around `ui` that a pan along `d` in the direction of `way` goes to:
+/// the nearest one with something to scroll, unless it is at its end there. An
+/// egui area at its end may be one that does not scroll along `d` at all, so the
+/// ones around it are asked too. Tells whether it is the crate's.
+fn pan_target(ui: &Ui, d: usize, way: f32) -> Option<(&UiStack, bool)> {
+    for (area, ours) in scrollers_around(ui, d) {
+        let Some(content) = overflowing(ui, area, d) else {
+            continue;
+        };
+        let (all, seen) = (content.rect, content.interact_rect);
+        let hidden = if way > 0.0 {
+            seen.min[d] - all.min[d]
+        } else {
+            all.max[d] - seen.max[d]
+        };
+        if hidden.round() > 0.0 {
+            return Some((area, ours));
+        }
+        if ours {
+            break;
+        }
+    }
+    None
+}
+
+/// Where the pan of this pass waits for its area.
+fn pan_key(ctx: &egui::Context) -> Id {
+    Id::NULL.with(("shadcn_egui::scroll_area::handed", ctx.viewport_id()))
+}
+
+/// Gives the pan that waits to its area, once the areas between that would
+/// take it are done. That is directly inside the area, or, if it is egui's,
+/// outside of the crate's areas in it: no code of the crate runs later.
+fn hand_pan(ui: &Ui) {
+    let (ctx, key) = (ui.ctx(), pan_key(ui.ctx()));
+    let waits = ctx.data(|data| data.get_temp::<Handed>(key));
+    let Some(pan) = waits.filter(|pan| pan.pass == ctx.cumulative_pass_nr()) else {
+        return;
+    };
+    for (n, (area, ours)) in scrollers_around(ui, pan.d).enumerate() {
+        if area.unique_id == pan.area && (n == 0 || !ours) {
+            ctx.data_mut(|data| data.remove::<Handed>(key));
+            let mut delta = Vec2::ZERO;
+            delta[pan.d] = pan.by;
+            ui.scroll_with_delta_animation(delta, ScrollAnimation::none());
+        }
+        if ours || area.unique_id == pan.area {
+            return;
+        }
+    }
+}
+
+/// Where a [`ScrollArea`] notes what the areas around it have to show of the
+/// focused widget, per viewport.
+fn target_key(ctx: &egui::Context) -> Id {
+    Id::NULL.with(("shadcn_egui::scroll_area::target", ctx.viewport_id()))
+}
+
+/// Tells the areas around that `target` stands for the widget `id`.
+fn hand_target(ctx: &egui::Context, id: Id, target: Rect) {
+    let note = (ctx.cumulative_pass_nr(), id, target);
+    let key = target_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, note));
+}
+
+/// What an area inside told in this pass with [`hand_target`].
+fn handed_target(ctx: &egui::Context, id: Id) -> Option<Rect> {
+    let key = target_key(ctx);
+    let (pass, of, target) = ctx.data(|d| d.get_temp::<(u64, Id, Rect)>(key))?;
+    (pass == ctx.cumulative_pass_nr() && of == id).then_some(target)
 }
 
 /// Gives the widget of `response` the focus and leaves every
@@ -338,6 +592,50 @@ fn pressed_in_pass(ctx: &egui::Context, id: Id) -> bool {
             .is_some_and(|r| r.interact_pointer_pos().is_some())
 }
 
+/// Whether Page Up, Page Down, Home and End are for the focused widget `id` or
+/// an open popup, and not for the list around it. The crate's widgets take the
+/// keys they use out of the input; egui's text fields only read them, and a
+/// popup may come later in the pass.
+fn keeps_page_keys(ctx: &egui::Context, id: Id) -> bool {
+    egui::text_edit::TextEditState::load(ctx, id).is_some() || egui::Popup::is_any_open(ctx)
+}
+
+/// The bar of the area `area` along the axis `d`.
+fn bar_id(area: Id, d: usize) -> Id {
+    area.with(("shadcn_egui::scroll_area::bar", d))
+}
+
+/// The Tab stop of the area with this id ([`ScrollAreaOutput::id`]).
+pub(crate) fn stop_id(area: Id) -> Id {
+    area.with("shadcn_egui::scroll_area::viewport")
+}
+
+/// Whether the user holds a bar of the area with this id
+/// ([`ScrollAreaOutput::id`]).
+pub(crate) fn bar_held(ctx: &egui::Context, area: Id) -> bool {
+    (0..2).any(|d| ctx.is_being_dragged(bar_id(area, d)))
+}
+
+/// One pass of a fling, as egui's kinetic scrolling: moves `offset` and slows
+/// `vel`. Returns whether it still ran.
+fn coast(
+    vel: &mut f32,
+    offset: &mut f32,
+    dt: f32,
+    kinetic: egui::style::KineticScrollStyle,
+) -> bool {
+    let decay = kinetic.decay_time;
+    let left = vel.abs() * decay;
+    if left < kinetic.stop_distance || !left.is_finite() {
+        *vel = 0.0;
+        return false;
+    }
+    let next = *vel * (-dt / decay).exp();
+    *offset += decay * (*vel - next);
+    *vel = next;
+    true
+}
+
 impl ScrollArea {
     fn new(direction: Vec2b) -> Self {
         Self {
@@ -347,6 +645,7 @@ impl ScrollArea {
             stick_to_bottom: false,
             shrink: Vec2b::TRUE,
             variant: ScrollAreaVariant::Default,
+            list: None,
         }
     }
 
@@ -471,7 +770,7 @@ impl ScrollArea {
         let resp = rect.map(|rect| {
             enabled_ui
                 .get_or_insert_with(|| make_enabled_ui(ui))
-                .interact(rect, id.with("shadcn_egui::scroll_area::pan"), Sense::DRAG)
+                .interact(rect, id.with(PAN), Sense::DRAG)
         });
         if resp.as_ref().is_some_and(|r| r.dragged()) {
             let delta = ctx.input(|i| i.pointer.delta());
@@ -488,21 +787,118 @@ impl ScrollArea {
             }
             let dt = ctx.input(|i| i.stable_dt).min(PAN_MAX_DT);
             let kinetic = ui.spacing().scroll.kinetic;
-            let decay = kinetic.decay_time;
             for d in 0..2 {
-                let vel = &mut mem.pan_vel[d];
-                let left = vel.abs() * decay;
-                if left < kinetic.stop_distance || !left.is_finite() {
-                    *vel = 0.0;
-                } else {
-                    let next = *vel * (-dt / decay).exp();
-                    offset[d] += decay * (*vel - next);
-                    *vel = next;
+                if coast(&mut mem.pan_vel[d], &mut offset[d], dt, kinetic) {
                     ctx.request_repaint();
                 }
             }
         }
         *offset != start
+    }
+
+    /// A touch pan mostly along an axis this area has nothing to scroll on
+    /// goes to the nearest area around it that has, as in the browser; egui
+    /// gives a drag to the innermost area only. Leaves the way of the other
+    /// area's content, its fling included, for [`hand_pan`].
+    ///
+    /// Tells whether the pan of this pass is such a one. If the other area
+    /// turns out not to move, the pan is this area's again, and the finger's
+    /// way it missed is told too.
+    fn pass_on(&self, ui: &Ui, drag: Id, mem: &mut Memory) -> (bool, Vec2) {
+        let ctx = ui.ctx();
+        let dragged = ctx.is_being_dragged(drag);
+        let held = dragged || ctx.drag_stopped_id() == Some(drag);
+        let (pressed, delta, velocity, dt, way) = ctx.input(|i| {
+            let p = &i.pointer;
+            let way = p.press_origin().zip(p.latest_pos());
+            let way = way.map_or(Vec2::ZERO, |(from, to)| to - from);
+            let dt = i.stable_dt.min(PAN_MAX_DT);
+            (p.any_pressed(), p.delta(), p.velocity(), dt, way)
+        });
+        // A new touch ends the last pan and its fling.
+        if (pressed && (!dragged || ctx.drag_started_id() == Some(drag)))
+            || (!held && matches!(mem.pan, Some(Pan::Own | Pan::End)))
+        {
+            mem.pan = None;
+        }
+        if pressed && ui.is_enabled() {
+            mem.pan_vel = Vec2::ZERO;
+        }
+        let slop = ctx.options(|o| o.input_options.max_click_dist);
+        if dragged && matches!(mem.pan, None | Some(Pan::End)) && way.length() > slop {
+            let d = usize::from(way.y.abs() >= way.x.abs());
+            let area = (!mem.too_large[d]).then(|| pan_target(ui, d, way[d]));
+            let none = if mem.too_large[d] { Pan::Own } else { Pan::End };
+            mem.pan = Some(area.flatten().map_or(none, |(area, ours)| {
+                Pan::Around(Passed {
+                    area: area.unique_id,
+                    d,
+                    ours,
+                    sure: false,
+                    was: area.max_rect.min[d],
+                    asked: false,
+                    still: 0,
+                    // The content follows the finger from where it went down.
+                    owed: way[d] - delta[d],
+                    missed: Vec2::ZERO,
+                    vel: Vec2::ZERO,
+                })
+            }));
+        }
+        let Some(Pan::Around(mut p)) = mem.pan else {
+            return (false, Vec2::ZERO);
+        };
+        let d = p.d;
+        let own = dragged.then_some(Pan::Own);
+        let same = ui.stack().iter().find(|s| s.unique_id == p.area);
+        let same = same.filter(|s| overflowing(ui, s, d).is_some());
+        let toward = if held { way[d] } else { p.vel[d] };
+        let area = same.map(|s| (s, p.ours));
+        let Some((area, ours)) = area.or_else(|| pan_target(ui, d, toward)) else {
+            mem.pan = own;
+            return (false, if held { p.missed } else { Vec2::ZERO });
+        };
+        let (pixel, at) = (ctx.pixels_per_point().recip(), area.max_rect.min[d]);
+        if area.unique_id != p.area {
+            (p.area, p.ours, p.was) = (area.unique_id, ours, at);
+            (p.sure, p.asked) = (false, false);
+        }
+        let moved = (at - p.was).abs() > pixel / 2.0;
+        p.was = at;
+        p.sure |= moved;
+        p.still = p.still.saturating_add(1) * u8::from(p.asked && !moved);
+        if p.still > 1 && !(p.sure && held) {
+            // One that did move is at its end: only its fling ends.
+            if p.sure {
+                (p.vel, p.missed) = (Vec2::ZERO, Vec2::ZERO);
+            }
+            mem.pan = own;
+            mem.pan_vel = -(self.direction.to_vec2() * p.vel);
+            return (false, p.missed);
+        }
+        if dragged {
+            p.owed += delta[d];
+            p.missed += delta;
+        } else if held {
+            p.vel = velocity;
+        }
+        let mut by = std::mem::take(&mut p.owed);
+        let kinetic = ui.spacing().scroll.kinetic;
+        let coasts = coast(&mut p.vel[d], &mut by, dt, kinetic);
+        if !p.sure && !p.ours {
+            // A pixel asks: if the area does not scroll this way, egui gives
+            // it to one that comes later in the pass.
+            let ask = if p.asked { 0.0 } else { pixel.copysign(by) };
+            (p.owed, by) = (by - ask, ask);
+        }
+        p.asked = !p.sure || by.abs() >= pixel;
+        let (pass, area, key) = (ctx.cumulative_pass_nr(), p.area, pan_key(ctx));
+        ctx.data_mut(|data| data.insert_temp(key, Handed { pass, area, d, by }));
+        if coasts || !p.sure {
+            ctx.request_repaint();
+        }
+        mem.pan = (dragged || coasts || !p.sure).then_some(Pan::Around(p));
+        (held, Vec2::ZERO)
     }
 
     fn run<R>(
@@ -540,8 +936,40 @@ impl ScrollArea {
             .or(state.map(|s| s.unclamped_offset()))
             .unwrap_or_default();
         let mut panned = false;
-        if !ui.is_enabled() && state.is_some() {
-            panned = self.touch_pan(
+        // The widget that takes the pan: egui's, or this area's own.
+        let drag = id.with(if ui.is_enabled() { "area" } else { PAN });
+        let (passes_on, missed) = self.pass_on(ui, drag, &mut mem);
+        for d in 0..2 {
+            let before = start[d];
+            if mem.too_large[d] {
+                start[d] -= missed[d];
+            }
+            // The fling that came back; egui takes none for its area.
+            if ui.is_enabled() {
+                let dt = ctx.input(|i| i.stable_dt).min(PAN_MAX_DT);
+                let kinetic = ui.spacing().scroll.kinetic;
+                if coast(&mut mem.pan_vel[d], &mut start[d], dt, kinetic) {
+                    ctx.request_repaint();
+                }
+            }
+            if start[d] != before {
+                panned = true;
+                mem.list.user_moved |= d == 1;
+            }
+        }
+        if let Some(rect) = mem.pan_rect.filter(|_| passes_on) {
+            // It takes nothing in this pass, but a finger that goes down in the
+            // next one has to find it.
+            let input = if ui.is_enabled() {
+                &*ui
+            } else {
+                enabled_ui.get_or_insert_with(|| make_enabled_ui(ui))
+            };
+            input.interact(rect, drag, Sense::DRAG);
+        }
+        if !ui.is_enabled() && state.is_some() && !passes_on {
+            let before = start.y;
+            panned |= self.touch_pan(
                 ui,
                 id,
                 touch,
@@ -550,9 +978,55 @@ impl ScrollArea {
                 &mut enabled_ui,
                 make_enabled_ui,
             );
+            mem.list.user_moved |= start.y != before;
+        }
+        let focus_id = stop_id(id);
+        let mut stretch = Stretch::default();
+        let mut reset = false;
+        let mut list_stop = None;
+        if let Some(list) = &self.list {
+            (stretch.rows, reset) = mem.list.lay_stretch(
+                list,
+                state.as_ref(),
+                &mut start.y,
+                &mut mem.pan_vel.y,
+                ui.spacing().item_spacing.y,
+            );
+            stretch.base = mem.list.base.unwrap_or_default();
+            stretch.offset = start.y;
+            stretch.user_input = std::mem::take(&mut mem.list.user_moved);
+            if reset {
+                egui::scroll_area::State::default().store(&ctx, id);
+            }
+            // A Tab stop before the rows, as the browser has the scroller
+            // before its content; so with the size of the last pass, where
+            // the area is in this one.
+            let height = list.count as f64 * f64::from(list.row_height);
+            let view = mem
+                .list
+                .view
+                .filter(|r| height.round() > f64::from(r.height().round()));
+            if let Some(view) = view {
+                if !ui.is_enabled() && enabled_ui.is_none() {
+                    enabled_ui = Some(make_enabled_ui(ui));
+                }
+                let input = enabled_ui.as_ref().unwrap_or(ui);
+                let corner = ui.available_rect_before_wrap().min;
+                let view = Rect::from_min_size(corner, view.size());
+                let focused = ctx.memory(|m| m.has_focus(focus_id));
+                let resp = input.interact(view, focus_id, Sense::FOCUSABLE);
+                // egui takes the focus away on a click that hits something
+                // above the stop, as the content is here. Tab takes it too.
+                let press = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
+                let taken = focused && press && !ctx.memory(|m| m.has_focus(focus_id));
+                if taken && input.rect_contains_pointer(view) {
+                    resp.request_focus();
+                }
+                list_stop = Some(resp);
+            }
         }
         let mut area = self.area;
-        if panned || state.is_some_and(|s| s.unclamped_offset() != start) {
+        if reset || panned || state.is_some_and(|s| s.unclamped_offset() != start) {
             area = area.scroll_offset(start);
         }
 
@@ -566,7 +1040,11 @@ impl ScrollArea {
             // The browser scrolls by dragging the content only on touch.
             .scroll_source(ScrollSource {
                 scroll_bar: false,
-                drag: DragScroll::OnTouch,
+                drag: if passes_on {
+                    DragScroll::Never
+                } else {
+                    DragScroll::OnTouch
+                },
                 mouse_wheel: true,
             });
         let mut scan = Scan {
@@ -574,6 +1052,8 @@ impl ScrollArea {
             fade: ui.spacing().scroll.fade,
             kinetic: ui.spacing().scroll.kinetic,
             direction: self.direction,
+            origin: ui.available_rect_before_wrap().min,
+            stretch,
             ..Scan::default()
         };
         // egui extras upstream lacks: fades over a scrolled edge, and a
@@ -583,6 +1063,7 @@ impl ScrollArea {
         ui.spacing_mut().scroll.fade.strength = 0.0;
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let out = show(area, ui, &mut scan);
+        hand_pan(ui);
         ui.spacing_mut().scroll.fade = scan.fade;
         ui.spacing_mut().scroll.kinetic = scan.kinetic;
         debug_assert_eq!(out.id, id, "the crate's area id is egui's");
@@ -627,11 +1108,27 @@ impl ScrollArea {
         let overflow = [overflows(0), overflows(1)];
         let shown_offset = out.state.clamped_offset();
         let mut offset = shown_offset;
+        // Of a list: the points above the stretch, and the whole scroll way.
+        let whole = self.list.map(|list| {
+            let shown = stretch.offset.clamp(0.0, max_scroll.y);
+            // A drag, a fling, the wheel and a scroll target move egui's
+            // offset for the next pass. While it goes to a target, the user
+            // counts from the pass after the one that took the target away.
+            mem.list.user_moved = shown_offset.y != shown
+                && (reset || !state.as_ref().is_some_and(list::target_pending));
+            let first = start.clamp(Vec2::ZERO, max_scroll);
+            let moved = [shown_offset.x != first.x, shown_offset.y != first.y];
+            let held = ctx.is_being_dragged(id.with("area"));
+            mem.list.go_on(ui, moved, held, &mut offset);
+            mem.list.end_pass(&ctx, &list, inner)
+        });
+        let before_input = offset;
 
         // The next pass's touch pan, where egui's would be: the viewport
         // after auto-shrink, while the content is too large for it.
         let too_large = |d: usize| self.direction[d] && inner.size()[d] < out.content_size[d];
-        mem.pan_rect = (too_large(0) || too_large(1)).then_some(inner);
+        mem.too_large = Vec2b::new(too_large(0), too_large(1));
+        mem.pan_rect = mem.too_large.any().then_some(inner);
 
         // Viewport focus and bars of a disabled `Ui` (see above).
         if !ui.is_enabled() && enabled_ui.is_none() && (overflow[0] || overflow[1]) {
@@ -672,16 +1169,22 @@ impl ScrollArea {
         }
 
         // Keyboard: a Tab stop where the area overflows and holds nothing
-        // focusable (Chrome's focusable scrollers).
-        let focus_id = id.with("shadcn_egui::scroll_area::viewport");
-        if (overflow[0] || overflow[1]) && !scan.focusable {
-            let resp = input.interact(inner, focus_id, Sense::FOCUSABLE);
+        // focusable (Chrome's focusable scrollers). A list has its own.
+        let own_stop = (overflow[0] || overflow[1]) && !scan.focusable && whole.is_none();
+        let stop = if own_stop {
+            Some(input.interact(inner, focus_id, Sense::FOCUSABLE))
+        } else {
+            list_stop
+        };
+        let page = inner.height() * PAGE_SHARE;
+        let own_focus = stop.as_ref().is_some_and(|resp| resp.has_focus());
+        if let Some(resp) = stop {
             // A scroller `<div>` has no disabled state.
             ctx.accesskit_node_builder(resp.id, |node| {
                 node.set_role(egui::accesskit::Role::ScrollView);
                 node.clear_disabled();
             });
-            if resp.has_focus() {
+            if own_focus {
                 ctx.memory_mut(|m| {
                     m.set_focus_lock_filter(
                         focus_id,
@@ -692,7 +1195,6 @@ impl ScrollArea {
                         },
                     )
                 });
-                let page = inner.height() * PAGE_SHARE;
                 let keys = ctx.input_mut(|i| {
                     let mut n = |m: Modifiers, k: Key| i.count_and_consume_key(m, k) as f32;
                     let none = Modifiers::NONE;
@@ -702,24 +1204,12 @@ impl ScrollArea {
                     [
                         (n(none, Key::ArrowRight) - n(none, Key::ArrowLeft)) * LINE_STEP,
                         (n(none, Key::ArrowDown) - n(none, Key::ArrowUp)) * LINE_STEP
-                            + (n(none, Key::PageDown) + n(none, Key::Space)
-                                - n(none, Key::PageUp)
-                                - shift_space)
-                                * page,
-                        n(none, Key::Home),
-                        n(none, Key::End),
+                            + (n(none, Key::Space) - shift_space) * page,
                     ]
                 });
-                if self.direction.x {
-                    offset.x += keys[0];
-                }
-                if self.direction.y {
-                    offset.y += keys[1];
-                    if keys[2] > 0.0 {
-                        offset.y = 0.0;
-                    }
-                    if keys[3] > 0.0 {
-                        offset.y = max_scroll.y;
+                for d in 0..2 {
+                    if self.direction[d] {
+                        offset[d] += keys[d];
                     }
                 }
             }
@@ -728,10 +1218,36 @@ impl ScrollArea {
                 .transitioned(&ctx, focus_id, &viewport, st)
                 .paint(&part_painter(ui, focus_id, &[&viewport[..]], st), inner);
         }
+        // In a list also from a widget in it, as in the browser.
+        let from_content = whole.is_some()
+            && overflow[1]
+            && scan.focused.is_some_and(|id| !keeps_page_keys(&ctx, id));
+        if own_focus || from_content {
+            let [pages, home, end] = ctx.input_mut(|i| {
+                let mut n = |k: Key| i.count_and_consume_key(Modifiers::NONE, k) as f32;
+                [n(Key::PageDown) - n(Key::PageUp), n(Key::Home), n(Key::End)]
+            });
+            if self.direction.y {
+                offset.y += pages * page;
+                // The ends of a list are not those of its stretch.
+                if home > 0.0 {
+                    match whole {
+                        Some(_) => mem.list.jump = Some(0.0),
+                        None => offset.y = 0.0,
+                    }
+                }
+                if end > 0.0 {
+                    match whole {
+                        Some(_) => mem.list.jump = Some(f64::INFINITY),
+                        None => offset.y = max_scroll.y,
+                    }
+                }
+            }
+        }
 
         // Visibility: bits' `type="hover"`.
         let now = ctx.input(|i| i.time);
-        let bar_id = |d: usize| id.with(("shadcn_egui::scroll_area::bar", d));
+        let bar_id = |d: usize| bar_id(id, d);
         let dragging = ctx.is_being_dragged(bar_id(0)) || ctx.is_being_dragged(bar_id(1));
         // A thumb drag counts as hovering, so a drag released outside
         // hides the bar 600 ms after its end.
@@ -766,9 +1282,11 @@ impl ScrollArea {
             // show.
             let other = if shown[1 - d] { thickness[1 - d] } else { 0.0 };
             let bar_rect = if d == 1 {
+                let right = self.list.and_then(|l| l.bar_right);
+                let right = right.unwrap_or(inner.right());
                 Rect::from_min_max(
-                    egui::pos2(inner.right() - bar_width, inner.top()),
-                    egui::pos2(inner.right(), inner.bottom() - other),
+                    egui::pos2(right - bar_width, inner.top()),
+                    egui::pos2(right, inner.bottom() - other),
                 )
             } else {
                 Rect::from_min_max(
@@ -779,10 +1297,17 @@ impl ScrollArea {
             let bar_box = RecipeBox::resolve(&ctx, &t, &bar, st);
             let track = track_rect(&bar_box, &bar, st, bar_rect);
             let len = track.size()[d];
-            let thumb_len = (len * inner.size()[d] / out.content_size[d]).max(MIN_THUMB);
+            let whole = whole.filter(|_| d == 1);
+            let content = whole.map_or(out.content_size[d], |(_, max)| {
+                (max + f64::from(inner.height())) as f32
+            });
+            let thumb_len = (len * inner.size()[d] / content).max(MIN_THUMB);
             let free = (len - thumb_len).max(0.0);
-            let thumb_start = |offset: f32| {
-                if max_scroll[d] > 0.0 {
+            let thumb_start = |offset: f32, jump: Option<f64>| {
+                if let Some((above, max)) = whole.filter(|&(_, max)| max > 0.0) {
+                    let at = jump.unwrap_or(above + f64::from(offset));
+                    track.min[d] + (at / max).clamp(0.0, 1.0) as f32 * free // behaviour-ok: share of the scroll way
+                } else if max_scroll[d] > 0.0 {
                     track.min[d] + offset.clamp(0.0, max_scroll[d]) / max_scroll[d] * free
                 } else {
                     track.min[d]
@@ -794,7 +1319,7 @@ impl ScrollArea {
             let resp = input.interact(bar_rect, bar_id(d), Sense::DRAG);
             if let Some(p) = resp.interact_pointer_pos() {
                 if resp.drag_started() {
-                    let start = thumb_start(offset[d]);
+                    let start = thumb_start(offset[d], mem.list.jump);
                     let at = p[d] - start;
                     // bits' `pointerOffset || thumbCenter`.
                     mem.grab[d] = (at > 0.0 && at <= thumb_len).then_some(at);
@@ -802,7 +1327,26 @@ impl ScrollArea {
                 if resp.dragged() {
                     let grab = mem.grab[d].unwrap_or(thumb_len / 2.0);
                     // bits' `getScrollPositionFromPointer`.
-                    if free > 0.0 {
+                    if let Some((_, max)) = whole.filter(|_| free > 0.0) {
+                        // A thumb at rest leaves the list alone: a pixel of
+                        // the track can stand for many rows.
+                        let go = if resp.drag_started() {
+                            mem.grab[d].is_none()
+                        } else {
+                            ctx.input(|i| i.pointer.delta()[d]) != 0.0
+                        };
+                        if go {
+                            let share = f64::from((p[d] - track.min[d] - grab) / free);
+                            // The end of the track is that of the list, also
+                            // of one that grows until the jump.
+                            let at_end = share >= 1.0; // behaviour-ok: the whole track
+                            mem.list.jump = Some(if at_end {
+                                f64::INFINITY
+                            } else {
+                                (share * max).max(0.0)
+                            });
+                        }
+                    } else if free > 0.0 {
                         offset[d] = (p[d] - track.min[d] - grab) / free * max_scroll[d];
                     }
                 }
@@ -813,7 +1357,7 @@ impl ScrollArea {
 
             if ui.is_rect_visible(bar_rect) {
                 bar_box.paint(&part_painter(ui, bar_id(d), &[&bar[..]], st), bar_rect);
-                let start = thumb_start(offset[d]);
+                let start = thumb_start(offset[d], mem.list.jump);
                 let mut thumb_rect = track;
                 thumb_rect.min[d] = start;
                 thumb_rect.max[d] = start + thumb_len;
@@ -829,6 +1373,10 @@ impl ScrollArea {
         mem.moved = offset != shown_offset || panned;
         if offset != shown_offset {
             mem.offset = Some(offset);
+            mem.list.user_moved |= offset.y != before_input.y;
+            ctx.request_repaint();
+        }
+        if mem.list.jump.is_some() {
             ctx.request_repaint();
         }
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));

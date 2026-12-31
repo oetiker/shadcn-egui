@@ -142,10 +142,10 @@ Unsupported classes in shipped markers: **31** (not exportable)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:rounded-t-none` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:border-t-0` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:last-child)]:rounded-b-none` under State::IN_BUTTON_GROUP.or(State::NOT_LAST).or(State::IN_GROUP_VERTICAL)
-- **unsupported** `border-b-input`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `focus-visible:border-b-ring`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `aria-invalid:border-b-destructive`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `dark:aria-invalid:border-b-destructive/50`: single-side border other than border-t or border-l (underline-style inputs)
+- **unsupported** `border-b-input`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `focus-visible:border-b-ring`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `aria-invalid:border-b-destructive`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `dark:aria-invalid:border-b-destructive/50`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
 - **unsupported** `transition-[color,border-color]`: transition value
 - ignored `file:h-7`: file-input button; egui has no file input
 - ignored `file:text-sm`: file-input button; egui has no file input
@@ -203,10 +203,10 @@ Unsupported classes in shipped markers: **31** (not exportable)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:rounded-t-none` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:border-t-0` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:last-child)]:rounded-b-none` under State::IN_BUTTON_GROUP.or(State::NOT_LAST).or(State::IN_GROUP_VERTICAL)
-- **unsupported** `border-b-input`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `focus-visible:border-b-ring`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `aria-invalid:border-b-destructive`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `dark:aria-invalid:border-b-destructive/50`: single-side border other than border-t or border-l (underline-style inputs)
+- **unsupported** `border-b-input`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `focus-visible:border-b-ring`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `aria-invalid:border-b-destructive`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `dark:aria-invalid:border-b-destructive/50`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
 - **unsupported** `transition-[color,border-color]`: transition value
 - ignored `*:data-[slot=select-value]:flex`: structure: egui layout is done by the component
 - ignored `w-fit`: the component's default sizing
@@ -592,7 +592,7 @@ Unsupported classes in shipped markers: **31** (not exportable)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:rounded-t-none` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:border-t-0` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:last-child)]:rounded-b-none` under State::IN_BUTTON_GROUP.or(State::NOT_LAST).or(State::IN_GROUP_VERTICAL)
-- **unsupported** `border-b-input`: single-side border other than border-t or border-l (underline-style inputs)
+- **unsupported** `border-b-input`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
 - **unsupported** `group-has-[>[data-variant=outline]]/button-group:border-border`: variant `group-has-[>[data-variant=outline]]/button-group`
 - ignored `items-center`: structure: egui layout is done by the component
 - ignored `[&_svg]:pointer-events-none`: svg child behaviour (pointer events, shrink); the crate paints icons itself
@@ -608,10 +608,10 @@ Unsupported classes in shipped markers: **31** (not exportable)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:rounded-t-none` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:first-child)]:border-t-0` under State::IN_BUTTON_GROUP.or(State::NOT_FIRST).or(State::IN_GROUP_VERTICAL)
 - from `cn-button-group-orientation-vertical`: `[&>*:not(:last-child)]:rounded-b-none` under State::IN_BUTTON_GROUP.or(State::NOT_LAST).or(State::IN_GROUP_VERTICAL)
-- **unsupported** `border-b-input`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `focus-visible:border-b-ring`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `aria-invalid:border-b-destructive`: single-side border other than border-t or border-l (underline-style inputs)
-- **unsupported** `dark:aria-invalid:border-b-destructive/50`: single-side border other than border-t or border-l (underline-style inputs)
+- **unsupported** `border-b-input`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `focus-visible:border-b-ring`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `aria-invalid:border-b-destructive`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
+- **unsupported** `dark:aria-invalid:border-b-destructive/50`: single-side border other than a border-t, -l or -b width, or a border-t or -l colour
 - **unsupported** `transition-[color,border-color]`: transition value
 - ignored `w-full`: size or alignment relative to the parent; egui layout is done by the component
 - ignored `disabled:cursor-not-allowed`: browser behaviour the component handles itself
@@ -879,6 +879,46 @@ Unsupported classes in shipped markers: **31** (not exportable)
 
 - ignored `relative`: structure: egui layout is done by the component
 - ignored `flex-1`: structure: egui layout is done by the component
+
+## `cn-table-container`
+
+- ignored `relative`: structure: egui layout is done by the component
+- ignored `w-full`: size or alignment relative to the parent; egui layout is done by the component
+- ignored `overflow-x-auto`: browser behaviour the component handles itself
+
+## `cn-table`
+
+- ignored `w-full`: size or alignment relative to the parent; egui layout is done by the component
+- ignored `caption-bottom`: the crate puts the caption below the table
+
+## `cn-table-header`
+
+- ignored `[&_tr]:border-b`: the row's own `border-b` draws the line
+
+## `cn-table-body`
+
+- moved `[&_tr:last-child]:border-0` to `cn-table-row` under State::LAST
+
+## `cn-table-footer`
+
+- moved `[&>tr]:last:border-b-0` to `cn-table-row` under State::LAST
+
+## `cn-table-row`
+
+- from `cn-table-body`: `[&_tr:last-child]:border-0` under State::LAST
+- from `cn-table-footer`: `[&>tr]:last:border-b-0` under State::LAST
+
+## `cn-table-head`
+
+- ignored `align-middle`: cells are centred on the row's height
+- ignored `whitespace-nowrap`: browser behaviour the component handles itself
+- ignored `[&:has([role=checkbox])]:pr-0`: `Column::checkbox()` drops the padding
+
+## `cn-table-cell`
+
+- ignored `align-middle`: cells are centred on the row's height
+- ignored `whitespace-nowrap`: browser behaviour the component handles itself
+- ignored `[&:has([role=checkbox])]:pr-0`: `Column::checkbox()` drops the padding
 
 ## `example:typography-inline-code`
 

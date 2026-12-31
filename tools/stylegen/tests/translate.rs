@@ -7,8 +7,8 @@ use stylegen::model::{flag, Field, Value, FLAGS};
 use stylegen::resolve::{translate, Vars};
 use stylegen::utility::{utility, U};
 use stylegen::variant::{
-    class_variants, rank_of, tw_cmp, variant, Pseudo, Skip, Variants, IGNORED, R_CLASSES,
-    R_IMPORTANT, R_PSEUDO_ELEMENT, TRANSLATED, V,
+    class_variants, rank_of, tw_cmp, variant, Pseudo, Skip, Variants, IGNORED, IGNORED_CLASSES,
+    R_CLASSES, R_IMPORTANT, R_PSEUDO_ELEMENT, TRANSLATED, V,
 };
 
 fn set(u: &str) -> Vec<(Field, Value)> {
@@ -381,6 +381,16 @@ fn tables_are_consistent() {
         );
         assert!(rank_of(name).is_some());
     }
+    for (name, why) in IGNORED_CLASSES {
+        assert!(!why.is_empty(), "`{name}` has no reason");
+        assert!(
+            split(name)
+                .variants
+                .iter()
+                .any(|v| variant(v) == V::Unsupported),
+            "`{name}` is translated or ignored without its entry"
+        );
+    }
     for (name, why) in IGNORED {
         assert!(!why.is_empty(), "`{name}` has no reason");
         assert!(
@@ -468,6 +478,7 @@ fn model_matches_recipe_rs() {
         Text,
         BorderWidth,
         BorderTopWidth,
+        BorderBottomWidth,
         BorderLeftWidth,
         BorderColor,
         RingWidth,
@@ -493,6 +504,7 @@ fn model_matches_recipe_rs() {
         AnimateIn,
         AnimateOut,
         AnimateSpin,
+        AnimatePulse,
         EnterOpacity,
         EnterScale,
         EnterX,
@@ -1062,7 +1074,7 @@ fn svg_targets_keep_their_variant_order() {
 /// moves a variant fails here.
 #[test]
 fn ranks_pin_tailwind_order() {
-    const ORDER: [&str; 100] = [
+    const ORDER: [&str; 102] = [
         "not-has-[:disabled,[data-disabled]]",
         "not-aria-[haspopup]",
         "not-data-selected",
@@ -1105,6 +1117,7 @@ fn ranks_pin_tailwind_order() {
         "disabled",
         "in-data-[slot=button-group]",
         "in-data-[slot=tooltip-content]",
+        "has-aria-expanded",
         "has-data-[icon=inline-end]",
         "has-data-[icon=inline-start]",
         "has-data-[size=sm]",
@@ -1142,6 +1155,7 @@ fn ranks_pin_tailwind_order() {
         "data-[size=xs]",
         "data-[state=checked]",
         "data-[state=delayed-open]",
+        "data-[state=selected]",
         "data-[state=unchecked]",
         "data-[variant=label]",
         "data-[variant=legend]",
@@ -1700,4 +1714,185 @@ fn in_app_skill_ranks_match_the_generator() {
         rules += 1;
     }
     assert_eq!(rules, 18, "rank lines in the example");
+}
+
+/// The classes of Table and Skeleton (Table design 3.2), one test each.
+fn run(classes: &[&str]) -> stylegen::resolve::Marker {
+    let classes: Vec<String> = classes.iter().map(|c| (*c).to_owned()).collect();
+    translate(&classes, &Vars::new())
+}
+
+fn ignored_because(class: &str, why: &str) {
+    let m = run(&[class]);
+    assert_eq!(m.ignored, [(class.to_owned(), why)], "{class}");
+    assert!(m.decls.is_empty() && m.moved.is_empty() && m.unsupported.is_empty());
+}
+
+#[test]
+fn table_and_skeleton_markers_are_shipped() {
+    let lines = parse_markers(&read("markers.txt"));
+    let of = |file: &str| {
+        let l = lines.iter().find(|l| l.file == file).expect(file);
+        (l.dir.clone(), l.markers.join(" "))
+    };
+    assert_eq!(
+        of("table.rs"),
+        (
+            "table".into(),
+            "cn-table-container cn-table cn-table-header cn-table-body cn-table-footer \
+             cn-table-row cn-table-head cn-table-cell cn-table-caption"
+                .into()
+        )
+    );
+    assert_eq!(of("skeleton.rs"), ("skeleton".into(), "cn-skeleton".into()));
+}
+
+#[test]
+fn a_selected_state_is_selected() {
+    let v = variants_of("data-[state=selected]:bg-muted").unwrap();
+    assert_eq!((v.all, v.none), (flag("SELECTED"), 0));
+}
+
+/// The row's own flag stands for the expanded control in it.
+#[test]
+fn has_aria_expanded_is_expanded() {
+    let v = variants_of("has-aria-expanded:bg-muted/50").unwrap();
+    assert_eq!((v.all, v.none), (flag("EXPANDED"), 0));
+}
+
+#[test]
+fn selected_beats_hover() {
+    let row = [
+        "data-[state=selected]:bg-muted",
+        "hover:bg-muted/50",
+        "has-aria-expanded:bg-muted/50",
+    ];
+    let state = flag("HOVER") | flag("SELECTED") | flag("EXPANDED");
+    assert_eq!(
+        winner(&row, Field::Bg, state),
+        Some(Value::Paint {
+            role: "Muted",
+            alpha: 1.0
+        })
+    );
+}
+
+/// `[&_tr:last-child]:` (body) and `[&>tr]:last:` (footer) are rules of the
+/// row under `LAST`; the header sets none, so its rows keep their line.
+#[test]
+fn last_row_rules_of_body_and_footer_move_to_the_row() {
+    use stylegen::resolve::{route, Part};
+    let part = |name: &str, classes: &[&str]| Part {
+        name: name.into(),
+        marker: run(classes),
+        corrections: Vec::new(),
+    };
+    let mut parts = [
+        part("cn-table-body", &["[&_tr:last-child]:border-0"]),
+        part("cn-table-footer", &["[&>tr]:last:border-b-0"]),
+        part("cn-table-row", &["border-b"]),
+    ];
+    route(&mut parts);
+    assert!(parts.iter().all(|p| p.marker.unsupported.is_empty()));
+    let row: Vec<(Field, Value, u128)> = parts[2]
+        .marker
+        .decls
+        .iter()
+        .map(|d| (d.field, d.value, d.all))
+        .collect();
+    let last = flag("LAST");
+    assert_eq!(
+        row,
+        [
+            (Field::BorderBottomWidth, Value::Px(1.0), 0),
+            (Field::BorderWidth, Value::Px(0.0), last),
+            (Field::BorderBottomWidth, Value::Px(0.0), last),
+        ]
+    );
+    // `border-0` under `LAST` beats the plain `border-b`.
+    let d = &parts[2].marker.decls;
+    assert!(d[1].rank > d[0].rank && d[2].rank > d[0].rank);
+}
+
+/// Without `last:` a `[&>tr]` class reaches every row of the footer, and
+/// the row's recipe does not know the section it stands in.
+#[test]
+fn a_rule_for_every_footer_row_is_unsupported() {
+    for class in [
+        "[&>tr]:border-b-0",
+        "[&>tr]:hover:bg-transparent",
+        "dark:[&>tr]:bg-muted",
+    ] {
+        let m = run(&[class]);
+        assert!(m.moved.is_empty() && m.ignored.is_empty(), "{class}");
+        assert_eq!(m.unsupported.len(), 1, "{class}");
+        assert_eq!(m.unsupported[0].0, class);
+    }
+}
+
+/// The reason to ignore a table class holds for that class alone: another
+/// one under the same variant is a new look and stops the generator.
+#[test]
+fn table_ignores_hold_for_one_class_only() {
+    for class in [
+        "[&_tr]:border-b-2",
+        "[&_tr]:bg-muted",
+        "[&_tr]:hover:border-b",
+        "[&:has([role=checkbox])]:pl-4",
+        "[&:has([role=checkbox])]:w-8",
+    ] {
+        let m = run(&[class]);
+        assert!(m.ignored.is_empty(), "{class}");
+        assert_eq!(m.unsupported.len(), 1, "{class}");
+        assert_eq!(m.unsupported[0].0, class);
+    }
+}
+
+#[test]
+fn header_row_border_is_ignored() {
+    ignored_because("[&_tr]:border-b", "the row's own `border-b` draws the line");
+}
+
+#[test]
+fn checkbox_padding_is_the_columns() {
+    ignored_because(
+        "[&:has([role=checkbox])]:pr-0",
+        "`Column::checkbox()` drops the padding",
+    );
+}
+
+/// Tailwind's `pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite`.
+#[test]
+fn animate_pulse_cycles_every_two_seconds() {
+    let pulse = &["animate-pulse"];
+    assert_eq!(
+        winner(pulse, Field::AnimatePulse, 0),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(winner(pulse, Field::Duration, 0), Some(Value::Factor(2.0)));
+}
+
+#[test]
+fn bottom_border_widths() {
+    assert_eq!(
+        set("border-b"),
+        [(Field::BorderBottomWidth, Value::Px(1.0))]
+    );
+    assert_eq!(
+        set("border-b-0"),
+        [(Field::BorderBottomWidth, Value::Px(0.0))]
+    );
+    // A bottom line is a width too: it spoils another side's colour.
+    assert!(!run(&["border-t", "border-b", "border-t-transparent"])
+        .unsupported
+        .is_empty());
+}
+
+#[test]
+fn caption_side_and_vertical_alignment_are_the_crates() {
+    ignored_because(
+        "caption-bottom",
+        "the crate puts the caption below the table",
+    );
+    ignored_because("align-middle", "cells are centred on the row's height");
 }

@@ -4,7 +4,7 @@
 //! stacked in that order.
 
 use crate::color::Tone;
-use crate::components::atom_row::AtomRow;
+use crate::components::atom_row::{AtomRow, LaidRow};
 use crate::components::field::ControlSlot;
 use crate::components::icon::Glyph;
 use crate::components::motion::transition;
@@ -20,7 +20,7 @@ use crate::style::{
     VariantEnum,
 };
 use crate::Theme;
-use egui::{Response, Sense, Ui, Vec2, Widget};
+use egui::{Rect, Response, Sense, Ui, Vec2, Widget};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -164,6 +164,19 @@ impl AppEnum for ButtonSize {
 }
 impl SizeEnum for ButtonSize {}
 
+/// The box of a button before it is drawn.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ButtonBox {
+    pub(crate) size: Vec2,
+    /// From the box's left and right edge to its content.
+    pub(crate) inset: [f32; 2],
+    pub(crate) border: f32,
+    /// Between its text and its icon.
+    pub(crate) gap: f32,
+    /// How far the focus ring reaches out of the box.
+    pub(crate) ring: f32,
+}
+
 pub struct Button {
     text: String,
     variant: ButtonVariant,
@@ -173,6 +186,8 @@ pub struct Button {
     expanded: bool,
     invalid: Option<bool>,
     has_popup: bool,
+    align_start: bool,
+    text_width: Option<f32>,
     extra: Option<Recipe>,
 }
 
@@ -187,6 +202,8 @@ impl Button {
             expanded: false,
             invalid: None,
             has_popup: false,
+            align_start: false,
+            text_width: None,
             extra: None,
         }
     }
@@ -231,12 +248,119 @@ impl Button {
         self
     }
 
+    /// `justify-start truncate`: in a box wider than the content, as in a
+    /// justified layout, the content sits at the start instead of the centre,
+    /// and a text wider than the `Ui` ends in an ellipsis. Without icons.
+    pub(crate) fn align_start(mut self) -> Self {
+        self.align_start = true;
+        self
+    }
+
+    /// `truncate`: a text wider than this ends in an ellipsis. The button gets
+    /// as narrow as that makes it.
+    pub(crate) fn text_width(mut self, width: f32) -> Self {
+        self.text_width = Some(width);
+        self
+    }
+
     /// A recipe stacked over the button's own, for a part that puts its
     /// class on a button (`cn-dialog-close`): it wins ties of equal rank,
     /// so its base value still loses to a button rule for a matching state.
     pub(crate) fn extra_layer(mut self, layer: Recipe) -> Self {
         self.extra = Some(layer);
         self
+    }
+
+    /// The states of the recipes, apart from what the pointer and the keyboard
+    /// do; `bits` are those of the variant and the size.
+    fn context(&self, bits: State, invalid: bool) -> State {
+        bits.with(State::ICON_START, self.icon.is_some())
+            .with(State::ICON_END, self.icon_end.is_some())
+            .with(State::EXPANDED, self.expanded)
+            .with(State::INVALID, invalid)
+            .with(State::HAS_POPUP, self.has_popup)
+    }
+
+    /// The box the button takes in `ui`, for a part that has to know it
+    /// before it places the button.
+    pub(crate) fn measure(&self, ui: &Ui) -> ButtonBox {
+        let t = Theme::current(ui.ctx());
+        let variant = t.resolve(self.variant);
+        let size = t.resolve(self.size);
+        let v = variant.part(&t.style, ButtonVariant::layer, |r| &r.button);
+        let z = size.part(&t.style, ButtonSize::layer, |r| &r.button);
+        let (layers, n) = Self::layers(&t.style, v, z, self.extra.as_ref());
+        let context = self.context(variant.bits() | size.bits(), false);
+        let g = t.state(ui.ctx(), context);
+        let (_, measured) = self.lay_out(ui, &layers[..n], g, size.base());
+        measured
+    }
+
+    /// Lays out the content and measures the box, with the recipes `l` in
+    /// the state `g`, which neither hover nor press changes.
+    fn lay_out(
+        &self,
+        ui: &Ui,
+        l: &[&Recipe],
+        g: State,
+        size: ButtonSize,
+    ) -> (LaidRow<'static>, ButtonBox) {
+        let get = |f: fn(&Recipe) -> &Prop<f32>| pick_len(l, f, g);
+        let (pad_l, pad_r, gap, border) = (
+            get(|r| &r.pad_left),
+            get(|r| &r.pad_right),
+            get(|r| &r.gap),
+            line_width(get(|r| &r.border_width), ui.ctx().pixels_per_point()),
+        );
+        let icon_px =
+            pick(l, |r| &r.icon_size, g).unwrap_or_else(|| Theme::current(ui.ctx()).metrics.icon);
+        // The text colour depends on the state, known only after allocating:
+        // lay out in egui's placeholder colour, paint in the final one.
+        let look = TextLook::resolve(ui, l, g);
+        let icon_only = self.icon_only(size);
+        let row = match icon_only {
+            Some(icon) => AtomRow::new(ui, "").icons(Some(icon), None),
+            None => AtomRow::new(ui, self.text.clone()).icons(self.icon, self.icon_end),
+        };
+        let row = if self.align_start {
+            debug_assert!(
+                self.icon.is_none() && self.icon_end.is_none(),
+                "`align_start` cuts the text without room for an icon"
+            );
+            row.text_width((ui.available_width() - pad_l - pad_r - border * 2.0).max(0.0))
+        } else {
+            row.text_width(self.text_width.unwrap_or(f32::INFINITY))
+        };
+        let (pad_t, pad_b) = (get(|r| &r.pad_top), get(|r| &r.pad_bottom));
+        let row = row
+            .icon_size(icon_px)
+            .sized_icon_size(pick(l, |r| &r.sized_icon_size, g))
+            .gap(gap)
+            .inset(
+                pad_l + border,
+                pad_r + border,
+                pad_t + border,
+                pad_b + border,
+            )
+            .lay_out(ui, &look);
+        // No height: CSS's initial `auto`, the content's height.
+        let height = pick(l, |r| &r.height, g).unwrap_or(row.size().y);
+        let (width, inset) = if icon_only.is_some() {
+            let width = pick(l, |r| &r.width, g).unwrap_or(height);
+            let content = row.size().x - pad_l - pad_r - border * 2.0;
+            (width, [(width - content) / 2.0; 2]) // behaviour-ok: the icon stands in the centre
+        } else {
+            (row.size().x, [pad_l + border, pad_r + border])
+        };
+        let focused = g.with(State::FOCUS | State::FOCUS_VISIBLE, true);
+        let measured = ButtonBox {
+            size: Vec2::new(width, height),
+            inset,
+            border,
+            gap,
+            ring: pick_len(l, |r| &r.ring_width, focused),
+        };
+        (row, measured)
     }
 
     /// The recipe stack, with the variant layer `v`, the size layer `z`
@@ -287,49 +411,11 @@ impl Widget for Button {
         let enabled = ui.is_enabled();
         let slot = ControlSlot::of_button(ui);
         let invalid = slot.invalid(self.invalid);
-        let context = (variant.bits() | size.bits())
-            .with(State::ICON_START, self.icon.is_some())
-            .with(State::ICON_END, self.icon_end.is_some())
-            .with(State::EXPANDED, self.expanded)
-            .with(State::INVALID, invalid)
-            .with(State::HAS_POPUP, self.has_popup);
+        let context = self.context(variant.bits() | size.bits(), invalid);
         // Geometry never depends on hover or press: resolve it before allocating.
         let g = t.state(ui.ctx(), context);
-        let get = |f: fn(&Recipe) -> &Prop<f32>| pick_len(l, f, g);
-        let (pad_l, pad_r, gap, border_w) = (
-            get(|r| &r.pad_left),
-            get(|r| &r.pad_right),
-            get(|r| &r.gap),
-            line_width(get(|r| &r.border_width), ui.ctx().pixels_per_point()),
-        );
-        let icon_px = pick(l, |r| &r.icon_size, g).unwrap_or(t.metrics.icon);
-        // The text colour depends on the state, known only after allocating:
-        // lay out in egui's placeholder colour, paint in the final one.
-        let look = TextLook::resolve(ui, l, g);
         let icon_only = self.icon_only(size.base());
-        let row = match icon_only {
-            Some(icon) => AtomRow::new(ui, "").icons(Some(icon), None),
-            None => AtomRow::new(ui, self.text.as_str()).icons(self.icon, self.icon_end),
-        };
-        let (pad_t, pad_b) = (get(|r| &r.pad_top), get(|r| &r.pad_bottom));
-        let row = row
-            .icon_size(icon_px)
-            .sized_icon_size(pick(l, |r| &r.sized_icon_size, g))
-            .gap(gap)
-            .inset(
-                pad_l + border_w,
-                pad_r + border_w,
-                pad_t + border_w,
-                pad_b + border_w,
-            )
-            .lay_out(ui, &look);
-        // No height: CSS's initial `auto`, the content's height.
-        let height = pick(l, |r| &r.height, g).unwrap_or(row.size().y);
-        let width = if icon_only.is_some() {
-            pick(l, |r| &r.width, g).unwrap_or(height)
-        } else {
-            row.size().x
-        };
+        let (row, ButtonBox { size, .. }) = self.lay_out(ui, l, g, size.base());
         let sense = if enabled {
             Sense::click()
         } else {
@@ -337,7 +423,7 @@ impl Widget for Button {
         };
         // In a justified layout the box takes the layout's width, as egui's
         // `Button` does (conformance 3.1); the content stays centred in it.
-        let (id, rect) = crate::layout::allocate_item_space(ui, Vec2::new(width, height));
+        let (id, rect) = crate::layout::allocate_item_space(ui, size);
         let mut resp = ui.interact(rect, id, sense);
         pressable(&mut resp, ActivationKeys::Button);
         // A press on the field's label clicks the button, as on
@@ -401,8 +487,13 @@ impl Widget for Button {
         RecipeBox::resolve(ctx, &t, l, st)
             .transitioned(ctx, id, l, st)
             .paint(&painter, rect);
+        let content = if self.align_start {
+            Rect::from_min_size(rect.min, Vec2::new(row.size().x, rect.height()))
+        } else {
+            rect
+        };
         // A state's `underline` (the link variant on hover) lays out again.
-        row.paint(ui, &painter, rect, &TextLook::resolve(ui, l, st), fg);
+        row.paint(ui, &painter, content, &TextLook::resolve(ui, l, st), fg);
         resp
     }
 }
@@ -415,6 +506,17 @@ mod tests {
     fn layers(s: &Style, v: ButtonVariant, z: ButtonSize) -> Vec<&Recipe> {
         let (l, n) = Button::layers(s, v.layer(s), z.layer(s), None);
         l[..n].to_vec()
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic = "`align_start` cuts the text without room for an icon"]
+    fn align_start_refuses_an_icon() {
+        egui::__run_test_ui(|ui| {
+            crate::Preset::default().apply(ui.ctx());
+            let button = Button::new("Close").icon(crate::icons::lucide::X);
+            let _ = ui.add(button.align_start());
+        });
     }
 
     #[test]

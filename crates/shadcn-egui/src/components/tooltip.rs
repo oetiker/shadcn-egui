@@ -10,7 +10,7 @@
 
 use crate::components::context;
 use crate::components::motion::{side_and_origin, Enter};
-use crate::components::shared::{content_ui, opacity, RecipeBox};
+use crate::components::shared::{content_ui, opacity, overlay_node, set_overlay_bounds, RecipeBox};
 use crate::components::text::{content_scope, TextLook};
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len};
@@ -145,9 +145,10 @@ impl<'a> Tooltip<'a> {
                 })
                 .inner
             });
-            (inner.inner, slot)
+            (inner.inner, slot, overlay_node(ui))
         })?;
-        let (inner, slot) = shown.inner;
+        let (inner, slot, node) = shown.inner;
+        set_overlay_bounds(ctx, node, shown.response.rect);
         let Some(slot) = slot else {
             return Some(InnerResponse::new(inner, shown.response));
         };

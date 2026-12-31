@@ -1222,6 +1222,14 @@ impl Theme {
     /// the old fonts until the next input. Install the fonts through
     /// [`Theme::apply_with_fonts`] instead, or call `ctx.request_repaint()`
     /// after `set_fonts`.
+    ///
+    /// Plain `egui_extras` tables take shadcn's Table look: no stripes, a
+    /// line under the header and between the rows, `muted/50` under the
+    /// pointer, `muted` on a selected row and the style's cell padding. Two
+    /// limits come from `egui_extras`: it paints the text of a selected row
+    /// in `visuals.selection.stroke`'s colour (the ring colour, which other
+    /// widgets use too), and it shows the hover fill only in a table with
+    /// `TableBuilder::sense(Sense::click())`.
     pub fn apply(&self, ctx: &egui::Context) {
         self.apply_inner(ctx, None);
     }
@@ -1238,7 +1246,7 @@ impl Theme {
         install_fonts(ctx, self.fonts, base);
         crate::components::icon_atom::install(ctx, &self.metrics);
         let m = &self.metrics;
-        let hairline = crate::components::shared::line_width(m.border, ctx.pixels_per_point());
+        let lines = self.line_widths(ctx.pixels_per_point());
         let heading = FontId::new(m.text_heading, heading_family_now(ctx));
         if heading.family == FontFamily::Proportional {
             ctx.data_mut(|d| {
@@ -1251,7 +1259,7 @@ impl Theme {
             let dark = mode == egui::Theme::Dark;
             let p = self.palette_of(mode);
             ctx.style_mut_of(mode, |s| {
-                self.style_egui(s, p, dark, hairline, &heading);
+                self.style_egui(s, p, dark, lines, &heading);
                 s.visuals.text_options.color_transfer_function = coverage(ink.unwrap_or(mode));
             });
         }
@@ -1294,8 +1302,8 @@ impl Theme {
             }
             d.insert_temp(generation_id(), generation);
             d.insert_temp(theme_id(), self.clone());
-            d.insert_temp(hairline_id(), hairline);
-            d.insert_temp(hairline_id().with(viewport), hairline);
+            d.insert_temp(line_widths_id(), lines);
+            d.insert_temp(line_widths_id().with(viewport), lines);
             (changed, repeat)
         });
         // The styles are the context's: other viewports drew in the old
@@ -1325,10 +1333,11 @@ impl Theme {
         s: &mut egui::Style,
         p: &Palette,
         dark: bool,
-        hairline: f32,
+        lines: LineWidths,
         heading: &FontId,
     ) {
         let m = &self.metrics;
+        let hairline = lines.hairline;
         use FontFamily::Proportional;
         s.text_styles = [
             (TextStyle::Small, FontId::new(m.text_xs, Proportional)),
@@ -1403,6 +1412,53 @@ impl Theme {
             w.weak_bg_fill = p.accent;
         }
         v.code = self.code_visuals(dark);
+        v.table = self.table_visuals(dark, lines.table_row);
+    }
+
+    /// The widths, on whole device pixels at `ppp` pixels per point, of the
+    /// lines egui's style holds.
+    fn line_widths(&self, ppp: f32) -> LineWidths {
+        use crate::components::shared::line_width;
+        let row = [&*self.style.table_row];
+        LineWidths {
+            hairline: line_width(self.metrics.border, ppp),
+            table_row: line_width(pick_len(&row, |r| &r.border_bottom_width, State::NONE), ppp),
+        }
+    }
+
+    /// Plain `egui_extras` tables as shadcn's Table (the `table_row` and
+    /// `table_cell` recipes): no stripes, a line in the border colour under
+    /// the header and between the rows, none between the columns, the
+    /// rows' hover and selected fills and the cells' padding, in egui's
+    /// whole points.
+    fn table_visuals(&self, dark: bool, line: f32) -> egui::style::TableStyle {
+        let row = [&*self.style.table_row];
+        let cell = [&*self.style.table_cell];
+        let s = State::NONE.with(State::DARK, dark);
+        let mode = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        let fill =
+            |state| pick(&row, |r| &r.bg, s.with(state, true)).map(|p| self.tone_in(p, mode).color);
+        let pad = |f: fn(&Recipe) -> &Prop<f32>| pick_len(&cell, f, s).round() as i8;
+        let line = Stroke::new(line, self.palette_of(mode).border);
+        egui::style::TableStyle {
+            striped: false,
+            hovered_row_fill: fill(State::HOVER),
+            selected_row_fill: fill(State::SELECTED),
+            header_stroke: line,
+            row_stroke: line,
+            column_stroke: Stroke::NONE,
+            cell_margin: egui::Margin {
+                left: pad(|r| &r.pad_left),
+                right: pad(|r| &r.pad_right),
+                top: pad(|r| &r.pad_top),
+                bottom: pad(|r| &r.pad_bottom),
+            },
+            ..Default::default()
+        }
     }
 
     /// `RichText::code` as shadcn's inline code (the
@@ -1441,8 +1497,17 @@ impl Theme {
     }
 }
 
-fn hairline_id() -> egui::Id {
-    egui::Id::unique("shadcn_egui::hairline")
+/// The line widths in egui's style that follow the window's scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LineWidths {
+    /// The theme's hairline (`Metrics::border`).
+    hairline: f32,
+    /// The line of a table row (the `table_row` recipe).
+    table_row: f32,
+}
+
+fn line_widths_id() -> egui::Id {
+    egui::Id::unique("shadcn_egui::line_widths")
 }
 
 /// The ink of Chrome's grayscale anti-aliasing: light text on dark takes
@@ -1723,7 +1788,7 @@ fn forget_closed_viewports(ctx: &egui::Context, current: egui::ViewportId, pass:
             d.get_temp_mut_or_default::<AppliedThemes>(id).remove(&v);
             d.remove::<PassStart>(pass_mode_id(v));
             d.remove::<u64>(heading_checked_id(v));
-            d.remove::<f32>(hairline_id().with(v));
+            d.remove::<LineWidths>(line_widths_id().with(v));
             d.remove::<egui::Id>(crate::components::shared::space_id(v));
         }
     });
@@ -1785,7 +1850,7 @@ fn generations_made_id() -> egui::Id {
     egui::Id::unique("shadcn_egui::theme_generations_made")
 }
 
-fn theme_generation(ctx: &egui::Context) -> u64 {
+pub(crate) fn theme_generation(ctx: &egui::Context) -> u64 {
     ctx.data(|d| d.get_temp::<u64>(generation_id()).unwrap_or(0))
 }
 
@@ -1802,8 +1867,12 @@ pub(crate) fn icon_snap(ctx: &egui::Context) -> bool {
         .is_some_and(|t| t.metrics.icon_snap)
 }
 
-/// Every stroke [`Theme::apply`] gives the theme's hairline (`border`).
-fn set_hairline(v: &mut egui::Visuals, width: f32) {
+/// Every stroke [`Theme::apply`] gives the theme's hairline (`border`), and
+/// the row lines of its tables.
+fn set_line_widths(v: &mut egui::Visuals, lines: LineWidths) {
+    v.table.header_stroke.width = lines.table_row;
+    v.table.row_stroke.width = lines.table_row;
+    let width = lines.hairline;
     v.window_stroke.width = width;
     v.selection.stroke.width = width;
     v.widgets.noninteractive.bg_stroke.width = width;
@@ -1858,9 +1927,9 @@ impl egui::plugin::Plugin for ThemeHooks {
         crate::components::text::keep_probe(ui.ctx());
         #[cfg(test)]
         hook_tests::count();
-        if let Some(width) = snap_hairline(ui.ctx()) {
+        if let Some(lines) = snap_line_widths(ui.ctx()) {
             // The root ui was built before this hook ran.
-            set_hairline(&mut ui.style_mut().visuals, width);
+            set_line_widths(&mut ui.style_mut().visuals, lines);
         }
         #[cfg(test)]
         hook_tests::count();
@@ -1880,34 +1949,36 @@ impl egui::plugin::Plugin for ThemeHooks {
     }
 }
 
-/// The hairline for the current viewport's scale, written to both styles
-/// when it differs from the one this viewport last had (a viewport new to
-/// the theme starts with the one last written). Returns the new width
+/// The hairline and table row line for the current viewport's scale, written
+/// to both styles when they differ from those this viewport last had (a viewport new to
+/// the theme starts with the one last written). Returns the new widths
 /// then. The styles are the context's: with windows at different scales
 /// they hold the width of the window whose scale changed last, rather
 /// than one rewritten in every pass, which would undo the app's own
 /// stroke widths.
-fn snap_hairline(ctx: &egui::Context) -> Option<f32> {
-    let border = ctx
-        .data(|d| d.get_temp::<Theme>(theme_id()))?
-        .metrics
-        .border;
-    let width = crate::components::shared::line_width(border, ctx.pixels_per_point());
+fn snap_line_widths(ctx: &egui::Context) -> Option<LineWidths> {
+    let theme = ctx.data(|d| d.get_temp::<Theme>(theme_id()))?;
+    let lines = theme.line_widths(ctx.pixels_per_point());
     // Outside the closures: `viewport_id` locks the context.
-    let mine = hairline_id().with(ctx.viewport_id());
-    let (own, last) = ctx.data(|d| (d.get_temp::<f32>(mine), d.get_temp::<f32>(hairline_id())));
-    if own.or(last) == Some(width) {
+    let mine = line_widths_id().with(ctx.viewport_id());
+    let (own, last) = ctx.data(|d| {
+        (
+            d.get_temp::<LineWidths>(mine),
+            d.get_temp::<LineWidths>(line_widths_id()),
+        )
+    });
+    if own.or(last) == Some(lines) {
         if own.is_none() {
-            ctx.data_mut(|d| d.insert_temp(mine, width));
+            ctx.data_mut(|d| d.insert_temp(mine, lines));
         }
         return None;
     }
     ctx.data_mut(|d| {
-        d.insert_temp(mine, width);
-        d.insert_temp(hairline_id(), width);
+        d.insert_temp(mine, lines);
+        d.insert_temp(line_widths_id(), lines);
     });
-    ctx.all_styles_mut(|s| set_hairline(&mut s.visuals, width));
-    Some(width)
+    ctx.all_styles_mut(|s| set_line_widths(&mut s.visuals, lines));
+    Some(lines)
 }
 
 /// Convenience accessor for components.
@@ -1962,7 +2033,8 @@ mod hook_tests {
 mod viewport_tests {
     use super::Theme;
     use super::{
-        applied_themes_id, hairline_id, heading_checked_id, pass_mode_id, AppliedThemes, PassStart,
+        applied_themes_id, heading_checked_id, line_widths_id, pass_mode_id, AppliedThemes,
+        LineWidths, PassStart,
     };
     use std::cell::{Cell, RefCell};
 
@@ -2041,7 +2113,8 @@ mod viewport_tests {
             ctx.data(|d| {
                 d.get_temp::<PassStart>(pass_mode_id(window(n))).is_some()
                     || d.get_temp::<u64>(heading_checked_id(window(n))).is_some()
-                    || d.get_temp::<f32>(hairline_id().with(window(n))).is_some()
+                    || d.get_temp::<LineWidths>(line_widths_id().with(window(n)))
+                        .is_some()
             })
         });
         assert_eq!(left.count(), 0, "pass records of closed windows");

@@ -20,6 +20,15 @@ const INITIAL_OPACITY: f32 = 1.0; // behaviour-ok: CSS initial value of opacity
 /// `PopoverContent`: a component prop, not a class.
 pub const DEFAULT_SIDE_OFFSET: f32 = 4.0; // behaviour-ok: upstream prop default, not a class
 
+/// egui's scroll animation, which does not know reduced motion, or none.
+pub(crate) fn scroll_animation(ui: &Ui) -> egui::style::ScrollAnimation {
+    if ui.style().animation_time > 0.0 {
+        ui.style().scroll_animation
+    } else {
+        egui::style::ScrollAnimation::none()
+    }
+}
+
 /// A part's `opacity` under `s`, multiplied down the part tree as CSS does:
 /// `chain` is the part's recipe stack, then its parent's, and so on.
 pub fn opacity(chain: &[&[&Recipe]], s: State) -> f32 {
@@ -283,7 +292,7 @@ impl RecipeBox {
     /// order, as for [`pick`]) under `state`, its border and outline widths
     /// on the device pixels of `ctx`.
     ///
-    /// A side's border width (`border-t-*`, `border-l-*`) and a corner's
+    /// A side's border width (`border-t-*`, `border-b-*`, `border-l-*`) and a corner's
     /// radius (`rounded-t-*`, `rounded-b-*`, `rounded-l-*`, `rounded-r-*`)
     /// win against `border-*` and `rounded-*` by rank, as in CSS; at equal
     /// rank the later layer wins (tailwind-merge drops the earlier class),
@@ -306,11 +315,12 @@ impl RecipeBox {
         let width = |f: fn(&Recipe) -> &Prop<f32>| pick_ranked(layers, f, state);
         let all = width(|r| &r.border_width);
         let top = width(|r| &r.border_top_width);
+        let bottom = width(|r| &r.border_bottom_width);
         let left = width(|r| &r.border_left_width);
         let borders = [
             side(&[all, top]),
             side(&[all]),
-            side(&[all]),
+            side(&[all, bottom]),
             side(&[all, left]),
         ]
         .map(|w| line_width(w.unwrap_or(0.0), ppp));
@@ -1865,6 +1875,12 @@ impl<T> PerViewport<T> {
         self.states.get(&viewport).is_some_and(|(n, _)| *n == at)
     }
 
+    /// The state of `viewport` when it is at its number `at`.
+    pub(crate) fn current(&mut self, viewport: egui::ViewportId, at: u64) -> Option<&mut T> {
+        let (n, state) = self.states.get_mut(&viewport)?;
+        (*n == at).then_some(state)
+    }
+
     /// The state of `viewport`, as it is.
     pub(crate) fn get(&self, viewport: egui::ViewportId) -> Option<&T> {
         self.states.get(&viewport).map(|(_, state)| state)
@@ -1982,6 +1998,30 @@ pub fn hit_area(ui: &Ui, rect: Rect, id: Id, sense: egui::Sense) -> Response {
     ui.interact(rect, id, sense)
 }
 
+/// `rect` as an accessibility node's bounds, for a node that is no widget's: egui
+/// gives them to widgets only.
+pub(crate) fn node_bounds(rect: Rect) -> egui::accesskit::Rect {
+    egui::accesskit::Rect {
+        x0: rect.min.x.into(),
+        y0: rect.min.y.into(),
+        x1: rect.max.x.into(),
+        y1: rect.max.y.into(),
+    }
+}
+
+/// The id of the accessibility node of the overlay (a popup, a dialog, a tooltip)
+/// that `ui` is in: that of its area's `Ui`.
+pub(crate) fn overlay_node(ui: &Ui) -> Id {
+    let is_area = |s: &&egui::UiStack| s.kind().is_some_and(|k| k.is_area());
+    let area = ui.stack().iter().find(is_area);
+    area.map_or(ui.unique_id(), |s| s.unique_id)
+}
+
+/// Gives the [`overlay_node`] `id` of an overlay on `rect` its bounds.
+pub(crate) fn set_overlay_bounds(ctx: &Context, id: Id, rect: Rect) {
+    ctx.accesskit_node_builder(id, |node| node.set_bounds(node_bounds(rect)));
+}
+
 /// The ids among `ids` that name a widget [`hit_area`] registered in this
 /// pass of this viewport. The pass's set is read in place, not cloned:
 /// every crate row asks once per pass.
@@ -2075,21 +2115,54 @@ pub(crate) fn focus_modality_keyboard(ctx: &Context) -> bool {
     m.keyboard
 }
 
-/// Make `resp` act on press and keys as upstream's element: a pointer
-/// press focuses it, as the browser focuses a button, a tab trigger or a
-/// slider thumb on press, without a ring (conformance 2.6, 4.1); and
-/// `clicked()` fires for `keys` only. Call it right after the interaction,
-/// before reading `clicked()`. A disabled or non-clicking `resp` is left
-/// as it is.
+/// Whether the pointer's press (`pressed`) or release in this pass is a
+/// finger's: a backend reports both in one pass, in either order. Their places
+/// can differ: egui-winit gives a release the place of the last move, and for
+/// a second finger eframe sends a press at the place of the first.
+fn by_touch(ctx: &egui::Context, pressed: bool) -> bool {
+    let phase = if pressed {
+        egui::TouchPhase::Start
+    } else {
+        egui::TouchPhase::End
+    };
+    // The raw events: a widget may have consumed one already.
+    ctx.input(|i| {
+        (i.raw.events.iter())
+            .any(|e| matches!(e, egui::Event::Touch { phase: p, .. } if *p == phase))
+    })
+}
+
+/// Whether a press on `resp` began in this pass.
+fn pressed_on(resp: &Response) -> bool {
+    // A press and its release in one pass leave no press down, only a click.
+    (resp.is_pointer_button_down_on() || resp.clicked_by(PointerButton::Primary))
+        && resp.ctx.input(|i| i.pointer.any_pressed())
+}
+
+/// Focuses `resp` on a press, also by touch: for a widget whose upstream does
+/// so by script on `pointerdown`. Others leave it to [`pressable`].
+pub(crate) fn focus_on_press(resp: &Response) {
+    if resp.enabled() && pressed_on(resp) && !resp.has_focus() {
+        resp.request_focus();
+    }
+}
+
+/// Make `resp` act on press and keys as upstream's element: a mouse press
+/// or a tap focuses it, as the browser focuses a button or a tab trigger,
+/// without a ring (conformance 2.6, 4.1); and `clicked()` fires for `keys`
+/// only. A finger that goes down moves no focus yet: it may scroll the page.
+/// Call it right after the interaction, before reading `clicked()`. A
+/// disabled or non-clicking `resp` is left as it is.
 pub fn pressable(resp: &mut Response, keys: ActivationKeys) {
     if !resp.enabled() || !resp.sense.senses_click() {
         return;
     }
     let ctx = resp.ctx.clone();
-    // A press and its release in one pass leave no press down, only a click.
-    let pressed_on = resp.is_pointer_button_down_on() || resp.clicked_by(PointerButton::Primary);
-    if pressed_on && ctx.input(|i| i.pointer.any_pressed()) && !resp.has_focus() {
-        resp.request_focus();
+    if !resp.has_focus() {
+        let tapped = resp.clicked_by(PointerButton::Primary) && by_touch(&ctx, false);
+        if tapped || (pressed_on(resp) && !by_touch(&ctx, true)) {
+            resp.request_focus();
+        }
     }
     let focused = resp.has_focus();
     let (enter, space_down, space_up, access) = ctx.input(|i| {
@@ -2658,6 +2731,30 @@ mod tests {
         // Top 20 + bottom 20 + right 8, plus egui's feathering band.
         let border = area(meshes[0]);
         assert!((48.0..48.0 + 60.0).contains(&border), "{border}");
+    }
+
+    /// `border-b` draws the bottom side only, and a higher-ranked `border-0`
+    /// (the last table row) takes it away again.
+    #[test]
+    fn a_bottom_border_width_is_the_bottom_side() {
+        let resolve = |r: &Recipe| {
+            RecipeBox::resolve(
+                &egui::Context::default(),
+                &Theme::vega().in_mode(egui::Theme::Light),
+                &[r],
+                State::LAST,
+            )
+            .border_widths()
+        };
+        let mut r = Recipe::default();
+        r.border_bottom_width.base = Some(1.0);
+        assert_eq!(resolve(&r), [0.0, 0.0, 1.0, 0.0]);
+        r.border_width.rules.push(crate::style::Rule {
+            when: crate::style::When::all(State::LAST),
+            rank: 1,
+            value: 0.0,
+        });
+        assert_eq!(resolve(&r), [0.0, 0.0, 0.0, 0.0]);
     }
 
     /// A faded box with sides of unequal width, as the button group's

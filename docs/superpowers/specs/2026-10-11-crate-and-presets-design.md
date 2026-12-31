@@ -388,7 +388,7 @@ and Remixicon are filled outlines with holes.
   move out of `components/icon.rs` into the icon crates).
 - CHANGES.md: one 0.4.0 entry for users (rename, presets, Inter, real font
   weights, breaking changes).
-- oxulnk moves to 0.4 as a separate, later project.
+- Apps that use the crate move to 0.4 separately, later.
 
 ## 9. Release sequence
 

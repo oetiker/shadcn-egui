@@ -28,6 +28,7 @@
 )]
 
 use crate::components::context;
+use crate::kept;
 use crate::style::recipe::State;
 use egui::{Context, Id, Ui, UiBuilder, Vec2};
 use std::cell::Cell;
@@ -126,8 +127,7 @@ impl Group {
     /// `Ui`, whose sizing pass decides whether the pass is kept.
     pub(crate) fn begin(ui: &Ui, group: Id) -> Self {
         let pass = ui.ctx().cumulative_pass_nr();
-        let last = ui.data_mut(|d| {
-            let r = d.get_temp_mut_or_default::<Record>(key(group));
+        let last = kept::update(ui.ctx(), key(group), |r: &mut Record| {
             r.current = Snapshot::default();
             r.uses = 0;
             r.pass = pass;
@@ -188,8 +188,7 @@ impl Group {
     /// for another pass when anything read differs from it. Returns this
     /// pass's list, for what the group does after its closure.
     pub(crate) fn end(self, ctx: &Context) -> Snapshot {
-        let (current, changed) = ctx.data_mut(|d| {
-            let r = d.get_temp_mut_or_default::<Record>(key(self.id));
+        let (current, changed) = kept::update(ctx, key(self.id), |r: &mut Record| {
             let current = std::mem::take(&mut r.current);
             if self.sizing {
                 return (current, false);
@@ -235,8 +234,7 @@ pub(crate) fn join(ui: &Ui, item: Item) -> Option<Position> {
         })
         .flatten()?;
     let pass = ui.ctx().cumulative_pass_nr();
-    Some(ui.data_mut(|d| {
-        let r = d.get_temp_mut_or_default::<Record>(key(group));
+    Some(kept::update(ui.ctx(), key(group), |r: &mut Record| {
         debug_assert_eq!(r.pass, pass, "registry::join outside its group's pass");
         let index = r.current.items.len();
         r.current.items.push(item);
@@ -250,8 +248,7 @@ pub(crate) fn join(ui: &Ui, item: Item) -> Option<Position> {
 
 /// Report that a part with `flags` exists in `group` in this pass.
 pub(crate) fn report(ctx: &Context, group: Id, flags: State) {
-    ctx.data_mut(|d| {
-        let r = d.get_temp_mut_or_default::<Record>(key(group));
+    kept::update(ctx, key(group), |r: &mut Record| {
         r.current.presence = r.current.presence | flags;
     });
 }
@@ -260,9 +257,8 @@ pub(crate) fn report(ctx: &Context, group: Id, flags: State) {
 /// pass: for a part that must come after another (rules, Part: source
 /// order).
 pub(crate) fn reported(ctx: &Context, group: Id, flags: State) -> State {
-    let has = ctx.data(|d| {
-        d.get_temp::<Record>(key(group))
-            .map_or(State::NONE, |r| r.current.presence)
+    let has = kept::with(ctx, key(group), |r: &mut Option<Record>, _, _| {
+        r.as_ref().map_or(State::NONE, |r| r.current.presence)
     });
     has.without(has.without(flags))
 }
@@ -414,7 +410,7 @@ mod tests {
     }
 
     fn stored(ctx: &Context, group: Id) -> Snapshot {
-        ctx.data(|d| d.get_temp::<Record>(key(group)))
+        kept::get::<Record>(ctx, key(group))
             .unwrap_or_default()
             .stored
     }

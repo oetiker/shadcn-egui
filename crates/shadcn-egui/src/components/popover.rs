@@ -21,12 +21,15 @@
 use crate::components::context;
 use crate::components::free_content;
 use crate::components::motion::{side_and_origin, Enter};
-use crate::components::shared::{content_ui, opacity, part_ui, RecipeBox, DEFAULT_SIDE_OFFSET};
+use crate::components::shared::{
+    content_ui, opacity, overlay_node, part_ui, set_overlay_bounds, RecipeBox, DEFAULT_SIDE_OFFSET,
+};
 use crate::components::text::{content_scope, TextLook};
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len};
 use crate::Theme;
-use egui::{PopupCloseBehavior, RectAlign, Response, TextWrapMode, Ui, UiBuilder};
+use egui::accesskit::HasPopup;
+use egui::{Popup, PopupCloseBehavior, RectAlign, Response, TextWrapMode, Ui, UiBuilder};
 
 default_variant!(
     /// The popover's variant: upstream has none, so only app variants
@@ -112,7 +115,7 @@ impl<'a> Popover<'a> {
         let gap = px(|r| &r.gap);
         // The frame paints outside the content's `Ui`: fade its colours here.
         let alpha = opacity(&[&l[..]], g);
-        let popup = egui::Popup::from_toggle_button_response(self.trigger);
+        let popup = Popup::from_toggle_button_response(self.trigger);
         let id = popup.get_id();
         // The open animation, in place of egui's fade of the popup's area.
         let enter = Enter::at(&self.trigger.ctx, id, &l, g);
@@ -124,14 +127,13 @@ impl<'a> Popover<'a> {
             .width
             .or_else(|| pick(&l, |r| &r.width, g))
             .map(|w| (w - pad_l - pad_r).max(0.0));
+        let align = side(&popup, self.side_offset);
         let shown = popup
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            // popover-content.svelte: `side = "bottom"`, `align = "center"`;
-            // floating-ui flips to the top side when the bottom has no
-            // room, and egui's area shifts the box into the window as
-            // floating-ui's `shift` does.
-            .align(RectAlign::BOTTOM)
-            .align_alternatives(&[RectAlign::TOP])
+            // popover-content.svelte: `align = "center"`; egui's area shifts
+            // the box into the window as floating-ui's `shift` does.
+            .align(align)
+            .align_alternatives(&[])
             .gap(self.side_offset)
             .frame(frame)
             .show(|ui| {
@@ -161,20 +163,60 @@ impl<'a> Popover<'a> {
                     })
                     .inner
                 });
-                (inner.inner, slot)
-            })?;
-        let (inner, slot) = shown.inner;
+                (inner.inner, slot, overlay_node(ui))
+            });
+        let is_open = Popup::is_id_open(&self.trigger.ctx, id);
+        tell_trigger(self.trigger, HasPopup::Dialog, is_open);
+        let shown = shown?;
+        let (inner, slot, node) = shown.inner;
         let (ctx, layer, rect) = (
             &self.trigger.ctx,
             shown.response.layer_id,
             shown.response.rect,
         );
+        set_overlay_bounds(ctx, node, rect);
         if let Some(slot) = slot {
             panel.paint_reserved(ctx, layer, slot, rect);
             let (side, origin) = side_and_origin(rect, self.trigger.rect, egui::Align::Center);
             enter.transform(ctx, layer, slot, origin, &l, g | side);
         }
         Some(inner)
+    }
+}
+
+/// Tells assistive technology what the `trigger` opens (bits-ui's
+/// `aria-haspopup`) and whether that is `open` (`aria-expanded`).
+pub(crate) fn tell_trigger(trigger: &Response, opens: HasPopup, open: bool) {
+    let ctx = &trigger.ctx;
+    // Not a widget without a node: it would get an empty one.
+    if ctx.has_accesskit_node(trigger.id) {
+        ctx.accesskit_node_builder(trigger.id, |node| {
+            node.set_has_popup(opens);
+            node.set_expanded(open);
+        });
+    }
+}
+
+/// The side of the trigger the `popup` opens on, `offset` away from it: the bottom
+/// (`side = "bottom"`), or the top where the box has no room below and more of it
+/// above, as floating-ui's `flip`.
+///
+/// egui's own choice takes only a side where the whole box is in the window. Near
+/// the window's left or right edge a centred one is on neither, before egui shifts
+/// it.
+fn side(popup: &Popup<'_>, offset: f32) -> RectAlign {
+    let sized = popup.get_anchor_rect().zip(popup.get_expected_size());
+    // Not before the first pass, which measures the box and does not show it.
+    let Some((trigger, size)) = sized else {
+        return RectAlign::BOTTOM;
+    };
+    let window = popup.ctx().content_rect();
+    let above = trigger.top() - window.top();
+    let below = window.bottom() - trigger.bottom();
+    if size.y + offset <= below || above <= below {
+        RectAlign::BOTTOM
+    } else {
+        RectAlign::TOP
     }
 }
 

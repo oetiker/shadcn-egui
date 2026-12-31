@@ -260,7 +260,7 @@ fn on_grid(seed: u64, i: usize, j: usize) -> bool {
 /// `damage_equals_full_redraw_on_the_gallery_long`.
 #[test]
 fn damage_equals_full_redraw_on_the_gallery() {
-    gallery_damage_check(640.0, 480.0, 24);
+    gallery_damage_check(800.0, 480.0, 24);
 }
 
 /// The same check at 900x700 points and 160 frames per set-up, about 15 s
@@ -272,23 +272,54 @@ fn damage_equals_full_redraw_on_the_gallery_long() {
     gallery_damage_check(900.0, 700.0, 160);
 }
 
+/// The passes of the check before the first input, 0.1 seconds each.
+const QUIET: usize = 12;
+
+/// The texts of a pass that are at least partly in the window.
+fn texts_in_view(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+    fn add(shape: &egui::Shape, clip: Rect, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, clip, texts)),
+            egui::Shape::Text(text) if clip.intersects(text.visual_bounding_rect()) => {
+                texts.push(text.galley.text().to_owned());
+            }
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for s in shapes {
+        add(&s.shape, s.clip_rect, &mut texts);
+    }
+    texts
+}
+
 fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
     for (ppp, dark) in [(1.0f32, false), (1.5, true), (2.0, false)] {
         let ctx = egui::Context::default();
-        let (mut state, _) = crate::initial_state(None, Some(if dark { "dark" } else { "light" }));
+        let (state, _) = crate::initial_state(None, Some(if dark { "dark" } else { "light" }));
         state.preset.apply(&ctx);
         ctx.set_theme(state.mode);
+        let mut gallery = crate::Gallery::new(state);
+        // One of the three on the remote table. The first passes have no input,
+        // so the page gets there and the first rows arrive.
+        gallery.open(if dark { "#remote-table" } else { "" });
+        let quiet = if dark { QUIET } else { 0 };
+        let mut drawn = std::collections::BTreeSet::new();
         let (w, h) = ((wp * ppp) as usize, (hp * ppp) as usize);
         let mut canvas = Canvas::new(w, h);
         let mut inc = Rasterizer::default();
         let mut full_r = Rasterizer::default();
         let mut r = Rng(12345);
         let mut t = 0.0f64;
-        for step in 0..frames {
+        for step in 0..quiet + frames {
             let mut events = Vec::new();
             let p = pos2(r.f(0.0, wp), r.f(0.0, hp));
-            events.push(egui::Event::PointerMoved(p));
-            if step % 5 == 0 {
+            let input = step.checked_sub(quiet);
+            let every = |n: usize| input.is_some_and(|step| step.is_multiple_of(n));
+            if input.is_some() {
+                events.push(egui::Event::PointerMoved(p));
+            }
+            if every(5) {
                 for pressed in [true, false] {
                     events.push(egui::Event::PointerButton {
                         pos: p,
@@ -298,7 +329,7 @@ fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
                     });
                 }
             }
-            if step % 9 == 0 {
+            if every(9) {
                 events.push(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -r.f(50.0, 400.0)),
@@ -307,7 +338,7 @@ fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
                     modifiers: Default::default(),
                 });
             }
-            if step % 13 == 0 {
+            if every(13) {
                 events.push(egui::Event::Key {
                     key: egui::Key::Tab,
                     physical_key: None,
@@ -316,7 +347,7 @@ fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
                     modifiers: Default::default(),
                 });
             }
-            t += 1.0 / 60.0;
+            t += if input.is_some() { 1.0 / 60.0 } else { 0.1 };
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(wp, hp))),
                 time: Some(t),
@@ -324,7 +355,8 @@ fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
                 ..Default::default()
             };
             ctx.set_pixels_per_point(ppp);
-            let mut out = ctx.run_ui(raw, |ui| shadcn_egui::reference::gallery_ui(ui, &mut state));
+            let mut out = ctx.run_ui(raw, |ui| gallery.show(ui));
+            drawn.extend(texts_in_view(&out.shapes));
             let ppp_out = out.pixels_per_point;
             let prims = ctx.tessellate(out.shapes, ppp_out);
             inc.set_textures(&out.textures_delta);
@@ -343,6 +375,18 @@ fn gallery_damage_check(wp: f32, hp: f32, frames: usize) {
                 .filter(|(a, b)| a != b)
                 .count();
             assert_eq!(bad, 0, "ppp {ppp} step {step}: {bad} px differ");
+        }
+        // The check is worth nothing on a picture without these.
+        let shows = |text: &str| drawn.iter().any(|t| t.contains(text));
+        if dark {
+            assert!(gallery.remote.requests() > 0);
+            // The section, its entry in the sidebar, and a row.
+            let section = shows("Rows: 100000") && shows("Remote table");
+            assert!(section && shows("PAY-"), "{drawn:?}");
+        } else {
+            // A heading, which only the sidebar has, and the first card.
+            let card = "Every variant in every size.";
+            assert!(shows("Forms") && shows(card), "{drawn:?}");
         }
     }
 }

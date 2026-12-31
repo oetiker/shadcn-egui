@@ -995,6 +995,66 @@ fn wrap_row_lines_have_their_own_height() {
     }
 }
 
+/// The lines of a `wrap_row` are `gap` apart for every gap, height of an
+/// item and direction: a `vstack`, and a widget of the crate's allocation
+/// helpers. A still frame takes one pass.
+#[test]
+fn wrap_row_lines_are_the_gap_apart() {
+    type Place = fn(&mut egui::Ui, f32) -> egui::Rect;
+    let items: [(&str, Place); 2] = [
+        ("vstack", |ui, h| {
+            layout::vstack(ui, 0.0, |ui| boxed(ui, 80.0, h))
+        }),
+        ("widget", |ui, h| {
+            layout::allocate_item(ui, egui::vec2(80.0, h), egui::Sense::hover()).0
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (name, place) in items {
+        for gap in [0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 64.0] {
+            for heights in [[10.0; 4], [20.0; 4], [60.0; 4], [60.0, 10.0, 40.0, 20.0]] {
+                for main_dir in [egui::Direction::LeftToRight, egui::Direction::RightToLeft] {
+                    let (passes, r) = settled(&vega(), Host::Screen, &|ui, _, out| {
+                        ui.set_max_width(150.0);
+                        let line =
+                            egui::Layout::from_main_dir_and_cross_align(main_dir, egui::Align::Min);
+                        ui.with_layout(line, |ui| {
+                            layout::wrap_row(ui, gap, |ui| {
+                                out.extend(heights.map(|h| place(ui, h)));
+                            });
+                        });
+                    });
+                    let gaps: Vec<f32> = r.windows(2).map(|r| r[1].top() - r[0].bottom()).collect();
+                    if gaps.iter().any(|g| (g - gap).abs() > 0.01) || passes != 1 {
+                        wrong.push(format!(
+                            "{name} {gap} {heights:?} {main_dir:?}: {gaps:?}, {passes}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// So are they in egui's `horizontal_wrapped` where the crate starts them.
+#[test]
+fn vstack_lines_in_horizontal_wrapped_are_the_gap_apart() {
+    for gap in [4.0, 8.0, 32.0] {
+        let (_, r) = settled(&vega(), Host::Screen, &|ui, _, out| {
+            ui.set_max_width(150.0);
+            ui.spacing_mut().item_spacing.y = gap;
+            ui.horizontal_wrapped(|ui| {
+                for _ in 0..4 {
+                    out.push(layout::vstack(ui, 0.0, |ui| boxed(ui, 80.0, 60.0)));
+                }
+            });
+        });
+        let gaps: Vec<f32> = r.windows(2).map(|r| r[1].top() - r[0].bottom()).collect();
+        assert_eq!(gaps, [gap; 3], "{r:?}");
+    }
+}
+
 /// The heights of a `wrap_row`'s further lines (`request_discard`
 /// "layout::wrap_row line height changed") in an `egui::Area`.
 #[test]
@@ -2943,4 +3003,592 @@ fn a_theme_applied_in_the_first_pass_settles_by_the_second_frame() {
             "applied in pass, frame {frame}"
         );
     }
+}
+
+/// Frames of this content, 1/60 s apart, in a room of this width; with `discards`
+/// the app has the first pass of each discarded. Gives the reasons for more passes
+/// and the wait for the next frame, both of the last frame.
+fn last_of_frames(
+    width: f32,
+    discards: bool,
+    mut add: impl FnMut(&mut egui::Ui),
+) -> (Vec<String>, std::time::Duration) {
+    let ctx = vega();
+    let mut last = (vec![], std::time::Duration::ZERO);
+    for i in 0..40 {
+        let size = egui::vec2(width, 600.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(f64::from(i) / 60.0),
+            ..Default::default()
+        };
+        let out = common::no_textures(ctx.run_ui(input, |ui| {
+            if discards && ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("the app");
+            }
+            add(ui);
+        }));
+        let why = out.platform_output.request_discard_reasons.iter();
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        last = (why.map(ToString::to_string).collect(), delay);
+    }
+    last
+}
+
+/// A `wrap_row` directly in a `wrap_row` rests: a still frame has one pass.
+#[test]
+fn a_wrap_row_in_a_wrap_row_rests() {
+    use shadcn_egui::components::button::Button;
+    for width in [120.0, 200.0, 333.3, 800.0] {
+        let (why, delay) = last_of_frames(width, false, |ui| {
+            layout::wrap_row(ui, 8.0, |ui| {
+                ui.add(Button::new("before"));
+                layout::wrap_row(ui, 8.0, |ui| {
+                    for i in 0..4 {
+                        ui.add(Button::new(format!("Button {i}")));
+                        layout::vstack(ui, 4.0, |ui| ui.label(format!("Stack {i}")));
+                    }
+                });
+                ui.add(Button::new("after"));
+            });
+        });
+        assert!(why.is_empty(), "{width}: {why:?}");
+        assert_eq!(delay, std::time::Duration::MAX, "{width}");
+    }
+}
+
+/// The same with stacks, where the nested row goes to the next line.
+#[test]
+fn stacks_in_a_wrap_row_in_a_wrap_row_rest() {
+    for width in [90.0, 150.0, 200.0, 333.3, 800.0] {
+        let (why, delay) = last_of_frames(width, false, |ui| {
+            layout::wrap_row(ui, 24.0, |ui| {
+                layout::vstack(ui, 4.0, |ui| boxed(ui, 100.0, 30.0));
+                layout::wrap_row(ui, 16.0, |ui| {
+                    for _ in 0..3 {
+                        layout::vstack(ui, 4.0, |ui| boxed(ui, 60.0, 20.0));
+                    }
+                });
+            });
+        });
+        assert!(why.is_empty(), "{width}: {why:?}");
+        assert_eq!(delay, std::time::Duration::MAX, "{width}");
+    }
+}
+
+/// A stack once wider than its `wrap_row` line goes back beside the item before
+/// it when its content gets smaller, and the row rests.
+#[test]
+fn a_stack_that_shrinks_goes_back_to_its_line() {
+    use shadcn_egui::components::card::Card;
+    const LONG: &str = "a text that is a good deal wider than the whole line of the row";
+    type Stack = fn(&mut egui::Ui, bool) -> egui::Rect;
+    let stacks: [(&str, Stack); 3] = [
+        ("box", |ui, wide| {
+            layout::vstack(ui, 4.0, |ui| {
+                boxed(ui, if wide { 400.0 } else { 60.0 }, 20.0)
+            })
+        }),
+        ("text", |ui, wide| {
+            layout::vstack(ui, 4.0, |ui| {
+                ui.label(if wide { LONG } else { "short" }).rect
+            })
+        }),
+        ("card", |ui, wide| {
+            let text = if wide { LONG } else { "short" };
+            Card::new().show(ui, |ui| ui.label(text).rect)
+        }),
+    ];
+    for (name, stack) in stacks {
+        let run = |wide_frames: std::ops::Range<usize>, discards: bool| {
+            let (mut frame, mut at) = (0, egui::Rect::NOTHING);
+            let (why, delay) = last_of_frames(300.0, discards, |ui| {
+                // A frame can have several passes.
+                if ui.ctx().current_pass_index() == 0 {
+                    frame += 1;
+                }
+                layout::wrap_row(ui, 8.0, |ui| {
+                    boxed(ui, 100.0, 20.0);
+                    at = stack(ui, wide_frames.contains(&frame));
+                });
+            });
+            assert!(why.is_empty(), "{name} {discards}: {why:?}");
+            assert_eq!(delay, std::time::Duration::MAX, "{name} {discards}");
+            at
+        };
+        let never = run(0..0, false);
+        for discards in [false, true] {
+            let first = run(0..10, discards);
+            assert_eq!(first, never, "{name} {discards}: wide first");
+            let between = run(5..10, discards);
+            assert_eq!(between, never, "{name} {discards}: wide in between");
+            // A stack that stays wide rests on a line of its own.
+            let wide = run(0..100, discards);
+            assert!(wide.top() > never.bottom(), "{name} {discards}: {wide}");
+        }
+    }
+}
+
+/// A `wrap_row` of several lines beside a higher item is centred with all its
+/// lines, also after it gets another line.
+#[test]
+fn a_wrap_row_of_several_lines_is_centred_as_a_whole() {
+    for wrapping in [false, true] {
+        for boxes in [2, 4, 6] {
+            let mut high = egui::Rect::NOTHING;
+            let mut all = egui::Rect::NOTHING;
+            let mut frame = 0;
+            let (why, _) = last_of_frames(400.0, false, |ui| {
+                frame += 1;
+                all = egui::Rect::NOTHING;
+                let mut add = |ui: &mut egui::Ui| {
+                    high = boxed(ui, 100.0, 200.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(130.0);
+                        layout::wrap_row(ui, 10.0, |ui| {
+                            // Two on a line.
+                            for _ in 0..if frame < 10 { 2 } else { boxes } {
+                                all |= boxed(ui, 60.0, 20.0);
+                            }
+                        });
+                    });
+                };
+                if wrapping {
+                    layout::wrap_row(ui, 8.0, |ui| add(ui));
+                } else {
+                    layout::row(ui, 8.0, |ui| add(ui));
+                }
+            });
+            let what = format!("{wrapping} {boxes}: {high} {all}");
+            assert!(why.is_empty(), "{what} {why:?}");
+            assert_eq!(all.height(), boxes as f32 / 2.0 * 30.0 - 10.0, "{what}");
+            assert!((all.center().y - high.center().y).abs() < 0.1, "{what}");
+        }
+    }
+}
+
+/// Outside a `Table`'s cell, `capped_width` is the request, at most the room
+/// `Ui::available_width` gives, at least the content's minimum.
+#[test]
+fn capped_width_takes_the_room_of_the_ui_outside_a_table() {
+    fn check(ui: &egui::Ui, what: &str, seen: &mut usize) {
+        let room = ui.available_width();
+        for min in [0.0, 30.0, 5000.0] {
+            for asked in [0.0, 50.0, 299.5, 4000.0, f32::INFINITY] {
+                let want = asked.min(room);
+                let want = if want.is_finite() { want.max(min) } else { min };
+                let got = layout::capped_width(ui, asked, min);
+                assert_eq!(got, want, "{what}: {asked} in {room}, at least {min}");
+            }
+            assert_eq!(layout::capped_width(ui, f32::NAN, min), min, "{what}");
+        }
+        *seen += 1;
+    }
+    let mut seen = 0;
+    last_of_frames(300.0, false, |ui| {
+        seen = 0;
+        check(ui, "plain", &mut seen);
+        ui.scope(|ui| {
+            ui.set_max_width(120.0);
+            check(ui, "narrowed", &mut seen);
+        });
+        layout::row(ui, 8.0, |ui| {
+            boxed(ui, 100.0, 20.0);
+            check(ui, "row", &mut seen);
+            layout::vstack(ui, 8.0, |ui| check(ui, "stack in a row", &mut seen));
+        });
+        layout::wrap_row(ui, 8.0, |ui| {
+            boxed(ui, 100.0, 20.0);
+            check(ui, "wrap_row", &mut seen);
+        });
+        let endless = egui::vec2(f32::INFINITY, 20.0);
+        ui.allocate_ui(endless, |ui| check(ui, "endless", &mut seen));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            boxed(ui, 100.0, 20.0);
+            check(ui, "right to left", &mut seen);
+        });
+        egui::ScrollArea::horizontal().show(ui, |ui| check(ui, "scroll", &mut seen));
+        egui_extras::TableBuilder::new(ui)
+            .column(egui_extras::Column::exact(80.0))
+            .body(|mut body| {
+                body.row(20.0, |mut row| {
+                    row.col(|ui| check(ui, "egui_extras cell", &mut seen));
+                });
+            });
+    });
+    assert_eq!(seen, 9);
+}
+
+/// An app that has a pass discarded in every frame sleeps with a stack in a row.
+/// egui paints nothing in a pass that it will discard.
+#[test]
+fn a_stack_in_a_row_rests_beside_a_pass_discarded_in_each_frame() {
+    // Wide enough, and so narrow that the text wraps.
+    for width in [600.0, 100.0] {
+        let (_, delay) = last_of_frames(width, true, |ui| {
+            layout::row(ui, 8.0, |ui| {
+                layout::vstack(ui, 4.0, |ui| ui.label("Some words in a stack"));
+                ui.label("beside");
+            });
+        });
+        assert_eq!(delay, std::time::Duration::MAX, "{width}");
+    }
+    // The stacked actions of a dialog's footer in unbounded room.
+    let (_, delay) = last_of_frames(500.0, true, |ui| {
+        layout::row(ui, 8.0, |ui| {
+            layout::vstack(ui, 4.0, |ui| {
+                shadcn_egui::components::dialog::footer(ui, |ui| {
+                    ui.add(shadcn_egui::components::button::Button::new("Cancel"));
+                    ui.add(shadcn_egui::components::button::Button::new("Save"));
+                });
+            });
+        });
+    });
+    assert_eq!(delay, std::time::Duration::MAX, "a footer");
+}
+
+/// An `AvatarGroup` goes to the next line of a `wrap_row` as a whole, alone and in
+/// a `vstack`.
+#[test]
+fn an_avatar_group_wraps_as_a_whole() {
+    use shadcn_egui::components::avatar::{Avatar, AvatarGroup};
+    for stacked in [false, true] {
+        // The group is 80 wide; beside the first box there is room for `left`.
+        for (left, wraps) in [(30.0, true), (70.0, true), (90.0, false)] {
+            let mut first = egui::Rect::NOTHING;
+            let mut group = vec![];
+            let (why, _) = last_of_frames(300.0, false, |ui| {
+                group.clear();
+                ui.set_max_width(100.0 + 8.0 + left);
+                layout::wrap_row(ui, 8.0, |ui| {
+                    first = boxed(ui, 100.0, 20.0);
+                    let mut add = |ui: &mut egui::Ui| {
+                        AvatarGroup::new().show(ui, |ui| {
+                            for name in ["A", "B", "C"] {
+                                group.push(ui.add(Avatar::new(name)).rect);
+                            }
+                        });
+                    };
+                    if stacked {
+                        layout::vstack(ui, 0.0, add);
+                    } else {
+                        add(ui);
+                    }
+                });
+            });
+            let what = format!("{stacked} {left}: {first} {group:?}");
+            assert!(why.is_empty(), "{what} {why:?}");
+            assert_eq!(group[0].top() >= first.bottom(), wraps, "{what}");
+            assert!(group.iter().all(|a| a.top() == group[0].top()), "{what}");
+            let start = if wraps {
+                first.left()
+            } else {
+                first.right() + 8.0
+            };
+            assert!((group[0].left() - start).abs() < 0.1, "{what}");
+        }
+    }
+}
+
+/// Frames of this content as [`last_of_frames`], without a discard by the app. Each of
+/// the last four still frames takes one pass, asks for no other and leaves the
+/// rects that `add` pushes where they were. Gives those rects.
+fn rests_in_place(
+    what: &str,
+    width: f32,
+    mut add: impl FnMut(&mut egui::Ui, &mut Vec<egui::Rect>),
+) -> Vec<egui::Rect> {
+    let ctx = vega();
+    let mut shown: Vec<Vec<egui::Rect>> = vec![];
+    for i in 0..40 {
+        let size = egui::vec2(width, 600.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(f64::from(i) / 60.0),
+            ..Default::default()
+        };
+        let (mut rects, mut passes) = (vec![], 0);
+        let out = common::no_textures(ctx.run_ui(input, |ui| {
+            rects.clear();
+            passes += 1;
+            add(ui, &mut rects);
+        }));
+        if i < 36 {
+            continue;
+        }
+        let why = &out.platform_output.request_discard_reasons;
+        assert!(why.is_empty(), "{what}, frame {i}: {why:?}");
+        assert_eq!(passes, 1, "{what}, frame {i}");
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert_eq!(delay, std::time::Duration::MAX, "{what}, frame {i}");
+        shown.push(rects);
+    }
+    assert!(shown.iter().all(|r| *r == shown[0]), "{what}: {shown:?}");
+    shown.remove(0)
+}
+
+/// A `vstack` in a row that holds a `wrap_row` rests where the row shrinks it,
+/// and its items stay where they are.
+#[test]
+fn a_stack_with_a_wrap_row_in_a_row_rests() {
+    // The row gives the stack 157 points, then the 244 of its widest item: the
+    // boxes are on three lines, then on two.
+    let r = rests_in_place("shrunk", 480.0, |ui, r| {
+        layout::row_top(ui, 24.0, |ui| {
+            boxed(ui, 299.0, 17.0);
+            layout::vstack(ui, 16.0, |ui| {
+                layout::wrap_row(ui, 4.0, |ui| {
+                    r.push(boxed(ui, 99.0, 20.0));
+                    r.push(boxed(ui, 80.0, 32.0));
+                    r.push(boxed(ui, 244.0, 17.0));
+                });
+            });
+        });
+    });
+    assert_eq!(r[1].left(), r[0].right() + 4.0, "{r:?}");
+    assert_eq!(r[1].center().y, r[0].center().y, "{r:?}");
+    assert_eq!(r[2].left(), r[0].left(), "{r:?}");
+    assert!(r[2].top() >= r[1].bottom() + 4.0, "{r:?}");
+
+    // The stack is as wide as its widest item, and its row of two lines at no
+    // width has one line there.
+    let r = rests_in_place("at its own width", 200.0, |ui, r| {
+        layout::row(ui, 8.0, |ui| {
+            boxed(ui, 204.0, 17.0);
+            layout::vstack(ui, 8.0, |ui| {
+                layout::wrap_row(ui, 8.0, |ui| {
+                    r.push(boxed(ui, 80.0, 32.0));
+                    r.push(boxed(ui, 67.0, 32.0));
+                });
+                r.push(boxed(ui, 230.0, 35.0));
+            });
+        });
+    });
+    assert_eq!(
+        (r[1].left(), r[1].top()),
+        (r[0].right() + 8.0, r[0].top()),
+        "{r:?}"
+    );
+    assert_eq!(r[2].top(), r[0].bottom() + 8.0, "{r:?}");
+
+    // The same with widgets.
+    use shadcn_egui::components::avatar::{Avatar, AvatarGroup};
+    use shadcn_egui::components::button::Button;
+    let group = |ui: &mut egui::Ui, n: usize| {
+        let avatars = |ui: &mut egui::Ui| {
+            for name in &["AB", "CD", "EF", "GH", "IJ"][..n] {
+                ui.add(Avatar::new(*name));
+            }
+        };
+        AvatarGroup::new().show(ui, avatars).response.rect
+    };
+    rests_in_place("widgets", 200.0, |ui, r| {
+        layout::row(ui, 8.0, |ui| {
+            ui.label("lorem ipsum dolor sit amet con");
+            layout::vstack(ui, 8.0, |ui| {
+                layout::wrap_row(ui, 8.0, |ui| {
+                    r.push(group(ui, 3));
+                    r.push(ui.add(Button::new("lorem i")).rect);
+                });
+                let r = std::cell::RefCell::new(&mut *r);
+                layout::space_between(
+                    ui,
+                    |ui| r.borrow_mut().push(group(ui, 5)),
+                    |ui| r.borrow_mut().push(boxed(ui, 94.0, 35.0)),
+                );
+            });
+        });
+    });
+}
+
+/// A `vstack` in a row rests where its `wrap_row` holds a full-width widget: at
+/// the stack's width that widget takes a line of its own, so the stack is higher
+/// there than unwrapped.
+#[test]
+fn a_stack_whose_wrap_row_holds_a_full_width_widget_rests() {
+    use shadcn_egui::components::progress::Progress;
+    let r = rests_in_place("a progress", 800.0, |ui, r| {
+        layout::row(ui, 24.0, |ui| {
+            layout::vstack(ui, 16.0, |ui| {
+                r.push(boxed(ui, 128.0, 32.0));
+                layout::wrap_row(ui, 4.0, |ui| {
+                    r.push(boxed(ui, 44.0, 17.0));
+                    r.push(ui.add(Progress::new(0.5)).rect);
+                    r.push(boxed(ui, 70.0, 20.0));
+                });
+            });
+        });
+    });
+    assert_eq!(r[2].width(), 128.0, "{r:?}");
+    assert!(
+        r[1].bottom() < r[2].top() && r[2].bottom() < r[3].top(),
+        "{r:?}"
+    );
+}
+
+/// A `vstack` wider than its `wrap_row` line rests where a row in it takes a pass
+/// more to settle than the stack.
+#[test]
+fn a_stack_wider_than_its_line_rests_while_its_content_settles() {
+    rests_in_place("a space_between", 120.0, |ui, r| {
+        layout::wrap_row(ui, 16.0, |ui| {
+            layout::vstack(ui, 8.0, |ui| {
+                layout::space_between(
+                    ui,
+                    |_| {},
+                    |ui| r.push(ui.label("lorem ipsum dolor sit amet conse").rect),
+                );
+                layout::row(ui, 8.0, |ui| {
+                    let long = "lorem ipsum dolor sit amet consectetur lorem ipsum dolor si";
+                    r.push(ui.label(long).rect);
+                });
+            });
+        });
+    });
+}
+
+/// An `AvatarGroup` that starts a line of a `wrap_row` is centred on that line,
+/// as on a line that it does not start, and the row rests beside a nested one.
+#[test]
+fn an_avatar_group_is_centred_on_the_line_it_starts() {
+    use shadcn_egui::components::avatar::{Avatar, AvatarGroup};
+    let group = |ui: &mut egui::Ui| {
+        let avatars = |ui: &mut egui::Ui| {
+            ui.add(Avatar::new("AB"));
+            ui.add(Avatar::new("CD"));
+        };
+        AvatarGroup::new().show(ui, avatars).response.rect
+    };
+    for nested in [false, true] {
+        let r = rests_in_place(&format!("nested {nested}"), 200.0, |ui, r| {
+            layout::wrap_row(ui, 16.0, |ui| {
+                r.push(boxed(ui, 180.0, 32.0));
+                r.push(group(ui));
+                r.push(boxed(ui, 54.0, 65.0));
+                if nested {
+                    layout::wrap_row(ui, 24.0, |ui| r.push(boxed(ui, 10.0, 139.0)));
+                }
+            });
+        });
+        assert_eq!(r[1].left(), r[0].left(), "{nested}: {r:?}");
+        assert!(r[1].top() >= r[0].bottom(), "{nested}: {r:?}");
+        assert_eq!(r[2].left(), r[1].right() + 16.0, "{nested}: {r:?}");
+        assert!(
+            (r[1].center().y - r[2].center().y).abs() < 0.1,
+            "{nested}: {r:?}"
+        );
+    }
+}
+
+/// Twenty frames of `add` with the first text and twenty with the second, the
+/// app asleep at the end of both. Gives the rects that `add` pushes in the last
+/// pass.
+fn after_a_text_change(
+    what: &str,
+    width: f32,
+    [before, after]: [&str; 2],
+    add: impl Fn(&mut egui::Ui, &str, &mut Vec<egui::Rect>),
+) -> Vec<egui::Rect> {
+    let ctx = vega();
+    let mut rects = vec![];
+    for i in 0..40 {
+        let size = egui::vec2(width, 600.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(f64::from(i) / 60.0),
+            ..Default::default()
+        };
+        let out = common::no_textures(ctx.run_ui(input, |ui| {
+            rects.clear();
+            add(ui, if i < 20 { before } else { after }, &mut rects);
+        }));
+        if i == 19 || i == 39 {
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert_eq!(delay, std::time::Duration::MAX, "{what}, frame {i}");
+        }
+    }
+    rects
+}
+
+/// `add` with a text that gets shorter, and one that gets longer, ends where a new
+/// context places the new text.
+fn follows_its_text(
+    what: &str,
+    width: f32,
+    add: impl Fn(&mut egui::Ui, &str, &mut Vec<egui::Rect>),
+) {
+    const LONG: &str = "lorem ipsum dolor sit amet consectetur lorem ipsum";
+    const SHORT: &str = "lorem ipsum dolor si";
+    let [short, long] =
+        [SHORT, LONG].map(|text| after_a_text_change(what, width, [text, text], &add));
+    assert_ne!(short, long, "{what}: the text moves nothing");
+    let shorter = after_a_text_change(what, width, [LONG, SHORT], &add);
+    let longer = after_a_text_change(what, width, [SHORT, LONG], &add);
+    assert_eq!([shorter, longer], [short, long], "{what}: shorter, longer");
+}
+
+/// A stack follows its text where the app asks for another pass in every pass, so
+/// that no pass is free of a request.
+#[test]
+fn a_stack_follows_its_text_where_the_app_asks_in_every_pass() {
+    follows_its_text("in a row", 333.0, |ui, text, r| {
+        ui.ctx().request_discard("the app");
+        layout::row(ui, 8.0, |ui| {
+            layout::vstack(ui, 8.0, |ui| ui.label(text));
+            r.push(boxed(ui, 60.0, 20.0));
+        });
+    });
+}
+
+/// The same in a `wrap_row`, where the long text is wider than the line.
+#[test]
+fn a_stack_follows_its_text_in_a_wrap_row_where_the_app_asks_in_every_pass() {
+    follows_its_text("in a wrap_row", 240.0, |ui, text, r| {
+        ui.ctx().request_discard("the app");
+        layout::wrap_row(ui, 8.0, |ui| {
+            boxed(ui, 60.0, 20.0);
+            r.push(layout::vstack(ui, 8.0, |ui| ui.label(text)).rect);
+        });
+    });
+}
+
+/// The same for the stacked buttons of a dialog's footer in unbounded room, each as
+/// wide as the widest.
+#[test]
+fn a_footer_follows_its_text_where_the_app_asks_in_every_pass() {
+    follows_its_text("a dialog's footer", 300.0, |ui, text, r| {
+        use shadcn_egui::components::{button::Button, dialog};
+        ui.ctx().request_discard("the app");
+        ui.scope(|ui| {
+            ui.set_max_width(f32::INFINITY);
+            dialog::footer(ui, |ui| {
+                r.push(ui.add(Button::new("Cancel")).rect);
+                r.push(ui.add(Button::new(text)).rect);
+            });
+        });
+    });
+}
+
+/// A stack follows its text below a part of the page that takes two passes in every
+/// frame.
+#[test]
+fn a_stack_follows_its_text_below_a_row_that_takes_two_passes() {
+    use shadcn_egui::components::badge::Badge;
+    follows_its_text("below a wrap_row", 300.0, |ui, text, r| {
+        layout::vstack(ui, 8.0, |ui| {
+            layout::wrap_row(ui, 16.0, |ui| {
+                layout::vstack(ui, 8.0, |ui| ui.add(Badge::new("New")));
+                boxed(ui, 54.0, 65.0);
+                boxed(ui, 10.0, 139.0);
+            });
+            let above = ui.ctx().output(|o| o.request_discard_reasons.len());
+            if ui.ctx().current_pass_index() == 1 {
+                assert!(above > 0, "the wrap_row above asks for no pass");
+            }
+            layout::row(ui, 8.0, |ui| {
+                layout::vstack(ui, 8.0, |ui| ui.label(text));
+                r.push(boxed(ui, 60.0, 20.0));
+            });
+        });
+    });
 }

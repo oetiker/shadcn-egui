@@ -221,6 +221,7 @@ pub fn translate(classes: &[String], vars: &Vars) -> Marker {
         let widths = [
             Field::BorderWidth,
             Field::BorderTopWidth,
+            Field::BorderBottomWidth,
             Field::BorderLeftWidth,
         ];
         let clash = m.decls.iter().any(|d| {
@@ -538,6 +539,18 @@ const BUTTON_GROUP_CHILDREN: &[&str] = &[
 ];
 
 pub const CONTEXTS: &[Context] = &[
+    // The rows of a table's body and footer (`[&_tr:last-child]:`,
+    // `[&>tr]:last:`).
+    Context {
+        parent: "cn-table-body",
+        flags: &[],
+        children: &[],
+    },
+    Context {
+        parent: "cn-table-footer",
+        flags: &[],
+        children: &[],
+    },
     // The value (`select-value`) the trigger shows.
     Context {
         parent: "cn-select-trigger",

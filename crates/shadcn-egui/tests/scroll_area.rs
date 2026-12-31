@@ -6,6 +6,7 @@ mod common;
 
 use egui::{pos2, vec2, Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use shadcn_egui::components::scroll_area::{focus_without_scroll, ScrollArea};
+use shadcn_egui::components::slider::Slider;
 use shadcn_egui::style::{Paint, Role};
 use shadcn_egui::Theme;
 
@@ -164,6 +165,22 @@ fn bar_hides_600ms_after_pointer_leaves() {
     sim.pass(moved(INSIDE), tall);
     let left = sim.time;
     sim.pass(moved(OUTSIDE), tall);
+    sim.time = left + 0.5;
+    let (_, out) = sim.pass(vec![], tall);
+    assert_eq!(thumbs(&sim, &out).len(), 1, "still shown at 0.5 s");
+    sim.time = left + 0.7;
+    let (_, out) = sim.pass(vec![], tall);
+    assert!(thumbs(&sim, &out).is_empty(), "hidden at 0.7 s");
+}
+
+/// A pointer that leaves the window hides the bar as one that leaves the
+/// area does.
+#[test]
+fn bar_hides_600ms_after_pointer_leaves_the_window() {
+    let mut sim = Sim::vega();
+    sim.pass(moved(INSIDE), tall);
+    let left = sim.time;
+    sim.pass(vec![Event::PointerGone], tall);
     sim.time = left + 0.5;
     let (_, out) = sim.pass(vec![], tall);
     assert_eq!(thumbs(&sim, &out).len(), 1, "still shown at 0.5 s");
@@ -871,6 +888,747 @@ fn a_disabled_ui_pans_by_touch_as_an_enabled_one() {
     }
 }
 
+/// A page in an area of the axis `page` (0 is sideways), at `from` at first, with
+/// an area in it that scrolls the other way: the offsets of both, and whether
+/// the button in it was clicked.
+struct Nested {
+    sim: Sim,
+    page: usize,
+    egui_page: bool,
+    disabled: bool,
+    /// The area inside may scroll both ways and is too large one way only.
+    both: bool,
+    stick: bool,
+    /// The page has nothing to scroll.
+    fits: bool,
+    /// An area between the two that scrolls as the page and has nothing to
+    /// scroll: egui's or the crate's.
+    middle: Option<bool>,
+    slider: f32,
+    clicks: usize,
+}
+
+impl Nested {
+    fn new(page: usize) -> Self {
+        Self {
+            sim: Sim::vega(),
+            page,
+            egui_page: false,
+            disabled: false,
+            both: false,
+            stick: false,
+            fits: false,
+            middle: None,
+            slider: 0.0,
+            clicks: 0,
+        }
+    }
+
+    /// A frame; the offset of the page and of the area in it, along the axes
+    /// they scroll, and whether another frame is due.
+    fn frame(&mut self, events: Vec<Event>) -> (f32, f32, bool) {
+        let (page, both, disabled) = (self.page, self.both, self.disabled);
+        let (egui_page, stick) = (self.egui_page, self.stick);
+        let (fits, middle) = (self.fits, self.middle);
+        let (slider, clicks) = (&mut self.slider, &mut self.clicks);
+        let ((outer, inner), out) = self.sim.pass(events, |ui| {
+            if disabled {
+                ui.disable();
+            }
+            let mut inner = Vec2::ZERO;
+            let axes = egui::Vec2b::new(page == 0, page == 1);
+            let mut wide = |ui: &mut Ui| {
+                let area = match (both, page) {
+                    (true, _) => ScrollArea::both(),
+                    (_, 0) => ScrollArea::vertical(),
+                    _ => ScrollArea::horizontal(),
+                };
+                let mut size = vec2(150.0, 150.0);
+                let shown = area.id_salt("inner").max_width(150.0).max_height(150.0);
+                let shown = shown.show(ui, |ui| {
+                    let start = ui.min_rect().min;
+                    let at = |y: f32| Rect::from_min_size(start + vec2(0.0, y), vec2(140.0, 30.0));
+                    *clicks += usize::from(ui.put(at(0.0), egui::Button::new("b")).clicked());
+                    ui.put(at(40.0), Slider::new(slider, 0.0..=100.0));
+                    size[1 - page] = 600.0;
+                    ui.allocate_rect(Rect::from_min_size(start, size), egui::Sense::hover());
+                });
+                inner = shown.state.clamped_offset();
+            };
+            let mut content = |ui: &mut Ui| {
+                match middle {
+                    None => wide(ui),
+                    Some(true) => {
+                        egui::ScrollArea::new(axes).show(ui, &mut wide);
+                    }
+                    Some(false) if page == 0 => {
+                        ScrollArea::horizontal().show(ui, &mut wide);
+                    }
+                    Some(false) => {
+                        ScrollArea::vertical().show(ui, &mut wide);
+                    }
+                }
+                let mut rest = vec2(150.0, 150.0);
+                rest[page] = if fits { 10.0 } else { 1000.0 };
+                ui.allocate_space(rest);
+            };
+            let mut offset = Vec2::ZERO;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(AREA), |ui| {
+                offset = if egui_page {
+                    let area = egui::ScrollArea::new(axes).auto_shrink(false);
+                    area.show(ui, &mut content).state.clamped_offset()
+                } else {
+                    let area = if page == 0 {
+                        ScrollArea::horizontal()
+                    } else {
+                        ScrollArea::vertical()
+                    };
+                    let area = area.auto_shrink(false).stick_to_bottom(stick);
+                    let area = area.max_height(AREA.height());
+                    area.show(ui, &mut content).state.clamped_offset()
+                };
+            });
+            (offset[page], inner[1 - page])
+        });
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (outer, inner, delay.is_zero())
+    }
+
+    /// The finger goes down at `from` and moves by `way` in five steps; it holds
+    /// still before it leaves, or flings. The offsets when all is at rest.
+    fn pan(&mut self, by: common::Backend, from: Pos2, way: Vec2, fling: bool) -> (f32, f32) {
+        // egui scrolls by touch from the second one on.
+        self.frame(by.touch_down(OUTSIDE));
+        self.frame(by.touch_up(OUTSIDE));
+        self.frame(vec![]);
+        let steps = [0.2, 0.4, 0.6, 0.8, 1.0].map(|share| way * share);
+        self.drag(by, from, &steps, fling);
+        let (page, inner, _) = self.rest();
+        (page, inner)
+    }
+
+    /// The finger goes down at `from`, to each of `ways` from there, and up.
+    fn drag(&mut self, by: common::Backend, from: Pos2, ways: &[Vec2], fling: bool) {
+        self.frame(by.touch_down(from));
+        for &way in ways {
+            self.frame(by.touch_move(from + way));
+        }
+        if !fling {
+            for _ in 0..30 {
+                self.frame(vec![]);
+            }
+        }
+        self.frame(by.touch_up(from + ways[ways.len() - 1]));
+    }
+
+    /// The offsets when all is at rest, and after how many frames that is.
+    fn rest(&mut self) -> (f32, f32, usize) {
+        for frames in 0..600 {
+            let (page, inner, due) = self.frame(vec![]);
+            if !due {
+                return (page, inner, frames);
+            }
+        }
+        panic!("no rest");
+    }
+}
+
+/// The browser gives a pan to the innermost area that scrolls its way: one
+/// across the area goes to the page around it, one along it stays.
+#[test]
+fn a_touch_pan_across_an_area_scrolls_the_page_around_it() {
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled, both) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            for by in [common::Backend::Winit, common::Backend::Web] {
+                let new = || Nested {
+                    egui_page,
+                    disabled,
+                    both,
+                    ..Nested::new(page)
+                };
+                let what =
+                    format!("page {page}, egui {egui_page}, disabled {disabled}, {both}, {by:?}");
+                // Not straight, as no finger moves.
+                let mut across = vec2(-15.0, -15.0);
+                across[page] = -60.0;
+                let mut along = vec2(-15.0, -15.0);
+                along[1 - page] = -60.0;
+
+                let (outer, inner) = new().pan(by, from, across, false);
+                assert!((outer - 60.0).abs() < 0.6, "{what}: {outer}");
+                assert!(inner < 0.6, "{what}: {inner}");
+                let (flung, inner) = new().pan(by, from, across, true);
+                assert!(flung > 70.0 && inner < 0.6, "{what}: {flung} {inner}");
+                let (outer, inner) = new().pan(by, from, along, false);
+                assert_eq!(outer, 0.0, "{what}");
+                assert!((inner - 60.0).abs() < 0.6, "{what}: {inner}");
+            }
+        }
+    }
+}
+
+/// A page with nothing to scroll takes no pan: a slanted one moves the area in
+/// it, and a fling that moves nothing leaves nothing to draw.
+#[test]
+fn a_page_that_fits_takes_no_pan() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled, middle) in [
+            (false, false, None),
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some(false)),
+            (false, false, Some(true)),
+        ] {
+            let what = format!("page {page}, egui {egui_page}, disabled {disabled}, {middle:?}");
+            let way = |along: f32, across: f32| {
+                let mut way = Vec2::splat(-across);
+                way[1 - page] = -along;
+                way
+            };
+            let pan = |ways: &[Vec2], fling| {
+                let mut app = Nested {
+                    egui_page,
+                    disabled,
+                    middle,
+                    fits: true,
+                    ..Nested::new(page)
+                };
+                app.pan(by, OUTSIDE, Vec2::ZERO, false);
+                app.drag(by, from, ways, fling);
+                app.rest()
+            };
+            let slanted = [(2.0, 7.0), (20.0, 10.0), (60.0, 14.0)].map(|(a, b)| way(a, b));
+            let (outer, inner, _) = pan(&slanted, false);
+            assert_eq!(outer, 0.0, "{what}");
+            assert!((inner - 60.0).abs() < 0.6, "{what}, slanted: {inner}");
+            // A hair more across than 45 degrees, on both axes alike.
+            let diagonal = [10.0, 30.0, 60.0].map(|a| way(a, a + 0.1));
+            let (_, inner, _) = pan(&diagonal, false);
+            assert!((inner - 60.0).abs() < 0.6, "{what}, 45 degrees: {inner}");
+            let across = [20.0, 40.0, 60.0].map(|a| way(0.0, a));
+            let (outer, inner, frames) = pan(&across, true);
+            assert_eq!((outer, inner), (0.0, 0.0), "{what}");
+            assert!(frames < 10, "{what}: {frames} frames for nothing");
+        }
+    }
+}
+
+/// An area with nothing to scroll is stepped over on the way to the page.
+#[test]
+fn a_pan_passes_an_area_that_has_nothing_to_scroll() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled, egui_middle) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+            (true, false, true),
+        ] {
+            let what = format!("page {page}, egui {egui_page} {egui_middle}, disabled {disabled}");
+            let new = || Nested {
+                egui_page,
+                disabled,
+                middle: Some(egui_middle),
+                ..Nested::new(page)
+            };
+            let mut across = vec2(-15.0, -15.0);
+            across[page] = -60.0;
+            let (outer, inner) = new().pan(by, from, across, false);
+            if egui_page && egui_middle {
+                // Nothing of the crate's runs between two areas of egui's: the
+                // pan stays where it is.
+                assert_eq!(outer, 0.0, "{what}");
+                assert!((inner - 15.0).abs() < 0.6, "{what}: {inner}");
+                continue;
+            }
+            assert!((outer - 60.0).abs() < 0.6, "{what}: {outer}");
+            assert!(inner < 0.6, "{what}: {inner}");
+            let (flung, _) = new().pan(by, from, across, true);
+            assert!(flung > 70.0, "{what}: {flung}");
+        }
+    }
+}
+
+/// Areas in one another, the innermost the crate's and at the window's corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    /// egui page > egui area that scrolls sideways > wide area.
+    SideInPage,
+    /// The same with a wide table.
+    SideInPageTable,
+    /// egui page that scrolls sideways > egui column > area that scrolls down.
+    ColumnInSidePage,
+    /// egui page that scrolls down, too wide for the window > area that scrolls
+    /// down; an area that scrolls sideways follows it.
+    TooWidePage,
+    /// egui area that scrolls sideways, too tall for the window > wide area.
+    TooTallSide,
+    /// The crate's page > area that scrolls down, with nothing to scroll at
+    /// first > wide area.
+    Three,
+}
+
+struct Layered {
+    sim: Sim,
+    layout: Layout,
+    disabled: bool,
+    /// The area in the middle of [`Layout::Three`] has something to scroll.
+    grown: bool,
+    /// Its page has nothing to scroll.
+    fits: bool,
+}
+
+/// How far each area has scrolled along its axis.
+#[derive(Clone, Copy, Debug, Default)]
+struct Offsets {
+    page: f32,
+    middle: f32,
+    inner: f32,
+    beside: f32,
+}
+
+impl Layered {
+    /// The offsets, and whether another frame is due.
+    fn frame(&mut self, events: Vec<Event>) -> (Offsets, bool) {
+        let (layout, grown, disabled) = (self.layout, self.grown, self.disabled);
+        let fits = self.fits;
+        let (offsets, out) = self.sim.pass(events, |ui| {
+            if disabled {
+                ui.disable();
+            }
+            let mut at = Offsets::default();
+            let wide = |ui: &mut Ui| {
+                let area = ScrollArea::horizontal().id_salt("wide").max_width(300.0);
+                let shown = area.show(ui, |ui| ui.allocate_space(vec2(900.0, 190.0)));
+                shown.state.clamped_offset().x
+            };
+            let tall = |ui: &mut Ui| {
+                let area = ScrollArea::vertical().id_salt("tall").max_height(200.0);
+                let shown = area.show(ui, |ui| ui.allocate_space(vec2(290.0, 900.0)));
+                shown.state.clamped_offset().y
+            };
+            match layout {
+                Layout::SideInPage | Layout::SideInPageTable => {
+                    let page = egui::ScrollArea::vertical().show(ui, |ui| {
+                        let side = egui::ScrollArea::horizontal().show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                if layout == Layout::SideInPage {
+                                    at.inner = wide(ui);
+                                } else {
+                                    let left = ui.cursor().left();
+                                    at.inner = left - wide_table(ui);
+                                }
+                                ui.allocate_space(vec2(1500.0, 100.0));
+                            });
+                        });
+                        at.middle = side.state.clamped_offset().x;
+                        ui.allocate_space(vec2(100.0, 3000.0));
+                    });
+                    at.page = page.state.clamped_offset().y;
+                }
+                Layout::ColumnInSidePage => {
+                    let page = egui::ScrollArea::horizontal().show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            let column = egui::ScrollArea::vertical().show(ui, |ui| {
+                                at.inner = tall(ui);
+                                ui.allocate_space(vec2(290.0, 1500.0));
+                            });
+                            at.middle = column.state.clamped_offset().y;
+                            ui.allocate_space(vec2(3000.0, 100.0));
+                        });
+                    });
+                    at.page = page.state.clamped_offset().x;
+                }
+                Layout::TooWidePage => {
+                    let page = egui::ScrollArea::vertical().show(ui, |ui| {
+                        at.inner = tall(ui);
+                        at.beside = wide(ui);
+                        ui.allocate_space(vec2(1200.0, 1500.0));
+                    });
+                    at.page = page.state.clamped_offset().y;
+                }
+                Layout::TooTallSide => {
+                    let page = egui::ScrollArea::horizontal().show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            at.inner = wide(ui);
+                            ui.allocate_space(vec2(1500.0, 1200.0));
+                        });
+                    });
+                    at.page = page.state.clamped_offset().x;
+                }
+                Layout::Three => {
+                    let page = ScrollArea::vertical().show(ui, |ui| {
+                        let middle = ScrollArea::vertical().id_salt("middle").max_height(300.0);
+                        let middle = middle.show(ui, |ui| {
+                            at.inner = wide(ui);
+                            ui.allocate_space(vec2(10.0, if grown { 900.0 } else { 10.0 }));
+                        });
+                        at.middle = middle.state.clamped_offset().y;
+                        ui.allocate_space(vec2(100.0, if fits { 10.0 } else { 3000.0 }));
+                    });
+                    at.page = page.state.clamped_offset().y;
+                }
+            }
+            at
+        });
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (offsets, delay.is_zero())
+    }
+
+    fn new(layout: Layout) -> Self {
+        let by = common::Backend::Winit;
+        let mut app = Self {
+            sim: Sim::vega(),
+            layout,
+            disabled: false,
+            grown: false,
+            fits: false,
+        };
+        // egui scrolls by touch from the second one on.
+        app.frame(by.touch_down(OUTSIDE));
+        app.frame(by.touch_up(OUTSIDE));
+        for _ in 0..4 {
+            app.frame(vec![]);
+        }
+        app
+    }
+
+    /// The offsets after a pan by `ways` and its fling, and after how many
+    /// frames all is at rest.
+    fn pan(&mut self, ways: &[Vec2], fling: bool) -> (Offsets, usize) {
+        let by = common::Backend::Winit;
+        let from = pos2(150.0, 100.0);
+        self.frame(by.touch_down(from));
+        for &way in ways {
+            self.frame(by.touch_move(from + way));
+        }
+        if !fling {
+            for _ in 0..20 {
+                self.frame(vec![]);
+            }
+        }
+        self.frame(by.touch_up(from + ways[ways.len() - 1]));
+        for frames in 0..600 {
+            let (offsets, due) = self.frame(vec![]);
+            if !due {
+                return (offsets, frames);
+            }
+        }
+        panic!("no rest");
+    }
+}
+
+/// A table 900 points wide in a room of 300; where its first text is.
+fn wide_table(ui: &mut Ui) -> f32 {
+    use shadcn_egui::components::table::{Column, Table};
+    let mut left = 0.0;
+    ui.scope(|ui| {
+        ui.set_max_width(300.0);
+        let columns = [Column::exact(300.0), Column::exact(600.0)];
+        Table::new().columns(columns).show(ui, |t| {
+            for _ in 0..5 {
+                t.row().show(|r| {
+                    left = r.text("a").expect("shown").rect.left();
+                    r.text("b");
+                });
+            }
+        });
+    });
+    left
+}
+
+/// egui does not tell which way its areas scroll: one that fills its view the
+/// other way too does not keep a pan from the page around it.
+#[test]
+fn a_pan_passes_an_egui_area_that_scrolls_the_other_way() {
+    for (layout, page) in [
+        (Layout::SideInPage, 1),
+        (Layout::SideInPageTable, 1),
+        (Layout::ColumnInSidePage, 0),
+    ] {
+        let ways = [20.0, 40.0, 80.0].map(|a| {
+            let mut way = Vec2::ZERO;
+            way[page] = -a;
+            way
+        });
+        let start = Layered::new(layout).frame(vec![]).0;
+        let (held, _) = Layered::new(layout).pan(&ways, false);
+        assert!((held.page - 80.0).abs() < 0.6, "{layout:?}: {held:?}");
+        assert_eq!((held.middle, held.inner), (0.0, start.inner), "{layout:?}");
+        let (flung, _) = Layered::new(layout).pan(&ways, true);
+        assert!(flung.page > 200.0, "{layout:?}: {flung:?}");
+        assert_eq!(
+            (flung.middle, flung.inner),
+            (0.0, start.inner),
+            "{layout:?}"
+        );
+    }
+}
+
+/// A pan that moves nothing around goes back to the area, which then stands
+/// where the finger is; a fling that moves nothing lets the window rest.
+#[test]
+fn a_pan_that_moves_nothing_around_comes_back() {
+    for (layout, own, disabled) in [
+        (Layout::TooWidePage, 1, false),
+        (Layout::TooWidePage, 1, true),
+        (Layout::TooTallSide, 0, false),
+        (Layout::TooTallSide, 0, true),
+    ] {
+        let new = || {
+            let mut app = Layered::new(layout);
+            app.disabled = disabled;
+            app.frame(vec![]);
+            app
+        };
+        let layout = (layout, disabled);
+        let way = |along: f32, across: f32| {
+            let mut way = Vec2::splat(-across);
+            way[own] = -along;
+            way
+        };
+        let slanted = [(2.0, 7.0), (20.0, 10.0), (60.0, 12.0), (120.0, 14.0)];
+        let slanted = slanted.map(|(along, across)| way(along, across));
+        let (held, _) = new().pan(&slanted, false);
+        assert!((held.inner - 120.0).abs() < 0.6, "{layout:?}: {held:?}");
+        assert_eq!(held.page, 0.0, "{layout:?}");
+        // The area next to it that does scroll that way stays, but for the
+        // pixel that asks.
+        assert!(held.beside <= 1.0, "{layout:?}: {held:?}");
+        let (flung, _) = new().pan(&slanted, true);
+        assert!(flung.inner > 500.0, "{layout:?}: {flung:?}");
+        // The finger leaves in the frame after the one that told its way.
+        let (flicked, _) = new().pan(&[way(10.0, 40.0)], true);
+        assert!(flicked.inner >= 10.0, "{layout:?}: {flicked:?}");
+
+        let across = [20.0, 40.0, 80.0].map(|a| way(0.0, a));
+        let (flung, frames) = new().pan(&across, true);
+        assert_eq!((flung.page, flung.inner), (0.0, 0.0), "{layout:?}");
+        assert!(frames < 20, "{layout:?}: {frames} frames for nothing");
+    }
+}
+
+/// At the end of the page a pan stays in the area, as in the browser.
+#[test]
+fn a_page_at_its_end_takes_no_pan() {
+    let mut app = Layered::new(Layout::Three);
+    let slanted = [(2.0, -7.0), (20.0, -10.0), (60.0, -12.0), (120.0, -14.0)];
+    let (held, _) = app.pan(&slanted.map(|(x, y)| vec2(-x, -y)), false);
+    assert_eq!((held.page, held.inner), (0.0, 120.0));
+    let (_, frames) = Layered::new(Layout::Three).pan(&[vec2(0.0, 40.0), vec2(0.0, 80.0)], true);
+    assert!(frames < 20, "{frames} frames for nothing");
+}
+
+/// A finger that starts towards the end the page is at and turns back without
+/// leaving the glass scrolls the page, as in the browser.
+#[test]
+fn a_pan_that_turns_back_scrolls_the_page() {
+    let from = pos2(150.0, 180.0);
+    for page in [0, 1] {
+        for (egui_page, disabled) in [(false, false), (true, false), (false, true)] {
+            for by in [common::Backend::Winit, common::Backend::Web] {
+                for turn in [3.0, 9.0, 30.0] {
+                    let mut app = Nested {
+                        egui_page,
+                        disabled,
+                        ..Nested::new(page)
+                    };
+                    app.frame(by.touch_down(OUTSIDE));
+                    app.frame(by.touch_up(OUTSIDE));
+                    app.frame(vec![]);
+                    let ways = [turn / 2.0, turn, 0.0, -20.0, -40.0, -60.0, -80.0, -100.0];
+                    let ways = ways.map(|way| {
+                        let mut to = Vec2::ZERO;
+                        to[page] = way;
+                        to
+                    });
+                    app.drag(by, from, &ways, false);
+                    let (outer, inner, _) = app.rest();
+                    let what = format!(
+                        "page {page}, egui {egui_page}, disabled {disabled}, {turn}, {by:?}"
+                    );
+                    assert!((outer - 100.0).abs() < 0.6, "{what}: {outer}");
+                    assert_eq!(inner, 0.0, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// One gesture and its fling move one area, also when another one nearer gets
+/// something to scroll meanwhile.
+#[test]
+fn a_pan_stays_with_the_area_it_began_with() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    let at = |step: usize| from - vec2(0.0, 10.0 * step as f32);
+    for grows_at in [4, 100] {
+        let mut app = Layered::new(Layout::Three);
+        app.frame(by.touch_down(from));
+        for step in 1..=8 {
+            app.grown |= step == grows_at;
+            app.frame(by.touch_move(at(step)));
+        }
+        app.frame(by.touch_up(at(8)));
+        app.frame(vec![]);
+        app.grown = true;
+        for _ in 0..300 {
+            app.frame(vec![]);
+        }
+        let (end, due) = app.frame(vec![]);
+        assert!(!due);
+        assert_eq!((end.middle, end.inner), (0.0, 0.0), "{grows_at}");
+        assert!(end.page > 200.0, "{grows_at}: {end:?}");
+    }
+}
+
+/// A pan goes on where the area it moved has nothing to scroll any more: with
+/// the next one around, or in the area the finger is on.
+#[test]
+fn a_pan_outlives_the_overflow_of_the_area_it_moved() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    let at = |step: usize| from - vec2(5.0, 10.0) * step as f32;
+    for shrinks_at in [1, 2, 5] {
+        for page in [false, true] {
+            let mut app = Layered::new(Layout::Three);
+            app.grown = !page;
+            app.frame(vec![]);
+            app.frame(vec![]);
+            app.frame(by.touch_down(from));
+            for step in 1..=10 {
+                if step == shrinks_at {
+                    (app.grown, app.fits) = (false, page);
+                }
+                app.frame(by.touch_move(at(step)));
+            }
+            let mut end = Offsets::default();
+            for _ in 0..20 {
+                end = app.frame(vec![]).0;
+            }
+            let what = format!("{shrinks_at}, page {page}: {end:?}");
+            if page {
+                assert!((end.inner - 50.0).abs() < 0.6, "{what}");
+            } else {
+                assert!(end.page > 15.0 && end.inner == 0.0, "{what}");
+            }
+        }
+    }
+}
+
+/// The area is there for a finger that goes down in the frame after a pan
+/// that went to the page.
+#[test]
+fn a_touch_right_after_a_pan_passed_on_reaches_the_area() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    for disabled in [false, true] {
+        let mut app = Nested {
+            disabled,
+            ..Nested::new(1)
+        };
+        app.pan(by, OUTSIDE, Vec2::ZERO, false);
+        app.drag(by, from, &[vec2(0.0, -10.0), vec2(0.0, -20.0)], false);
+        // Above the bar at the area's lower edge.
+        let from = pos2(150.0, 140.0);
+        app.drag(by, from, &[vec2(-20.0, 0.0), vec2(-60.0, 0.0)], false);
+        let (page, inner, _) = app.rest();
+        assert!((page - 20.0).abs() < 0.6, "disabled {disabled}: {page}");
+        assert!((inner - 60.0).abs() < 0.6, "disabled {disabled}: {inner}");
+    }
+}
+
+/// A new touch stops the page, and one that sticks to its end lets go.
+#[test]
+fn a_pan_passed_on_acts_as_one_of_the_page() {
+    let by = common::Backend::Winit;
+    let from = pos2(150.0, 180.0);
+    let mut app = Nested::new(1);
+    app.frame(by.touch_down(OUTSIDE));
+    app.frame(by.touch_up(OUTSIDE));
+    app.frame(vec![]);
+    app.frame(by.touch_down(from));
+    for step in 1..=5 {
+        app.frame(by.touch_move(from - vec2(0.0, 12.0 * step as f32)));
+    }
+    app.frame(by.touch_up(from - vec2(0.0, 60.0)));
+    app.frame(vec![]);
+    // Beside the area inside.
+    app.frame(by.touch_down(pos2(275.0, 150.0)));
+    app.frame(by.touch_up(pos2(275.0, 150.0)));
+    app.frame(vec![]);
+    let held = app.frame(vec![]).0;
+    for _ in 0..10 {
+        app.frame(vec![]);
+    }
+    assert!(held > 60.0);
+    assert_eq!(app.frame(vec![]).0, held);
+
+    let mut app = Nested {
+        stick: true,
+        ..Nested::new(1)
+    };
+    let mut end = 0.0;
+    for _ in 0..5 {
+        end = app.frame(vec![]).0;
+    }
+    assert!(end > 900.0);
+    // Back to where the area inside is in view, then by a pan from it.
+    let ground = pos2(275.0, 100.0);
+    for _ in 0..12 {
+        app.pan(by, ground, vec2(0.0, 90.0), false);
+    }
+    assert_eq!(app.frame(vec![]).0, 0.0);
+    let (page, _) = app.pan(by, from, vec2(0.0, -60.0), false);
+    assert!((page - 60.0).abs() < 0.6, "{page}");
+    let (page, _) = app.pan(by, pos2(150.0, 100.0), vec2(0.0, 30.0), false);
+    assert!((page - 30.0).abs() < 0.6, "{page}");
+}
+
+/// Without a page around it an area takes its share of every pan.
+#[test]
+fn a_touch_pan_across_an_area_alone_stays_in_it() {
+    let by = common::Backend::Winit;
+    let mut sim = Sim::vega();
+    let from = pos2(150.0, 180.0);
+    let mut frames = vec![by.touch_down(OUTSIDE), by.touch_up(OUTSIDE), vec![]];
+    frames.push(by.touch_down(from));
+    for step in 1..=5 {
+        frames.push(by.touch_move(from - vec2(4.0, 12.0) * step as f32));
+    }
+    let wide = |ui: &mut Ui| place(ui, ScrollArea::horizontal(), block(vec2(1000.0, 200.0)));
+    let offsets = frames.into_iter().map(|events| sim.pass(events, wide).0.x);
+    assert_eq!(offsets.last(), Some(20.0));
+}
+
+/// A tap on a button in the area clicks, and a slider keeps its drag.
+#[test]
+fn taps_and_sliders_in_an_area_across_the_page() {
+    let by = common::Backend::Winit;
+    let mut app = Nested::new(1);
+    let (button, slider) = (pos2(170.0, 65.0), pos2(170.0, 105.0));
+    assert_eq!(app.pan(by, button, Vec2::ZERO, true), (0.0, 0.0));
+    assert_eq!(app.clicks, 1);
+    // A pan from the button is no click.
+    let (page, _) = app.pan(by, button, vec2(0.0, -40.0), false);
+    assert!((page - 40.0).abs() < 0.6, "{page}");
+    assert_eq!(app.clicks, 1);
+    let mut app = Nested::new(1);
+    let offsets = app.pan(by, slider, vec2(30.0, -40.0), false);
+    assert_eq!(offsets, (0.0, 0.0));
+    assert!(app.slider > 0.0);
+}
+
 /// Chrome's scroller stops at its edge: a touch pan past the start, and
 /// the fling it leaves, never move the content past it (egui 0.37's
 /// rubber band would), in an enabled and in a disabled `Ui`.
@@ -979,6 +1737,142 @@ fn a_focused_widget_is_scrolled_into_view() {
         "centred: {:?}",
         rects[5]
     );
+}
+
+/// A widget that covers the view along an axis is as much in view there as
+/// it can be: taking focus scrolls the other axis only.
+#[test]
+fn a_focused_widget_that_covers_the_view_scrolls_the_other_axis_only() {
+    for (at, size, want) in [
+        // Centred: 300 + 50 / 2 - 200 / 2.
+        (vec2(0.0, 300.0), vec2(1000.0, 50.0), vec2(0.0, 225.0)),
+        (vec2(300.0, 0.0), vec2(50.0, 1000.0), vec2(225.0, 0.0)),
+        (vec2(0.0, 20.0), vec2(1000.0, 50.0), Vec2::ZERO),
+        (Vec2::ZERO, vec2(1000.0, 1000.0), Vec2::ZERO),
+    ] {
+        let mut sim = Sim::vega();
+        let mut area = |ui: &mut Ui| {
+            place(ui, ScrollArea::both(), |ui| {
+                let min = ui.allocate_space(vec2(1000.0, 1000.0)).1.min;
+                let rect = Rect::from_min_size(min + at, size);
+                ui.interact(rect, egui::Id::unique("widget"), egui::Sense::click());
+            })
+        };
+        sim.pass(vec![], &mut area);
+        sim.pass(tab(), &mut area);
+        for _ in 0..3 {
+            sim.pass(vec![], &mut area);
+        }
+        let (offset, _) = sim.pass(vec![], &mut area);
+        let focused = sim.ctx.memory(|m| m.focused());
+        assert_eq!(focused, Some(egui::Id::unique("widget")));
+        assert!((offset - want).length() < 0.1, "{offset:?}, not {want:?}");
+    }
+}
+
+/// A focused widget in an area that is itself partly out of a page: the page
+/// scrolls to a small widget, and for one that covers the inner area's view,
+/// to that view. An inner area in full view leaves the page where it is.
+#[test]
+fn a_page_scrolls_to_a_focused_widget_in_an_area_it_cuts() {
+    // Along the axis: where the inner area of 100 points begins, the
+    // widget's length, and the offsets of the page of 200 points and of the
+    // inner area.
+    for (at, length, want, want_inner) in [
+        // The inner area first centres a small widget in the strip that
+        // shows, here of 10 points: 40 / 2 - 10 / 2. Then the page centres
+        // it: 190 + 40 / 2 - 15 - 200 / 2.
+        (190.0, 40.0, 95.0, 15.0),
+        (170.0, 40.0, 85.0, 5.0),
+        // The inner area centred: 190 + 100 / 2 - 200 / 2.
+        (190.0, 150.0, 140.0, 0.0),
+        (190.0, 1000.0, 140.0, 0.0),
+        (400.0, 1000.0, 350.0, 0.0),
+        (50.0, 40.0, 0.0, 0.0),
+        (50.0, 1000.0, 0.0, 0.0),
+    ] {
+        for d in 0..2 {
+            let along = |main: f32, cross: f32| {
+                let mut v = Vec2::splat(cross);
+                v[d] = main;
+                v
+            };
+            let mut sim = Sim::vega();
+            let mut area = |ui: &mut Ui| {
+                let mut inner = Vec2::ZERO;
+                let page = place(ui, ScrollArea::both(), |ui| {
+                    let min = ui.allocate_space(vec2(1000.0, 1000.0)).1.min;
+                    let room = Rect::from_min_size(min + along(at, 0.0), Vec2::splat(100.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                        let area = [ScrollArea::horizontal(), ScrollArea::vertical()][d].clone();
+                        let out = area.auto_shrink(false).show(ui, |ui| {
+                            let min = ui.allocate_space(along(1000.0, 50.0)).1.min;
+                            let rect = Rect::from_min_size(min, along(length, 50.0));
+                            ui.interact(rect, egui::Id::unique("widget"), egui::Sense::click());
+                        });
+                        inner = out.state.clamped_offset();
+                    });
+                });
+                (page, inner)
+            };
+            sim.pass(vec![], &mut area);
+            sim.pass(tab(), &mut area);
+            for _ in 0..8 {
+                sim.pass(vec![], &mut area);
+            }
+            let ((page, inner), _) = sim.pass(vec![], &mut area);
+            let what = format!("axis {d}, area at {at}, widget of {length}");
+            assert!((page - along(want, 0.0)).length() < 0.1, "{what}: {page:?}");
+            let off = (inner - along(want_inner, 0.0)).length();
+            assert!(off < 0.1, "{what}: inner {inner:?}");
+        }
+    }
+}
+
+/// A focused widget higher than the sideways scrolling area it is in, which
+/// cuts it off for good: the page scrolls to the part that area can show.
+#[test]
+fn a_page_scrolls_to_what_an_area_shows_of_a_higher_widget() {
+    // The inner area is 150..250 on the page of 200 points. Where the widget
+    // begins in it, where the page is, and where it goes.
+    for (at, from, want) in [
+        // The part shown, 170..250, centred.
+        (20.0, 0.0, 110.0),
+        // The widget covers the page, but shows only 50 points.
+        (0.0, 200.0, 100.0),
+        // The inner area is in full view.
+        (0.0, 80.0, 80.0),
+    ] {
+        let mut sim = Sim::vega();
+        let mut area = |ui: &mut Ui| {
+            place(ui, ScrollArea::vertical(), |ui| {
+                let min = ui.allocate_space(vec2(200.0, 1000.0)).1.min;
+                let room = Rect::from_min_size(min + vec2(0.0, 150.0), vec2(200.0, 100.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                    ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+                        let min = ui.allocate_space(vec2(1000.0, 50.0)).1.min;
+                        let rect = Rect::from_min_size(min + vec2(0.0, at), vec2(50.0, 455.0));
+                        ui.interact(rect, egui::Id::unique("widget"), egui::Sense::click());
+                    });
+                });
+            })
+        };
+        sim.pass(vec![], &mut area);
+        sim.pass(moved(INSIDE), &mut area);
+        sim.pass(vec![wheel(-from)], &mut area);
+        for _ in 0..60 {
+            sim.pass(vec![], &mut area);
+        }
+        let (start, _) = sim.pass(vec![], &mut area);
+        assert!((start.y - from).abs() < 0.5, "{start:?}, not {from}");
+        sim.pass(tab(), &mut area);
+        for _ in 0..8 {
+            sim.pass(vec![], &mut area);
+        }
+        let (offset, _) = sim.pass(vec![], &mut area);
+        let what = format!("widget at {at}, page from {from}");
+        assert!((offset.y - want).abs() < 0.6, "{what}: {offset:?}");
+    }
 }
 
 /// A widget that is already in full view when it takes focus stays put.

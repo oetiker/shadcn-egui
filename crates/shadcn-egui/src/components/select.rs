@@ -40,10 +40,12 @@ use crate::color::Tone;
 use crate::components::field::ControlSlot;
 use crate::components::icon::paint_icon;
 use crate::components::motion::{side_and_origin, Enter};
+use crate::components::popover::tell_trigger;
 use crate::components::scroll_area::{focus_without_scroll, ScrollArea};
 use crate::components::shared::{
-    content_ui, disabled_cursor, interaction_state, line_width, opacity, part_painter, pressable,
-    report_invalid, transitioned_text, ActivationKeys, RecipeBox, DEFAULT_SIDE_OFFSET,
+    content_ui, disabled_cursor, interaction_state, line_width, opacity, overlay_node,
+    part_painter, pressable, report_invalid, set_overlay_bounds, transitioned_text, ActivationKeys,
+    RecipeBox, DEFAULT_SIDE_OFFSET,
 };
 use crate::components::text::TextLook;
 use crate::style::app::{default_variant, state_size};
@@ -484,10 +486,10 @@ impl Widget for Select<'_> {
                 }
             }
             let screen = ctx.content_rect();
-            let max_h = (screen.bottom() - rect.bottom()).max(rect.top() - screen.top())
-                - side_offset
-                - gpt
-                - gpb;
+            let [bt, _, bb, _] = panel.border_widths();
+            // bits' `max-h-(--bits-select-content-available-height)`.
+            let room = (screen.bottom() - rect.bottom()).max(rect.top() - screen.top());
+            let max_h = (room - side_offset - gpt - gpb - bt - bb).max(0.0);
             let hl = ctx.data(|d| d.get_temp::<usize>(hl_id));
             let hl_missing = hl.is_none();
             let hl = hl.unwrap_or(if has_value { *self.selected } else { 0 });
@@ -504,12 +506,8 @@ impl Widget for Select<'_> {
                 .show(|ui| {
                     // bits' content is `role="listbox"`; egui gives the
                     // popup's Ui the `dialog` role.
-                    let popup = ui
-                        .stack()
-                        .iter()
-                        .find(|s| s.kind() == Some(egui::UiKind::Popup))
-                        .map_or(ui.unique_id(), |s| s.unique_id);
-                    ui.ctx().accesskit_node_builder(popup, |node| {
+                    let node = overlay_node(ui);
+                    ui.ctx().accesskit_node_builder(node, |node| {
                         node.set_role(egui::accesskit::Role::ListBox);
                     });
                     enter.mark(ui, popup_id);
@@ -518,6 +516,9 @@ impl Widget for Select<'_> {
                     // egui's sizing pass draws nothing: no box either.
                     let slot = ui.is_visible().then(|| RecipeBox::reserve(ui));
                     ui.set_width(inner_w);
+                    // egui gives a popup a height of its own at most, however high
+                    // the window is.
+                    ui.set_max_height(max_h);
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     // The rows sit in the group, the group in the viewport,
                     // the viewport in the content.
@@ -529,7 +530,7 @@ impl Widget for Select<'_> {
                         gs,
                         |ui| {
                             ScrollArea::vertical()
-                                .max_height(max_h.max(0.0))
+                                .max_height(max_h)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     for (i, galley) in galleys.iter().enumerate() {
@@ -643,8 +644,11 @@ impl Widget for Select<'_> {
                                 });
                         },
                     );
-                    slot
+                    (slot, node)
                 });
+            if let Some(list) = &list {
+                set_overlay_bounds(&ctx, list.inner.1, list.response.rect);
+            }
             if let Some(i) = hover_hl.filter(|&i| i != hl) {
                 ctx.data_mut(|d| d.insert_temp(hl_id, i));
                 ctx.request_repaint();
@@ -663,7 +667,7 @@ impl Widget for Select<'_> {
                 ctx.data_mut(|d| d.insert_temp(refocus_id, pass));
                 ctx.request_repaint();
             }
-            if let Some((list, slot)) = list.and_then(|l| l.inner.map(|slot| (l, slot))) {
+            if let Some((list, slot)) = list.and_then(|l| l.inner.0.map(|slot| (l, slot))) {
                 let (layer, list_rect) = (list.response.layer_id, list.response.rect);
                 panel.paint_reserved(&ctx, layer, slot, list_rect);
                 // bits' select content aligns to the trigger's start.
@@ -671,7 +675,9 @@ impl Widget for Select<'_> {
                 enter.transform(&ctx, layer, slot, origin, &l, gs | side);
             }
         }
-        if !Popup::is_id_open(&ctx, popup_id) {
+        let is_open = Popup::is_id_open(&ctx, popup_id);
+        tell_trigger(&resp, egui::accesskit::HasPopup::Listbox, open && is_open);
+        if !is_open {
             ctx.data_mut(|d| d.remove_temp::<usize>(hl_id));
         }
         resp

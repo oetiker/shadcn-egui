@@ -52,8 +52,9 @@ reinstalled only when they change. An app that installs fonts of its own uses
 
 ## Components
 
-Button, Badge, Input, Label, Card, Tabs, Switch, Checkbox, Select, Slider,
-Separator, Tooltip, Popover, Dialog and Icon (`IconView`):
+Alert, Avatar, Badge, Button, Card, Checkbox, Dialog, Field, Icon
+(`IconView`), Input, Item, Kbd, Label, Popover, Progress, ScrollArea, Select,
+Separator, Slider, Spinner, Switch, Table, Tabs, Textarea and Tooltip:
 
 ```rust
 use shadcn_egui::components::button::Button;

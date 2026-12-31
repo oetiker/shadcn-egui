@@ -215,7 +215,7 @@ fn not_yet_ported_lists_no_ported_component() {
     assert!(names.contains(&"RadioGroup".to_owned()), "parsed {names:?}");
     // Lower this when a listed component gets ported; a parse that loses
     // entries fails here.
-    assert!(names.len() >= 8, "parsed only {names:?}");
+    assert!(names.len() >= 7, "parsed only {names:?}");
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/components");
     for name in names {
         if NOT_COMPONENTS.contains(&name.as_str()) {

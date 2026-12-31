@@ -18,7 +18,9 @@ use crate::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::context;
 use crate::components::free_content;
 use crate::components::motion::Enter;
-use crate::components::shared::{content_ui, opacity, part_painter, part_ui, RecipeBox};
+use crate::components::shared::{
+    content_ui, opacity, overlay_node, part_painter, part_ui, set_overlay_bounds, RecipeBox,
+};
 use crate::components::text::{content_scope, TextLook};
 use crate::style::app::{default_variant, Resolved};
 use crate::style::{pick, pick_len, Recipe, State};
@@ -175,6 +177,7 @@ impl<'a> Dialog<'a> {
                 ui.multiply_opacity(enter.opacity());
                 // egui's sizing pass draws nothing: no box either.
                 let slot = ui.is_visible().then(|| RecipeBox::reserve(ui));
+                let node = overlay_node(ui);
                 ui.set_width(inner_width);
                 ui.spacing_mut().item_spacing.y = gap;
                 let parts = DialogContext {
@@ -193,7 +196,7 @@ impl<'a> Dialog<'a> {
                             });
                             let close =
                                 self.show_close_button && close_button(ui, &t, &v, (pad_t, pad_r));
-                            (inner, close, slot)
+                            (inner, close, slot, node)
                         })
                     })
                     .inner
@@ -201,8 +204,9 @@ impl<'a> Dialog<'a> {
                 .inner
             });
         let dismissed = resp.backdrop_response.clicked() || resp.should_close();
-        let (inner, close, slot) = resp.inner;
+        let (inner, close, slot, node) = resp.inner;
         let (layer, rect) = (resp.response.layer_id, resp.response.rect);
+        set_overlay_bounds(ctx, node, rect);
         if let Some(slot) = slot {
             panel.paint_reserved(ctx, layer, slot, rect);
             // `transform-origin` is the panel's centre.

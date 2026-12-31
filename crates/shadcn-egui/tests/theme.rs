@@ -98,7 +98,7 @@ fn dark_border_is_low_alpha_white() {
     assert_eq!(d.dark.border.a(), 26);
 }
 
-use shadcn_egui::style::{Paint, Radius, Role, Rung, ShadowLevel, State, Style, TextSize};
+use shadcn_egui::style::{Paint, Prop, Radius, Role, Rung, ShadowLevel, State, Style, TextSize};
 use shadcn_egui::Palette;
 
 #[test]
@@ -243,8 +243,8 @@ fn context_mode_sets_the_dark_state() {
 }
 
 use shadcn_egui::icons::lucide::{
-    CHECK, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP, LOADER_CIRCLE, MORE_HORIZONTAL,
-    SLOTS as LUCIDE_SLOTS, X as CLOSE,
+    ARROW_DOWN, ARROW_UP, ARROW_UP_DOWN, CHECK, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT,
+    CHEVRON_UP, LIST_FILTER, LOADER_CIRCLE, MORE_HORIZONTAL, SLOTS as LUCIDE_SLOTS, X as CLOSE,
 };
 use shadcn_egui::{FontName, IconLibrary, IconSlots};
 
@@ -260,6 +260,10 @@ fn a_new_theme_draws_lucide_and_its_own_menu_colours() {
     lucide.chevron_right = CHEVRON_RIGHT;
     lucide.more_horizontal = MORE_HORIZONTAL;
     lucide.loader = LOADER_CIRCLE;
+    lucide.sort_none = ARROW_UP_DOWN;
+    lucide.sort_ascending = ARROW_UP;
+    lucide.sort_descending = ARROW_DOWN;
+    lucide.filter = LIST_FILTER;
     assert_eq!(t.icons, lucide);
     assert_eq!(t.icons, LUCIDE_SLOTS);
     assert!(!t.menu_inverted);
@@ -418,4 +422,136 @@ fn plain_widget_hairlines_sit_on_device_pixels() {
             assert_eq!(w * ppp, device, "{ppp}");
         }
     }
+}
+
+/// The table of a theme's style, shared by both tests below.
+fn table_of(ctx: &egui::Context, mode: egui::Theme) -> egui::style::TableStyle {
+    ctx.style_of(mode).visuals.table
+}
+
+/// Plain `egui_extras` tables take shadcn's Table: no stripes, border lines
+/// between the rows only, `muted/50` under the pointer, `muted` on a
+/// selected row and the style's cell padding, all from the recipes.
+#[test]
+fn extras_table_style() {
+    for (name, t, mode) in common::snapshot_themes() {
+        let ctx = egui::Context::default();
+        t.apply(&ctx);
+        let table = table_of(&ctx, mode);
+        let p = t.palette_of(mode);
+        assert!(!table.striped, "{name}");
+        assert_eq!(
+            table.hovered_row_fill,
+            Some(p.muted.gamma_multiply(0.5)),
+            "{name}"
+        );
+        assert_eq!(table.selected_row_fill, Some(p.muted), "{name}");
+        let line = egui::Stroke::new(1.0, p.border);
+        assert_eq!(table.header_stroke, line, "{name}");
+        assert_eq!(table.row_stroke, line, "{name}");
+        assert_eq!(table.column_stroke.width, 0.0, "{name}");
+        assert_eq!(table.outer_stroke.width, 0.0, "{name}");
+        // `p-2`; maia and luma have `p-3`.
+        let padding = if name.starts_with("maia") || name.starts_with("luma") {
+            12
+        } else {
+            8
+        };
+        assert_eq!(table.cell_margin, egui::Margin::same(padding), "{name}");
+    }
+
+    // The values are the recipes', so an app's edit of them reaches the table.
+    let mut style = Style::vega();
+    style.table_row.bg = Prop::fixed(Paint::Role(Role::Primary, 1.0));
+    style.table_row.border_bottom_width = Prop::fixed(2.0);
+    style.table_cell.pad_left = Prop::fixed(3.0);
+    let t = Theme::new(style, Palette::light(), Palette::dark(), 10.0);
+    let ctx = egui::Context::default();
+    t.apply(&ctx);
+    for mode in [egui::Theme::Dark, egui::Theme::Light] {
+        let table = table_of(&ctx, mode);
+        let p = t.palette_of(mode);
+        assert_eq!(table.hovered_row_fill, Some(p.primary), "{mode:?}");
+        assert_eq!(table.selected_row_fill, Some(p.primary), "{mode:?}");
+        assert_eq!(table.row_stroke.width, 2.0, "{mode:?}");
+        assert_eq!(table.header_stroke.width, 2.0, "{mode:?}");
+        assert_eq!(table.cell_margin.left, 3, "{mode:?}");
+        assert_eq!(table.cell_margin.right, 8, "{mode:?}");
+    }
+}
+
+#[test]
+fn extras_table_hairline_follows_scale() {
+    let ctx = egui::Context::default();
+    Theme::vega().apply(&ctx);
+    for (ppp, device) in [(1.5, 1.0), (1.0, 1.0), (2.0, 2.0), (1.75, 1.0), (1.5, 1.0)] {
+        hairlines(&ctx, ppp);
+        for mode in [egui::Theme::Dark, egui::Theme::Light] {
+            let table = table_of(&ctx, mode);
+            let window = ctx.style_of(mode).visuals.window_stroke.width;
+            assert_eq!(table.row_stroke.width, window, "{ppp}");
+            assert_eq!(table.row_stroke.width * ppp, device, "{ppp}");
+            assert_eq!(table.header_stroke.width * ppp, device, "{ppp}");
+        }
+    }
+
+    // The table's lines have the recipe's width, also where the theme's
+    // hairline (`Metrics::border`) is another one.
+    let mut t = Theme::vega();
+    t.metrics.border = 3.0;
+    let ctx = egui::Context::default();
+    t.apply(&ctx);
+    for ppp in [1.0, 1.5, 2.0, 1.0] {
+        hairlines(&ctx, ppp);
+        let device = (ppp * 1.0_f32).floor();
+        for mode in [egui::Theme::Dark, egui::Theme::Light] {
+            let table = table_of(&ctx, mode);
+            assert_eq!(table.row_stroke.width * ppp, device, "{mode:?} {ppp}");
+            assert_eq!(table.header_stroke.width * ppp, device, "{mode:?} {ppp}");
+        }
+    }
+}
+
+/// A plain `egui_extras` table with a header, a selected row and a row under
+/// the pointer.
+#[test]
+fn extras_table_snapshot() {
+    use egui_extras::{Column, TableBuilder};
+    const ROWS: [(&str, &str, &str); 4] = [
+        ("INV001", "Paid", "$250.00"),
+        ("INV002", "Pending", "$150.00"),
+        ("INV003", "Unpaid", "$350.00"),
+        ("INV004", "Paid", "$450.00"),
+    ];
+    common::snapshot_all_with(
+        "extras_table",
+        egui::vec2(380.0, 270.0),
+        |ui| {
+            TableBuilder::new(ui)
+                .sense(egui::Sense::click())
+                .columns(Column::exact(90.0), 3)
+                .header(24.0, |mut row| {
+                    for head in ["Invoice", "Status", "Amount"] {
+                        row.col(|ui| {
+                            ui.label(head);
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(20.0, ROWS.len(), |mut row| {
+                        let (invoice, status, amount) = ROWS[row.index()];
+                        row.set_selected(row.index() == 2);
+                        for cell in [invoice, status, amount] {
+                            row.col(|ui| {
+                                ui.label(cell);
+                            });
+                        }
+                    });
+                });
+        },
+        |h| {
+            h.hover_at(egui::pos2(200.0, 100.0));
+            h.run();
+        },
+    );
 }

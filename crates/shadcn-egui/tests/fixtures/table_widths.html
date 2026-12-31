@@ -1,0 +1,144 @@
+<!doctype html>
+<!--
+  The demo table of tests/table.rs as the browser lays it out, for its
+  expected column widths and row heights. The classes are the ones that
+  shadcn-svelte's table and badge get from style-vega.css and
+  style-nova.css (the same classes in both; colours left out), the style
+  block below expands them as Tailwind v4 does. The font is the crate's
+  Inter; nothing comes from the network.
+
+  Print the numbers, from this directory:
+
+    google-chrome --headless --user-data-dir=DIR \
+      --virtual-time-budget=5000 --dump-dom "file://$PWD/table_widths.html"
+
+  The <pre> at the end of the output has the browser version, then per row its height
+  and per cell its left edge and width, in CSS px.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<title>Table widths</title>
+<style>
+  @font-face {
+    font-family: Inter;
+    src: url("../../../shadcn-egui-font-inter/fonts/inter.ttf") format("truetype");
+    font-weight: 1 1000;
+  }
+  /* Tailwind's preflight, what of it reaches a table. */
+  *, ::before, ::after { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; }
+  html { font: 16px/1.5 Inter; }
+  table { border-collapse: collapse; border-color: inherit; text-indent: 0; }
+  .relative { position: relative; }
+  .w-full { width: 100%; }
+  .w-\[100px\] { width: 100px; }
+  .w-fit { width: fit-content; }
+  .overflow-x-auto { overflow-x: auto; }
+  .overflow-hidden { overflow: hidden; }
+  .caption-bottom { caption-side: bottom; }
+  .inline-flex { display: inline-flex; }
+  .shrink-0 { flex-shrink: 0; }
+  .items-center { align-items: center; }
+  .justify-center { justify-content: center; }
+  .gap-1 { gap: 4px; }
+  .h-5 { height: 20px; }
+  .h-10 { height: 40px; }
+  .p-2 { padding: 8px; }
+  .px-2 { padding-inline: 8px; }
+  .py-0\.5 { padding-block: 2px; }
+  .mt-4 { margin-top: 16px; }
+  .text-left { text-align: left; }
+  .text-right { text-align: right; }
+  .align-middle { vertical-align: middle; }
+  .whitespace-nowrap { white-space: nowrap; }
+  .text-xs { font-size: 12px; line-height: 16px; }
+  .text-sm { font-size: 14px; line-height: 20px; }
+  .font-medium { font-weight: 500; }
+  .border { border-width: 1px; }
+  .border-transparent { border-color: transparent; }
+  .border-b { border-bottom-width: 1px; }
+  .border-t { border-top-width: 1px; }
+  .\[\&_tr\:last-child\]\:border-0 tr:last-child { border-width: 0; }
+  .\[\&\>tr\]\:last\:border-b-0 > tr:last-child { border-bottom-width: 0; }
+</style>
+<div style="width: 640px">
+  <div class="relative w-full overflow-x-auto">
+    <table class="w-full caption-bottom text-sm">
+      <caption class="mt-4 text-sm">A list of your recent invoices.</caption>
+      <thead>
+        <tr class="border-b transition-colors">
+          <th class="h-10 px-2 text-left align-middle font-medium whitespace-nowrap w-[100px]">Invoice</th>
+          <th class="h-10 px-2 text-left align-middle font-medium whitespace-nowrap">Status</th>
+          <th class="h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-right">Amount</th>
+        </tr>
+      </thead>
+      <tbody class="[&amp;_tr:last-child]:border-0">
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap">INV001</td>
+          <td class="p-2 align-middle whitespace-nowrap"><span class="inline-flex w-fit shrink-0 items-center justify-center overflow-hidden whitespace-nowrap h-5 gap-1 border border-transparent px-2 py-0.5 text-xs font-medium">Paid</span></td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$250.00</td>
+        </tr>
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap">INV002</td>
+          <td class="p-2 align-middle whitespace-nowrap"><span class="inline-flex w-fit shrink-0 items-center justify-center overflow-hidden whitespace-nowrap h-5 gap-1 border border-transparent px-2 py-0.5 text-xs font-medium">Pending</span></td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$150.00</td>
+        </tr>
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap">INV003</td>
+          <td class="p-2 align-middle whitespace-nowrap"><span class="inline-flex w-fit shrink-0 items-center justify-center overflow-hidden whitespace-nowrap h-5 gap-1 border border-transparent px-2 py-0.5 text-xs font-medium">Unpaid</span></td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$350.00</td>
+        </tr>
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap">INV004</td>
+          <td class="p-2 align-middle whitespace-nowrap"><span class="inline-flex w-fit shrink-0 items-center justify-center overflow-hidden whitespace-nowrap h-5 gap-1 border border-transparent px-2 py-0.5 text-xs font-medium">Paid</span></td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$450.00</td>
+        </tr>
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap">INV005</td>
+          <td class="p-2 align-middle whitespace-nowrap"><span class="inline-flex w-fit shrink-0 items-center justify-center overflow-hidden whitespace-nowrap h-5 gap-1 border border-transparent px-2 py-0.5 text-xs font-medium">Paid</span></td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$550.00</td>
+        </tr>
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap">INV006</td>
+          <td class="p-2 align-middle whitespace-nowrap"><span class="inline-flex w-fit shrink-0 items-center justify-center overflow-hidden whitespace-nowrap h-5 gap-1 border border-transparent px-2 py-0.5 text-xs font-medium">Pending</span></td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$200.00</td>
+        </tr>
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap">INV007</td>
+          <td class="p-2 align-middle whitespace-nowrap"><span class="inline-flex w-fit shrink-0 items-center justify-center overflow-hidden whitespace-nowrap h-5 gap-1 border border-transparent px-2 py-0.5 text-xs font-medium">Unpaid</span></td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$300.00</td>
+        </tr>
+      </tbody>
+      <tfoot class="border-t font-medium [&amp;>tr]:last:border-b-0">
+        <tr class="border-b transition-colors">
+          <td class="p-2 align-middle whitespace-nowrap" colspan="2">Total</td>
+          <td class="p-2 align-middle whitespace-nowrap text-right">$2,500.00</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</div>
+<pre id="out"></pre>
+<script>
+  const text = (cell) => {
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    return range.getBoundingClientRect();
+  };
+  document.fonts.load("500 14px Inter").then(() => document.fonts.ready).then(() => {
+    const top = document.querySelector("table").getBoundingClientRect().top;
+    const lines = [navigator.userAgent.match(/Chrome\/\S+/)[0]];
+    for (const tr of document.querySelectorAll("tr")) {
+      const box = tr.getBoundingClientRect();
+      const cells = [...tr.cells].map((c) => {
+        const r = c.getBoundingClientRect();
+        const t = text(c);
+        return `[${r.left - document.querySelector("table").getBoundingClientRect().left} ${r.width} content ${t.width} at ${t.top - top}]`;
+      });
+      lines.push(`y ${box.top - top} h ${box.height} ${cells.join(" ")}`);
+    }
+    const c = document.querySelector("caption").getBoundingClientRect();
+    lines.push(`caption y ${c.top - top} h ${c.height}`);
+    document.getElementById("out").textContent = lines.join("\n");
+  });
+</script>
+</html>

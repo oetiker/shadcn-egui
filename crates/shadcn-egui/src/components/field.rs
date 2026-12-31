@@ -39,6 +39,7 @@ use crate::components::shared::{
     widget_info_with_role, RecipeBox,
 };
 use crate::components::text::{content_scope, TextLook};
+use crate::kept;
 use crate::layout;
 use crate::style::app::{default_variant, Sealed};
 use crate::style::{pick, pick_len, AppEnum, AppVariant, Recipe, State, Style, VariantEnum};
@@ -376,8 +377,7 @@ fn learned_key(id: Id) -> Id {
 }
 
 fn learned(ui: &Ui, id: Id) -> Learned {
-    ui.data(|d| d.get_temp::<Learned>(learned_key(id)))
-        .unwrap_or_default()
+    kept::get::<Learned>(ui.ctx(), learned_key(id)).unwrap_or_default()
 }
 
 fn begin_children(ui: &Ui, id: Id) {
@@ -465,9 +465,9 @@ fn end_children(ui: &Ui, id: Id, trailing: f32) -> Children {
         form_control: c.form_control,
         presence: c.presence,
     };
-    let before = ui.data(|d| d.get_temp::<Learned>(learned_key(id)));
+    let before = kept::get::<Learned>(ui.ctx(), learned_key(id));
     if before != Some(now) && !ui.is_sizing_pass() {
-        ui.data_mut(|d| d.insert_temp(learned_key(id), now));
+        kept::set(ui.ctx(), learned_key(id), now);
         let differs = before.is_none_or(|b| {
             b.count != now.count
                 || (b.trailing - now.trailing).abs() > 0.01 // behaviour-ok: float tolerance
@@ -522,7 +522,7 @@ fn grower_width(ui: &Ui, p: &Parent, natural: f32) -> Option<f32> {
     if !first {
         return None;
     }
-    let room = ui.available_width();
+    let room = layout::room_width(ui);
     if !room.is_finite() {
         return Some(natural);
     }
@@ -543,7 +543,7 @@ fn text_share(ui: &Ui, p: &Parent, natural: f32) -> Option<f32> {
         return Some(w);
     }
     let w = grower_width(ui, p, natural)?;
-    let w = if ui.available_width().is_finite() {
+    let w = if layout::room_width(ui).is_finite() {
         w / learned(ui, p.id).texts.max(1) as f32
     } else {
         w
@@ -1118,7 +1118,7 @@ impl Field {
         );
         let look = TextLook::resolve(ui, &root, st);
 
-        let bounded = ui.available_width().is_finite();
+        let bounded = !layout::is_unbounded(ui);
         let outer_w = layout::capped_width(ui, f32::INFINITY, pad_l + pad_r);
         let (origin, mut frame) = layout::begin_block(ui, outer_w);
         let column = Rect::from_min_max(
@@ -1406,12 +1406,22 @@ impl Widget for FieldDescription {
 #[must_use = "You should put this widget in a ui with `ui.add(widget);`"]
 pub struct FieldLabel {
     text: WidgetText,
+    text_width: f32,
 }
 
 impl FieldLabel {
     #[inline]
     pub fn new(text: impl Into<WidgetText>) -> Self {
-        Self { text: text.into() }
+        Self {
+            text: text.into(),
+            text_width: f32::INFINITY,
+        }
+    }
+
+    /// `truncate`: a text wider than this ends in an ellipsis, and none wraps.
+    pub(crate) fn text_width(mut self, width: f32) -> Self {
+        self.text_width = width;
+        self
     }
 
     /// upstream's choice card: a label that wraps a [`Field`], drawn as a
@@ -1432,7 +1442,7 @@ impl Widget for FieldLabel {
         let field = context::find::<FieldCx>(ui)
             .filter(|_| p.is_some_and(|p| matches!(p.kind, Kind::Field | Kind::Content)));
         let base = p.map_or(State::NONE, |p| p.state);
-        let text = self.text;
+        let Self { text, text_width } = self;
         as_child(ui, false, |ui, _| {
             let disabled = !ui.is_enabled() || p.is_some_and(|p| peer_disabled_here(ui, &p));
             let st = t.state(
@@ -1443,14 +1453,18 @@ impl Widget for FieldLabel {
             let natural = look
                 .layout(ui, text.clone(), TextWrapMode::Extend, f32::INFINITY)
                 .size()
-                .x;
+                .x
+                .min(text_width);
+            let longest = || match text_width.is_finite() {
+                true => 0.0,
+                false => longest_word(ui, &look, &text),
+            };
             let grow = p.and_then(|p| grower_width(ui, &p, natural).map(|w| (p, w)));
-            let room = ui.available_width();
+            let room = layout::room_width(ui);
             let width = match grow {
                 Some((p, left)) if room.is_finite() => {
-                    let longest = longest_word(ui, &look, &text);
                     let (w, share) =
-                        label_share(left, natural, longest, room, learned(ui, p.id).texts);
+                        label_share(left, natural, longest(), room, learned(ui, p.id).texts);
                     with_children(ui, p.id, |c| c.text_share = Some(share));
                     w
                 }
@@ -1461,12 +1475,18 @@ impl Widget for FieldLabel {
                 None => natural.min(room),
             };
             let wrap = if room.is_finite() { width } else { natural };
-            let block = look.layout(ui, text.clone(), TextWrapMode::Wrap, wrap);
+            let (mode, wrap) = if text_width.is_finite() {
+                (TextWrapMode::Truncate, text_width)
+            } else {
+                (TextWrapMode::Wrap, wrap)
+            };
+            let block = look.layout(ui, text.clone(), mode, wrap);
             let size = egui::vec2(width.max(block.size().x).max(0.0), block.size().y);
+            let longest = grow.map_or(0.0, |_| longest());
             let (rect, _) = layout::allocate_item(ui, size, Sense::hover());
             if let Some((p, _)) = grow {
                 grown(ui, &p, rect.right());
-                layout::flex_grower(ui, natural, longest_word(ui, &look, &text), rect.width());
+                layout::flex_grower(ui, natural, longest, rect.width());
             }
             // The field's first label takes the id fixed up front, which
             // its control names.
@@ -1811,7 +1831,7 @@ fn column_container<R>(
     gap: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, Response, Children) {
-    let bounded = ui.available_width().is_finite();
+    let bounded = !layout::is_unbounded(ui);
     let outer_w = layout::capped_width(ui, f32::INFINITY, 0.0);
     let (origin, mut frame) = layout::begin_block(ui, outer_w);
     let column = Rect::from_min_max(
@@ -2052,7 +2072,7 @@ impl FieldChoiceCard {
         let l = [&*t.style.label, &fl];
         let had = learned(ui, id).presence;
         let rect_key = id.with("shadcn_egui::field::card_rect");
-        let before = ui.data(|d| d.get_temp::<Rect>(rect_key));
+        let before = kept::get::<Rect>(ui.ctx(), rect_key);
         let enabled = ui.is_enabled();
         let resp = ui.interact(before.unwrap_or(Rect::NOTHING), id, label_sense());
         if resp.clicked() {
@@ -2082,7 +2102,7 @@ impl FieldChoiceCard {
         let card = CardCx { id, state: had };
         ui.data_mut(|d| d.remove_temp::<CardName>(id.with(CARD_NAME)));
         let inner = as_child(ui, false, |ui, _| {
-            let bounded = ui.available_width().is_finite();
+            let bounded = !layout::is_unbounded(ui);
             let outer_w = layout::capped_width(ui, f32::INFINITY, border * 2.0);
             let (origin, mut frame) = layout::begin_block(ui, outer_w);
             let back = RecipeBox::reserve(&frame);
@@ -2136,7 +2156,7 @@ impl FieldChoiceCard {
             drop(frame);
             let _ = ui.allocate_rect(outer, Sense::hover());
             if before != Some(outer) && !ui.is_sizing_pass() {
-                ui.data_mut(|d| d.insert_temp(rect_key, outer));
+                kept::set(ui.ctx(), rect_key, outer);
                 ui.ctx()
                     .request_discard("field: a choice card's box changed");
             }

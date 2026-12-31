@@ -22,6 +22,7 @@ use crate::components::shared::{
     RecipeBox,
 };
 use crate::components::text::{content_scope, TextLook};
+use crate::kept;
 use crate::layout;
 use crate::style::app::{ResolvedPair, Sealed};
 use crate::style::{
@@ -558,9 +559,7 @@ impl<'a> Item<'a> {
             .with(State::HAS_DESCRIPTION, has_description)
             .with(State::SELECTED, self.selected == Some(true));
         let rest = t.state(ui.ctx(), bits);
-        let mem = ui
-            .data(|d| d.get_temp::<Memory>(memory_key(id)))
-            .unwrap_or_default();
+        let mem = kept::get::<Memory>(ui.ctx(), memory_key(id)).unwrap_or_default();
 
         let ppp = ui.ctx().pixels_per_point();
         let border = line_width(pick_len(&root, |r| &r.border_width, rest), ppp);
@@ -576,7 +575,7 @@ impl<'a> Item<'a> {
         let end = pad_r + border;
         // `w-full`: the item fills its room; in unbounded room it takes
         // its content's width, measured in the previous pass.
-        let bounded = ui.available_width().is_finite();
+        let bounded = !layout::is_unbounded(ui);
         let outer_w = if bounded {
             layout::capped_width(ui, f32::INFINITY, side + end)
         } else {
@@ -873,7 +872,7 @@ impl<'a> Item<'a> {
             egui::vec2(outer_w, border + pad_t + h + pad_b + border),
         );
         if next != mem {
-            ui.data_mut(|d| d.insert_temp(memory_key(id), next));
+            kept::set(ui.ctx(), memory_key(id), next);
             ui.ctx()
                 .request_discard("item::show measured parts changed");
         }
@@ -1057,9 +1056,7 @@ fn row_part<R>(ui: &mut Ui, footer: bool, add: impl FnOnce(&mut Ui) -> R) -> Inn
     let top = if footer { cx.footer_top } else { cx.header_top };
     // As high as the row measured last pass: egui centres a row's widgets
     // in the height it has.
-    let mem = ui
-        .data(|d| d.get_temp::<Memory>(memory_key(cx.id)))
-        .unwrap_or_default();
+    let mem = kept::get::<Memory>(ui.ctx(), memory_key(cx.id)).unwrap_or_default();
     let height = if footer { mem.footer } else { mem.header };
     let mut row = ui.new_child(context::push(
         UiBuilder::new()

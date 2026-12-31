@@ -372,6 +372,25 @@ fn button_background_fades_on_hover() {
     }
 }
 
+/// egui paints on demand: a widget in view fades also after a long time
+/// without a frame.
+#[test]
+fn button_background_fades_after_an_idle_minute() {
+    for idle in [5.0, 60.0, 3600.0] {
+        let ctx = fresh();
+        button_pass(&ctx, 0.5, None, false, false);
+        let away = Some(egui::pos2(-50.0, -50.0));
+        let (rect, rest, _) = button_pass(&ctx, 1.0, away, false, false);
+        let t = 1.0 + idle;
+        let (_, start, moving) = button_pass(&ctx, t, Some(rect.center()), false, false);
+        assert_eq!((start, moving), (rest, true), "after {idle} s");
+        let (_, mid, _) = button_pass(&ctx, t + 0.075, None, false, false);
+        let (_, hover, _) = button_pass(&ctx, t + 0.2, None, false, false);
+        assert_ne!(hover, rest);
+        assert!(mid != rest && mid != hover, "after {idle} s: {mid:?}");
+    }
+}
+
 #[test]
 fn button_background_jumps_under_reduced_motion() {
     let ctx = fresh();

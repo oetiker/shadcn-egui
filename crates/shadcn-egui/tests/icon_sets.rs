@@ -69,7 +69,11 @@ fn lucide_is_the_default_icon_set() {
             "chevron-right",
             "more-horizontal",
             "x",
-            "loader-circle"
+            "loader-circle",
+            "arrow-up-down",
+            "arrow-up",
+            "arrow-down",
+            "list-filter"
         ]
     );
 }
@@ -106,7 +110,7 @@ fn every_lucide_icon_decodes() {
 }
 
 /// Every slot of `s`, in declaration order.
-fn slot_icons(s: &IconSlots) -> [&Icon; 9] {
+fn slot_icons(s: &IconSlots) -> [&Icon; 13] {
     [
         &s.check,
         &s.select_trigger,
@@ -117,11 +121,15 @@ fn slot_icons(s: &IconSlots) -> [&Icon; 9] {
         &s.more_horizontal,
         &s.close,
         &s.loader,
+        &s.sort_none,
+        &s.sort_ascending,
+        &s.sort_descending,
+        &s.filter,
     ]
 }
 
 /// The icon names of every slot of `s`, in declaration order.
-fn slot_names(s: &IconSlots) -> [&'static str; 9] {
+fn slot_names(s: &IconSlots) -> [&'static str; 13] {
     slot_icons(s).map(|i| i.name)
 }
 
@@ -134,7 +142,7 @@ fn slot_snapshot(lib: IconLibrary, name: &str) {
     let slots = theme.icons;
     common::snapshot_with_themes(
         name,
-        vec2(400.0, 160.0),
+        vec2(560.0, 160.0),
         vec![("vega_light", theme, egui::Theme::Light)],
         move |ui| {
             layout::vstack(ui, 12.0, |ui| {
@@ -189,7 +197,11 @@ fn tabler_set() {
             "chevron-right",
             "dots",
             "x",
-            "loader"
+            "loader",
+            "arrows-sort",
+            "arrow-up",
+            "arrow-down",
+            "filter-2"
         ]
     );
     slot_snapshot(IconLibrary::Tabler, "icon_slots_tabler");
@@ -215,7 +227,11 @@ fn phosphor_set() {
             "caret-right",
             "dots-three",
             "x",
-            "spinner"
+            "spinner",
+            "arrows-down-up",
+            "arrow-up",
+            "arrow-down",
+            "funnel-simple"
         ]
     );
     assert!(
@@ -245,7 +261,11 @@ fn remixicon_set() {
             "arrow-right-s-line",
             "more-line",
             "close-line",
-            "loader-line"
+            "loader-line",
+            "arrow-up-down-line",
+            "arrow-up-line",
+            "arrow-down-line",
+            "filter-3-line"
         ]
     );
     assert!(fill(&s.close).is_some(), "Remix Icon is a filled outline");
@@ -272,7 +292,11 @@ fn hugeicons_set() {
             "arrow-right-01",
             "more-horizontal-circle-01",
             "cancel-01",
-            "loading-03"
+            "loading-03",
+            "arrow-up-down",
+            "arrow-up-02",
+            "arrow-down-02",
+            "list-filter"
         ]
     );
     slot_snapshot(IconLibrary::Hugeicons, "icon_slots_hugeicons");

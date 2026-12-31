@@ -483,6 +483,10 @@ pub const SLOT_NAMES: &[&str] = &[
     "more_horizontal",
     "close",
     "loader",
+    "sort_none",
+    "sort_ascending",
+    "sort_descending",
+    "filter",
 ];
 
 /// The icon each slot of [`SLOT_NAMES`] draws, by icon name, in that order.

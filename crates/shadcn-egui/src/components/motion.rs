@@ -8,6 +8,7 @@
 
 use crate::box_shadow::Layers;
 use crate::color::Tone;
+use crate::kept;
 use crate::style::{pick, Easing, Recipe, State, Transition};
 use crate::theme::theme_stamp;
 use egui::{Color32, Context, Id};
@@ -29,6 +30,24 @@ impl Easing {
         };
         cubic_bezier(x1, y1, x2, y2, t)
     }
+}
+
+/// The opacity of a part with `animate-pulse` at the `time` of the app's
+/// clock: from 1 to 0.5 and back, once per `duration-*`, each way eased as
+/// Tailwind's `--animate-pulse`. All parts are in step. `None` for a part that
+/// does not pulse, or under reduced motion (`style.animation_time == 0`). The
+/// caller asks for the next frame.
+pub(crate) fn pulse(ctx: &Context, l: &[&Recipe], time: f64) -> Option<f32> {
+    let period = pick(l, |r| &r.duration, State::NONE).filter(|d| *d > 0.0)?;
+    let pulses = pick(l, |r| &r.animate_pulse, State::NONE) == Some(true);
+    if !pulses || ctx.global_style().animation_time <= 0.0 {
+        return None;
+    }
+    // The curve is symmetric, so the way back is the way there in reverse.
+    let turn = (time / f64::from(period)).fract() as f32;
+    let there = 1.0 - (2.0 * turn - 1.0).abs(); // behaviour-ok: up and down in a cycle
+    let away = cubic_bezier(0.4, 0.0, 0.6, 1.0, there); // behaviour-ok: Tailwind --animate-pulse
+    Some(1.0 - 0.5 * away) // behaviour-ok: @keyframes pulse, 50% { opacity: 0.5 }
 }
 
 /// CSS `cubic-bezier(x1, y1, x2, y2)` at `t`: the curve's y where its x is
@@ -90,8 +109,7 @@ impl Tween for Layers {
     }
 }
 
-/// One running (or finished) transition, kept per id and viewport in the
-/// context's temporary data.
+/// One running (or finished) transition, [`kept`] per id and viewport.
 #[derive(Clone, Copy, Debug)]
 struct Run<T> {
     from: T,
@@ -104,10 +122,6 @@ struct Run<T> {
     /// only as long as the way already covered.
     reverse_to: T,
     shortening: f32,
-    /// The pass and time the widget last asked for this value: a change
-    /// found after skipped passes happened while the widget was not shown.
-    seen_pass: u64,
-    seen_time: f64,
     /// The theme and mode the value was seen under ([`theme_stamp`]).
     stamp: u64,
 }
@@ -122,8 +136,6 @@ impl<T: Tween> Run<T> {
             easing: Easing::Linear,
             reverse_to: value,
             shortening: 1.0, // behaviour-ok: CSS's initial shortening factor
-            seen_pass: 0,
-            seen_time: 0.0,
             stamp: 0,
         }
     }
@@ -246,16 +258,13 @@ fn run<T: Tween>(
     let names = picked.or(duration.map(|_| Transition::ALL));
     let animates =
         names.is_some_and(|t| t.intersects(property)) && ctx.global_style().animation_time > 0.0;
-    let now = ctx.input(|i| i.time);
-    let pass = ctx.cumulative_pass_nr();
     let stamp = theme_stamp(ctx);
     // Updated in place: a settled value allocates nothing per pass. Kept
     // per viewport: egui counts passes per viewport, and the same widget
     // may show in two.
-    let key = id.with(("shadcn_egui::motion::transition", ctx.viewport_id()));
-    let (value, running) = ctx.data_mut(|d| {
-        let slot = d.get_temp_mut_or_insert_with(key, || Run::settled(target));
-        let mut run = match Some(*slot) {
+    let key = id.with("shadcn_egui::motion::transition");
+    let (value, running) = kept::with(ctx, key, |slot: &mut Option<Run<T>>, seen, now| {
+        let mut run = match *slot {
             // A theme, palette or mode change jumps, as the shadcn pages turn
             // transitions off for it (`disableTransitions`).
             Some(run) if animates && target.finite() && run.to.finite() && run.stamp == stamp => {
@@ -263,10 +272,10 @@ fn run<T: Tween>(
                 // or not. After passes without the widget (scrolled away, not
                 // shown) the change is dated to the last pass that showed it,
                 // so a change older than the duration shows its target at once.
-                let start = if run.seen_pass + 1 < pass {
-                    run.seen_time
+                let start = if seen.pass + 1 < now.pass {
+                    seen.time
                 } else {
-                    now
+                    now.time
                 };
                 let (current, progress, running) = run.at(start);
                 if target == run.to {
@@ -294,20 +303,18 @@ fn run<T: Tween>(
                         easing,
                         reverse_to,
                         shortening,
-                        seen_pass: 0,
-                        seen_time: 0.0,
                         stamp: 0,
                     }
                 }
             }
             _ => Run::settled(target),
         };
-        let (value, _, running) = run.at(now);
+        let (value, _, running) = run.at(now.time);
         if !running {
             run = Run::settled(target);
         }
-        (run.seen_pass, run.seen_time, run.stamp) = (pass, now, stamp);
-        *slot = run;
+        run.stamp = stamp;
+        *slot = Some(run);
         (value, running)
     });
     if running {

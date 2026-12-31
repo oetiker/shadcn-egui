@@ -39,6 +39,7 @@ pub(crate) struct AtomRow<'a> {
     icon_size: f32,
     spinner_size: f32,
     icon_stroke: f32,
+    text_width: f32,
     gap: f32,
     /// Left, right, top and bottom: padding plus border.
     inset: [f32; 4],
@@ -56,6 +57,7 @@ impl<'a> AtomRow<'a> {
             icon_size: metrics.icon,
             spinner_size: crate::components::spinner::own_size(&t),
             icon_stroke: metrics.icon_stroke,
+            text_width: f32::INFINITY,
             gap: 0.0,
             inset: [0.0; 4],
         }
@@ -98,6 +100,13 @@ impl<'a> AtomRow<'a> {
         self
     }
 
+    /// `truncate`: each text ends in an ellipsis where it is wider than this;
+    /// one without room for the ellipsis makes no item.
+    pub(crate) fn text_width(mut self, width: f32) -> Self {
+        self.text_width = width;
+        self
+    }
+
     /// Size every item: text in `look`, unwrapped (one row that does not
     /// wrap); an empty text makes no item, as an empty text run makes no
     /// flex item.
@@ -122,8 +131,12 @@ impl<'a> AtomRow<'a> {
             let (kind, natural) = match atom.kind {
                 AtomKind::Text(text) if text.is_empty() => continue,
                 AtomKind::Text(text) => {
-                    let block = lay_out_text(ui, look, text.clone());
+                    let block = lay_out_text(ui, look, text.clone(), self.text_width);
                     let size = block.size();
+                    let pixel = 1.0 / ui.ctx().pixels_per_point(); // behaviour-ok: one device pixel of rounding
+                    if size.x > self.text_width + pixel {
+                        continue;
+                    }
                     (ItemKind::Text { text, block }, size)
                 }
                 kind => {
@@ -161,6 +174,7 @@ impl<'a> AtomRow<'a> {
             items,
             content,
             underlined: look.underlined(),
+            text_width: self.text_width,
             gap: self.gap,
             inset: self.inset,
             icon_stroke: self.icon_stroke,
@@ -169,8 +183,13 @@ impl<'a> AtomRow<'a> {
     }
 }
 
-fn lay_out_text(ui: &Ui, look: &TextLook, text: WidgetText) -> TextBlock {
-    look.layout(ui, text, TextWrapMode::Extend, f32::INFINITY)
+fn lay_out_text(ui: &Ui, look: &TextLook, text: WidgetText, width: f32) -> TextBlock {
+    let wrap = if width.is_finite() {
+        TextWrapMode::Truncate
+    } else {
+        TextWrapMode::Extend
+    };
+    look.layout(ui, text, wrap, width)
 }
 
 struct Item<'a> {
@@ -198,6 +217,7 @@ pub(crate) struct LaidRow<'a> {
     items: Vec<Item<'a>>,
     content: Vec2,
     underlined: bool,
+    text_width: f32,
     gap: f32,
     inset: [f32; 4],
     icon_stroke: f32,
@@ -263,7 +283,7 @@ impl LaidRow<'_> {
                 }
                 ItemKind::Text { text, block } => {
                     let block = if relayout {
-                        lay_out_text(ui, look, text)
+                        lay_out_text(ui, look, text, self.text_width)
                     } else {
                         block
                     };

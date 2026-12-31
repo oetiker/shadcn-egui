@@ -10,18 +10,66 @@
 //!
 //! The same example runs in the browser: `scripts/build-web-gallery.sh`
 //! builds it, and the page takes `?preset=<code>&mode=dark`; it always
-//! draws with WebGPU or WebGL.
+//! draws with WebGPU or WebGL. `#remote-table` at the end of the address
+//! scrolls to the section "Remote table" (`remote.rs`).
 
 #[cfg(not(target_arch = "wasm32"))]
 mod cpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod raster;
+mod remote;
 
-use shadcn_egui::reference::{gallery_ui, GalleryState};
+use remote::RemoteTable;
+use shadcn_egui::reference::{gallery_ui_with, GallerySection, GalleryState};
 use shadcn_egui::Preset;
 
+/// The last part of the browser's address that shows the section "Remote
+/// table".
+#[cfg(any(test, target_arch = "wasm32"))]
+const REMOTE_TABLE: &str = "#remote-table";
+
+/// The gallery with the section "Remote table" below the components. Both
+/// renderers show it.
+struct Gallery {
+    components: GalleryState,
+    remote: RemoteTable,
+    /// The next pass scrolls to the section "Remote table".
+    show_remote: bool,
+}
+
+impl Gallery {
+    fn new(components: GalleryState) -> Self {
+        Self {
+            components,
+            remote: RemoteTable::new(),
+            show_remote: false,
+        }
+    }
+
+    /// Shows the section that the last part of the browser's address, from its
+    /// `#` on, names.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn open(&mut self, hash: &str) {
+        self.show_remote = hash == REMOTE_TABLE;
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let show_remote = std::mem::take(&mut self.show_remote);
+        let remote = GallerySection::new(
+            "Remote table",
+            "A table over 1'000'000 records of a slow server, simulated in the app.",
+            |ui| self.remote.show(ui),
+        );
+        let remote = remote.scroll_here(show_remote);
+        gallery_ui_with(ui, &mut self.components, "Data", [remote]);
+    }
+}
+
 struct GalleryApp {
-    state: GalleryState,
+    gallery: Gallery,
+    /// The part after `#` of the page's address, as last seen.
+    #[cfg(target_arch = "wasm32")]
+    hash: String,
     /// `SHADCN_EGUI_CPU_STATS=1` on the desktop: prints the wgpu path's
     /// frame times too, for comparison with the CPU path.
     stats: bool,
@@ -29,26 +77,39 @@ struct GalleryApp {
 
 impl GalleryApp {
     /// The app for `state`, its preset and mode applied before the first
-    /// pass, so the first frame is in the preset's fonts. `gallery_ui`
+    /// pass, so the first frame is in the preset's fonts. `gallery_ui_with`
     /// applies them again in its first pass, which then changes nothing.
     fn new(ctx: &egui::Context, state: GalleryState) -> Self {
         state.preset.apply(ctx);
         ctx.set_theme(state.mode);
         let stats = cfg!(not(target_arch = "wasm32"))
             && std::env::var_os("SHADCN_EGUI_CPU_STATS").is_some_and(|v| v == "1");
-        Self { state, stats }
+        Self {
+            gallery: Gallery::new(state),
+            #[cfg(target_arch = "wasm32")]
+            hash: String::new(),
+            stats,
+        }
     }
 }
 
 impl eframe::App for GalleryApp {
-    // gallery_ui applies the preset itself, only when a picker changed it.
+    // The gallery applies the preset itself, only when a picker changed it.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(seconds) = frame.info().cpu_usage.filter(|_| self.stats) {
             // eframe's own measure: pass, tessellation and the wgpu
             // submission, without the wait for the display.
             eprintln!("wgpu frame (previous): {:.1} ms", seconds * 1e3);
         }
-        gallery_ui(ui, &mut self.state);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let hash = &frame.info().web_info.location.hash;
+            if *hash != self.hash {
+                self.hash.clone_from(hash);
+                self.gallery.open(hash);
+            }
+        }
+        self.gallery.show(ui);
     }
 }
 
@@ -366,7 +427,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state = state.unwrap_or_else(|| initial_state(preset, mode).0);
     state.preset.apply(&ctx);
     ctx.set_theme(state.mode);
-    let mut app = cpu::CpuApp::new(ctx, state, viewport(), event_loop.create_proxy());
+    let mut app = cpu::CpuApp::new(
+        ctx,
+        Gallery::new(state),
+        viewport(),
+        event_loop.create_proxy(),
+    );
     event_loop.run_app_on_demand(&mut app)?;
     match app.error.take() {
         Some(e) => Err(format!("cpu renderer failed: {e}").into()),

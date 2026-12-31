@@ -172,7 +172,8 @@ trigger, chevrons, close button, spinner, ...). Remix Icon stays at its last Apa
 that needs a new slot icon adds it to `IconSlots` and `IconSlots::all` in
 `shadcn-egui-core`, to `SLOT_NAMES` in `tools/icongen/src/lib.rs` and to the
 `slots()` table in `generate-crates.sh`, with the icon upstream's
-`IconPlaceholder` names for each library.
+`IconPlaceholder` names for each library, or the library's icon of the same
+shape where upstream names none.
 
 A full run ends with `tools/icongen/tests/fill_scan.rs`: every shipped fill,
 read from the scratch dir, must convert, and the crate's raster of its blob
@@ -183,7 +184,9 @@ between two shapes fails the scan like any other wrong pixel. The icongen test
 gate runs the same scan when `ICONGEN_DOWNLOADS` names that scratch dir;
 without it the scan is skipped.
 
-After changing icongen, regenerate the test fixtures:
+After changing icongen, regenerate the test fixtures. The Lucide version in the
+provenance is that of the SVG files in `tools/icongen/tests/fixtures/` (their first
+line), which can be older than the pin in `SETS.tsv`:
 
 ```bash
 cargo run --manifest-path tools/icongen/Cargo.toml --jobs 4 -- \
@@ -193,7 +196,7 @@ cargo run --manifest-path tools/icongen/Cargo.toml --jobs 4 -- \
   tools/icongen/tests/fixtures/{mic,circle-alert,settings,x,power,monitor}.svg
 cargo run --manifest-path tools/icongen/Cargo.toml --jobs 4 -- \
   --crate-dir crates/shadcn-egui/tests/icons/fixture \
-  --slots check=mixed,select_trigger=ring,chevron_down_plain=ring,chevron_up=ring,chevron_left=ring,chevron_right=ring,more_horizontal=ring,close=x,loader=ring \
+  --slots check=mixed,select_trigger=ring,chevron_down_plain=ring,chevron_up=ring,chevron_left=ring,chevron_right=ring,more_horizontal=ring,close=x,loader=ring,sort_none=ring,sort_ascending=ring,sort_descending=ring,filter=ring \
   --provenance "icongen test fixtures (tools/icongen/tests/fixtures); x.svg is Lucide (ISC)" \
   tools/icongen/tests/fixtures/{big-box,faded,mixed,ring,square-hole,star-evenodd,x}.svg
 ```

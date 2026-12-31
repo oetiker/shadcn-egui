@@ -8,9 +8,36 @@ are recorded here. The format is based on
 
 ### New
 
+- `Table` draws shadcn's table: a header, rows, a footer and a caption in columns that fit their content, have a fixed width or take the room that is left. A row can be selected, expanded or clicked, with the mouse or the keyboard. A table wider than its room scrolls sideways.
+- A `Table` shows long lists: `rows` draws only the rows in view, so a million rows scroll as smoothly as a hundred, while the header and the footer stay in place. With `rows_by_key` the view and the focus keep their place in a list that changes above them, such as a live log, and new entries at the top glide in. All rows of such a list have the same height (`Table::row_height`).
+- A `Table` shows lists that live on a server, with `remote_rows` and a `RemoteRows` store: it loads the rows near the view, tries again after a failure and keeps the view in place when the list changes. The app sends the requests with its own network code. The `build-ui` skill has examples for an `offset`/`limit` endpoint and for a server that reports changes.
+- A `TableHead` gives a column a button to sort by it, one that opens a filter, or both. The app orders and filters its rows. A filter cannot hold a `Select`.
+- The user can hide and move the columns of a `Table` that has a `TableView`: in the list of a `TableColumnsMenu` button, or by dragging a head with the mouse. An app can save the order and the hidden columns and set them again.
+- `Theme::icons` has four new slots for the sort and filter buttons of a `TableHead`: `sort_none`, `sort_ascending`, `sort_descending` and `filter`. Every icon library fills them. An app's own icon set built from `IconSlots::all(icon)` shows `icon` in these slots until it sets them.
+- The component gallery (the example, the browser gallery and `reference::gallery_ui`) has a sidebar from 768 points of width on: a click on a section's name scrolls the page to its card, until the user scrolls or moves the focus. The cards stand in the order of the sidebar, in one column where two have no room. The preset bar scrolls away with the page in a narrower window, and where it would fill more than half of the height.
+- An app that shows the gallery can add sections of its own below the components, under a heading of its own in the sidebar, with `reference::gallery_ui_with` and `GallerySection`.
+- The gallery example ends with the section "Remote table", a table over a million rows of a simulated slow server, which sorts and filters them; its columns can be hidden and moved. The Table's card, also in `reference::gallery_ui`, sorts by the amount, filters by the status and has a "Columns" menu to hide and move columns. `#remote-table` at the end of the browser gallery's address goes straight to it.
+
 ### Changed
 
+- Tables built with `egui_extras` now look like shadcn's Table: no stripes, a line under the header and between the rows, shadcn's hover and selected row colours and wider cell padding. The hover colour shows only in a table with `TableBuilder::sense(Sense::click())`, and `egui_extras` still draws the text of a selected row in the focus ring colour.
+
 ### Fixed
+
+- On a touch screen, a page did not scroll when the finger moved up or down on a `ScrollArea` that scrolls sideways, such as a wide table, and a sideways page did not scroll from an area that scrolls up and down. The page now scrolls and keeps moving after a fling, also when an area in between has nothing to scroll, unless both that area and the page are an `egui::ScrollArea`. A slanted swipe now moves either the page or the area, not both: the page if the finger starts out mostly in its direction and it can still move that way, otherwise the area.
+- On a touch screen, scrolling or pinching a page with a finger that went down on a button, tab, checkbox, switch, select, clickable item or link badge gave that control the keyboard focus, and a tab was also selected. Now only a tap does that, as in a browser, and scrolling leaves the focus where it was. A mouse press still focuses at once, and a slider also takes the focus as soon as a finger touches it.
+- The lines of a `layout::wrap_row` were too close together, at any gap, where cards or `layout::vstack`s start them: 12 points apart instead of 24, for example. They are now the full gap apart, also in egui's `horizontal_wrapped`, so such a layout can get a little higher.
+- An app that calls egui's `request_discard` in every frame drew at the full frame rate for ever where it showed a `layout::vstack` in a `layout::row`. It now sleeps when nothing changes, unless the stack holds a widget that takes the full width, such as a Progress.
+- An `AvatarGroup` at the end of a `layout::wrap_row` line ran past the edge, also inside a `layout::vstack`. It now goes to the next line as a whole and is centred on it, as in a browser.
+- A `layout::wrap_row` of several lines beside a higher item in a `layout::row` or another `wrap_row` hung below the middle. It is now centred with all its lines, and a `wrap_row` of `layout::vstack`s inside another `wrap_row` no longer uses twice the drawing time.
+- A `layout::vstack` or a Card in a `layout::wrap_row` that was once wider than the row stayed alone on its line when its content got smaller. It now goes back beside the item before it.
+- A `layout::vstack` that fits its `layout::row` kept the app redrawing for ever where it held a `layout::wrap_row` with a full-width widget, such as a Progress, between other items. It now rests. In a row beside such a widget, the `wrap_row` of a stack can now break into two lines where it had one.
+- In a ScrollArea, Tab to a control that already filled the visible part from edge to edge moved the view to the middle of that control, so its beginning could go out of sight. The view now stays where it is in a direction the control already fills.
+- A Popover near the left or right side of the window covered its own button where it had no room below. It now opens above the button there, as it did in the middle of the window. Where it fits neither below nor above, it takes the side with more room.
+- A screen reader now tells of the button of a Popover and of a Select that it opens something and whether that is open. An open Popover, Dialog, Tooltip or Select list now has a place on the screen for assistive technology.
+- The list of a Select with many options was never higher than 400 points, however high the window. It now takes the room below or above the Select, whichever is larger, and scrolls only where that is too little.
+- An app that showed new rows for hours, such as a log, kept growing in memory: by 1.5 to 2 kB for each new Button, Badge, Checkbox, Switch, Slider, Select, Progress, Kbd or Item, about 4 kB for Tabs, and less for an Alert, Avatar, Card or Separator. These now leave almost nothing behind once they are gone. An Input, Textarea or Field with one still leaves the small state that egui keeps for every text field.
+- In a narrow window the demos of Progress, Avatar and Scroll Area in the component gallery were cut at the edge of their card; they now fit. A control in a card keeps the focus when a resize changes the number of card columns.
 
 ## 0.12.0 - 2026-12-25
 
