@@ -8,6 +8,14 @@ are recorded here. The format is based on
 
 ### New
 
+### Changed
+
+### Fixed
+
+## 0.13.0 - 2026-12-31
+
+### New
+
 - `Table` draws shadcn's table: a header, rows, a footer and a caption in columns that fit their content, have a fixed width or take the room that is left. A row can be selected, expanded or clicked, with the mouse or the keyboard. A table wider than its room scrolls sideways.
 - A `Table` shows long lists: `rows` draws only the rows in view, so a million rows scroll as smoothly as a hundred, while the header and the footer stay in place. With `rows_by_key` the view and the focus keep their place in a list that changes above them, such as a live log, and new entries at the top glide in. All rows of such a list have the same height (`Table::row_height`).
 - A `Table` shows lists that live on a server, with `remote_rows` and a `RemoteRows` store: it loads the rows near the view, tries again after a failure and keeps the view in place when the list changes. The app sends the requests with its own network code. The `build-ui` skill has examples for an `offset`/`limit` endpoint and for a server that reports changes.
